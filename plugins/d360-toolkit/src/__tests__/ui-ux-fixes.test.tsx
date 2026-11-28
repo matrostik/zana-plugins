@@ -334,6 +334,8 @@ describe('D360 Toolkit UX improvements', () => {
       expect.objectContaining({ objectName: 'Fast_Events__dll', dataspace: 'default' })
     );
 
+    await waitFor(() => expect(resolveMetadata).toBeTypeOf('function'));
+
     // Resolving metadata merges remaining objects and persists to cache
     await act(async () => {
       resolveMetadata({

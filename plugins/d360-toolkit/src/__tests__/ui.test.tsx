@@ -608,7 +608,10 @@ describe('D360 Toolkit frontend', () => {
     });
 
     render(<D360ProjectTab />);
-    await waitFor(() => expect(resolveSlowCatalog).toBeTypeOf("function"));
+    await waitFor(() => {
+      expect(resolveSlowCatalog).toBeTypeOf("function");
+      expect(resolveSlowGraphs).toBeTypeOf("function");
+    });
 
     // Switch org from d360-prod -> d360-uat (omits dataspace so server resolves remembered/default space or gate)
     fireEvent.change(screen.getByLabelText("Org"), { target: { value: "d360-uat" } });
@@ -674,6 +677,8 @@ describe('D360 Toolkit frontend', () => {
 
     render(<D360ProjectTab />);
     expect(await screen.findByText(/Step 1 · Data Space Discovery/i)).toBeTruthy();
+
+    await waitFor(() => expect(resolveSpaces).toBeTypeOf("function"));
 
     // Before dataspaces.list resolves, neither catalog.get nor graphs.list may fire
     expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
