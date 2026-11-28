@@ -9,14 +9,14 @@ import { useD360ProjectData } from './useD360ProjectData.ts';
 
 type ActiveView = 'sql' | 'graphs' | 'orgs';
 
-export function D360ProjectTab() {
+export function D360ProjectTab({ projectId: propProjectId }: { projectId?: string } = {}) {
   ensureStylesInjected();
 
   const ctx = useZccContext();
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
-  const projectId = ctx.projectId ?? '';
+  const projectId = propProjectId || ctx.projectId || '';
 
   const [activeView, setActiveView] = useState<ActiveView>('sql');
   const [inspectGraphId, setInspectGraphId] = useState<string | null>(null);
@@ -51,6 +51,30 @@ export function D360ProjectTab() {
         apiVersion={state.apiVersion}
         onBindProject={state.bindProject}
       />
+
+      {state.cliStatus && !state.cliStatus.available && (
+        <div className="d360-setup-banner" role="status">
+          <span>
+            <strong>Salesforce CLI setup required:</strong>{' '}
+            {state.cliStatus.error ?? `Could not locate "${state.cliStatus.command}".`} Install{' '}
+            <code>@salesforce/cli</code> or set <strong>Salesforce CLI Executable</strong> in D360 Toolkit settings.
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {activeView !== 'orgs' && (
+              <button className="d360-btn d360-btn-sm" onClick={() => setActiveView('orgs')}>
+                Org &amp; Tools
+              </button>
+            )}
+            <button
+              className="d360-btn d360-btn-sm"
+              onClick={() => void state.rescanOrgs()}
+              disabled={state.orgsLoading}
+            >
+              {state.orgsLoading ? 'Checking…' : '↻ Re-check CLI'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {state.activeOrgInfo?.isProd && (
         <div className="d360-prod-strip">
@@ -141,9 +165,10 @@ function ProjectWorkspaceBody({ projectId, activeView, inspectGraphId, onInspect
       projectName={state.workbench?.projectName ?? projectId}
       projectPath={state.workbench?.projectPath ?? null}
       binding={state.workbench?.binding ?? null}
+      cliStatus={state.cliStatus}
       orgs={state.orgs}
       orgsLoading={state.orgsLoading}
-      onRescanOrgs={() => void state.loadOrgs()}
+      onRescanOrgs={() => void state.rescanOrgs()}
       onBindOrg={(orgKey, ds) => void state.bindProject(orgKey, ds)}
       rpcCall={rpcCall}
       onError={state.setError}

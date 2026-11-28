@@ -544,7 +544,8 @@ export class D360Toolkit {
       tabs: this.store.listTabs(projectId),
       savedQueries: this.store.listSavedQueries(projectId),
       history: this.store.listHistory(projectId),
-      graphPresets: this.store.listGraphPresets(projectId)
+      graphPresets: this.store.listGraphPresets(projectId),
+      cliStatus: this.transport.getCliStatus?.()
     };
   }
 

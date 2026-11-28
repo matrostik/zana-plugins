@@ -6,6 +6,7 @@ import {
   type DataSpaceInfo,
   type ProjectWorkbenchState,
   type SchemaCatalog,
+  type SfCliStatus,
   type SfOrgSummary
 } from '../shared/types.ts';
 
@@ -51,14 +52,16 @@ export function useD360ProjectData(
   const catalogSeqRef = useRef(0);
   const graphsSeqRef = useRef(0);
 
-  const loadWorkbench = useCallback(async () => {
-    if (!projectId) return;
+  const loadWorkbench = useCallback(async (): Promise<ProjectWorkbenchState | null> => {
+    if (!projectId) return null;
     const seq = ++wbSeqRef.current;
     try {
       const wb = await rpcCall<ProjectWorkbenchState>('workbench.load', { projectId });
       if (seq === wbSeqRef.current) setWorkbench(wb);
+      return wb;
     } catch (err) {
       if (seq === wbSeqRef.current) setError(toErrorMessage(err));
+      return null;
     }
   }, [projectId, rpcCall]);
 
@@ -76,15 +79,41 @@ export function useD360ProjectData(
     }
   }, [projectId, rpcCall]);
 
+  const rescanOrgs = useCallback(async () => {
+    if (!projectId) return;
+    setError(null);
+    const wb = await loadWorkbench();
+    if (wb?.cliStatus?.available === false) {
+      orgsSeqRef.current++;
+      setOrgs([]);
+      setOrgsLoading(false);
+      return;
+    }
+    await loadOrgs();
+  }, [projectId, loadWorkbench, loadOrgs]);
+
   useEffect(() => {
-    void loadWorkbench();
-    void loadOrgs();
+    if (!projectId) return;
+    let cancelled = false;
+    void loadWorkbench().then((wb) => {
+      if (cancelled) return;
+      if (wb?.cliStatus?.available === false) {
+        orgsSeqRef.current++;
+        setOrgs([]);
+        setOrgsLoading(false);
+        return;
+      }
+      void loadOrgs();
+    });
     return () => {
+      cancelled = true;
       wbSeqRef.current++;
       orgsSeqRef.current++;
     };
-  }, [loadWorkbench, loadOrgs]);
+  }, [projectId, loadWorkbench, loadOrgs]);
 
+  const cliStatus: SfCliStatus | null = workbench?.cliStatus ?? null;
+  const cliUnavailable = cliStatus?.available === false;
   const activeOrgKey = workbench?.binding.orgKey ?? null;
   const activeDataspace = workbench?.binding.dataspace || DEFAULT_DATASPACE;
   const activeOrgInfo = orgs.find((o) => o.alias === activeOrgKey || o.username === activeOrgKey) ?? null;
@@ -157,7 +186,7 @@ export function useD360ProjectData(
   // Load org-level Data Spaces only when the active org changes.
   useEffect(() => {
     const seq = ++dsSeqRef.current;
-    if (!activeOrgKey) {
+    if (!activeOrgKey || cliUnavailable) {
       setDataspacesState({ orgKey: null, items: DEFAULT_DATASPACES });
       return () => {
         dsSeqRef.current++;
@@ -183,11 +212,11 @@ export function useD360ProjectData(
     return () => {
       dsSeqRef.current++;
     };
-  }, [activeOrgKey, rpcCall]);
+  }, [activeOrgKey, cliUnavailable, rpcCall]);
 
   // Load Data Graphs when org or dataspace changes.
   useEffect(() => {
-    if (!activeOrgKey) {
+    if (!activeOrgKey || cliUnavailable) {
       graphsSeqRef.current++;
       setGraphsState({ scopeKey: '', items: [] });
       setGraphsLoading(false);
@@ -197,11 +226,11 @@ export function useD360ProjectData(
     return () => {
       graphsSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, loadGraphs]);
+  }, [activeOrgKey, activeDataspace, cliUnavailable, loadGraphs]);
 
   // Load schema catalog when org, dataspace, or unmapped-DMO visibility changes.
   useEffect(() => {
-    if (!activeOrgKey) {
+    if (!activeOrgKey || cliUnavailable) {
       catalogSeqRef.current++;
       setCatalogState({ scopeKey: '', data: null });
       setCatalogLoading(false);
@@ -211,10 +240,11 @@ export function useD360ProjectData(
     return () => {
       catalogSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, showUnmappedDmos, loadCatalog]);
+  }, [activeOrgKey, activeDataspace, showUnmappedDmos, cliUnavailable, loadCatalog]);
 
   return {
     workbench,
+    cliStatus,
     orgs,
     orgsLoading,
     activeOrgKey,
@@ -232,8 +262,9 @@ export function useD360ProjectData(
     setError,
     loadWorkbench,
     loadOrgs,
+    rescanOrgs,
     bindProject,
-    refreshCatalog: () => activeOrgKey && void loadCatalog(activeOrgKey, activeDataspace, true, showUnmappedDmos),
-    refreshGraphs: () => activeOrgKey && void loadGraphs(activeOrgKey, activeDataspace)
+    refreshCatalog: () => activeOrgKey && !cliUnavailable && void loadCatalog(activeOrgKey, activeDataspace, true, showUnmappedDmos),
+    refreshGraphs: () => activeOrgKey && !cliUnavailable && void loadGraphs(activeOrgKey, activeDataspace)
   };
 }

@@ -1,8 +1,14 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultCommandRunner, SfSessionTransport, type CommandRunner, type FetchLike } from '../server/sf-transport.ts';
+import {
+  defaultCommandRunner,
+  probeSfCli,
+  SfSessionTransport,
+  type CommandRunner,
+  type FetchLike
+} from '../server/sf-transport.ts';
 
 describe('SfSessionTransport', () => {
   const tempDirs: string[] = [];
@@ -11,6 +17,7 @@ describe('SfSessionTransport', () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+    vi.unstubAllEnvs();
   });
 
   it.skipIf(process.platform !== 'win32')('launches the Salesforce npm CLI directly and preserves literal arguments', async () => {
@@ -25,6 +32,96 @@ describe('SfSessionTransport', () => {
     const result = await defaultCommandRunner(shim, args);
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual(args);
+  });
+
+  it.skipIf(process.platform !== 'win32')('resolves Windows installer client/bin/run.js (without extensionless run) and quoted paths', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'd360-sf-win-'));
+    tempDirs.push(root);
+    const binDir = join(root, 'bin');
+    const clientBinDir = join(root, 'client', 'bin');
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(clientBinDir, { recursive: true });
+    const shim = join(binDir, 'sf.cmd');
+    writeFileSync(shim, '@exit /b 17\r\n');
+    copyFileSync(process.execPath, join(clientBinDir, 'node.exe'));
+    writeFileSync(join(clientBinDir, 'run.js'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+
+    expect(probeSfCli(`"${shim}"`)).toEqual({
+      available: true,
+      command: shim,
+      resolvedPath: shim
+    });
+
+    const args = ['org', 'list', '--skip-connection-status', '--json'];
+    const result = await defaultCommandRunner(`"${shim}"`, args);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(args);
+  });
+
+  it.skipIf(process.platform !== 'win32')('discovers Windows installer sf.cmd from standard ProgramFiles location when omitted from PATH', () => {
+    const programFiles = mkdtempSync(join(tmpdir(), 'd360-pf-'));
+    const emptyLocalAppData = mkdtempSync(join(tmpdir(), 'd360-lad-'));
+    tempDirs.push(programFiles, emptyLocalAppData);
+
+    const sfBin = join(programFiles, 'sf', 'bin');
+    const sfClientBin = join(programFiles, 'sf', 'client', 'bin');
+    mkdirSync(sfBin, { recursive: true });
+    mkdirSync(sfClientBin, { recursive: true });
+    const shim = join(sfBin, 'sf.cmd');
+    writeFileSync(shim, '@exit /b 0\r\n');
+    copyFileSync(process.execPath, join(sfClientBin, 'node.exe'));
+    writeFileSync(join(sfClientBin, 'run.js'), '');
+
+    vi.stubEnv('PATH', '');
+    vi.stubEnv('ProgramFiles', programFiles);
+    vi.stubEnv('ProgramFiles(x86)', '');
+    vi.stubEnv('LOCALAPPDATA', emptyLocalAppData);
+    vi.stubEnv('APPDATA', '');
+
+    const status = probeSfCli('sf');
+    expect(status).toEqual({
+      available: true,
+      command: 'sf',
+      resolvedPath: shim
+    });
+  });
+
+  it('reports unavailable CLI status when executable cannot be resolved', () => {
+    const missing = join(tmpdir(), 'definitely-missing-sf-binary-12345');
+    const status = probeSfCli(missing);
+    expect(status.available).toBe(false);
+    expect(status.resolvedPath).toBeNull();
+    expect(status.error).toMatch(/was not found/i);
+  });
+
+  it('uses --skip-connection-status in listOrgs and falls back when older CLI rejects the flag', async () => {
+    const calls: string[][] = [];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      calls.push([...args]);
+      if (args.includes('--skip-connection-status')) {
+        return {
+          exitCode: 2,
+          stdout: '',
+          stderr: 'Error: Nonexistent flag: --skip-connection-status'
+        };
+      }
+      return {
+        exitCode: 0,
+        stderr: '',
+        stdout: JSON.stringify({
+          result: { sandboxes: [{ alias: 'legacy-uat', username: 'u@legacy.example.com', isSandbox: true }] }
+        })
+      };
+    });
+
+    const transport = new SfSessionTransport({ runner });
+    const orgs = await transport.listOrgs();
+    expect(calls).toEqual([
+      ['org', 'list', '--skip-connection-status', '--json'],
+      ['org', 'list', '--json']
+    ]);
+    expect(orgs).toHaveLength(1);
+    expect(orgs[0].alias).toBe('legacy-uat');
   });
 
   it('discovers and classifies orgs (prod, sandbox, scratch, devhub) and detects .sf/config.json', async () => {

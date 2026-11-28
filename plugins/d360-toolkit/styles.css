@@ -228,6 +228,20 @@
   flex-shrink: 0;
 }
 
+.d360-setup-banner {
+  background: var(--d360-accent-soft);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.3);
+  color: var(--d360-text);
+  padding: 7px 14px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 .d360-btn {
   display: inline-flex;
   align-items: center;

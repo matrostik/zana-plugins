@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import type { ProjectOrgBinding, SfOrgSummary } from '../shared/types.ts';
+import type { ProjectOrgBinding, SfCliStatus, SfOrgSummary } from '../shared/types.ts';
 
 export interface ProjectOrgViewProps {
   projectId: string;
   projectName: string;
   projectPath: string | null;
   binding: ProjectOrgBinding | null;
+  cliStatus?: SfCliStatus | null;
   orgs: SfOrgSummary[];
   orgsLoading: boolean;
   onRescanOrgs: () => void;
@@ -34,7 +35,8 @@ const AGENT_TOOLS = [
 ];
 
 export function ProjectOrgView(props: ProjectOrgViewProps) {
-  const { projectId, projectName, projectPath, binding, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
+  const { projectId, projectName, projectPath, binding, cliStatus, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
+  const cliUnavailable = cliStatus?.available === false;
 
   const updateOrgPref = async (org: SfOrgSummary, patch: { apiVersion?: string; isProdOverride?: boolean }) => {
     const key = org.alias ?? org.username;
@@ -64,21 +66,46 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
               server memory and call Connect REST APIs via native Node <code>fetch</code>, with automatic fallback to{' '}
               <code>sf api request rest</code>.
             </div>
+            {cliStatus?.available && cliStatus.resolvedPath && (
+              <div style={{ fontSize: 11.5, opacity: 0.7, marginTop: 4 }}>
+                CLI detected: <code>{cliStatus.resolvedPath}</code>
+              </div>
+            )}
           </div>
           <button className="d360-btn" onClick={onRescanOrgs} disabled={orgsLoading}>
-            {orgsLoading ? 'Scanning…' : '↻ Rescan Orgs'}
+            {orgsLoading ? 'Scanning…' : cliUnavailable ? '↻ Re-check CLI' : '↻ Rescan Orgs'}
           </button>
         </div>
 
-        <ConnectOrgForm projectId={projectId} rpcCall={rpcCall} onError={onError} onRescanOrgs={onRescanOrgs} />
-
-        <ProjectOrgsTable
-          orgs={orgs}
-          binding={binding}
-          onBindOrg={onBindOrg}
-          onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
-          onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+        <ConnectOrgForm
+          projectId={projectId}
+          disabled={cliUnavailable}
+          rpcCall={rpcCall}
+          onError={onError}
+          onRescanOrgs={onRescanOrgs}
         />
+
+        {cliUnavailable ? (
+          <div className="d360-empty">
+            <div>
+              <strong>Salesforce CLI is not available</strong>
+              {cliStatus?.error ? ` — ${cliStatus.error}` : '.'}
+            </div>
+            <div style={{ marginTop: 6, fontSize: 12 }}>
+              Install <code>@salesforce/cli</code> (<code>npm install -g @salesforce/cli</code> or the OS installer) or
+              set <strong>Salesforce CLI Executable</strong> in D360 Toolkit plugin settings, then click{' '}
+              <strong>Re-check CLI</strong>.
+            </div>
+          </div>
+        ) : (
+          <ProjectOrgsTable
+            orgs={orgs}
+            binding={binding}
+            onBindOrg={onBindOrg}
+            onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
+            onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+          />
+        )}
       </div>
 
       <AgentToolsCard />
@@ -253,8 +280,9 @@ function ProjectOrgsTable({ orgs, binding, onBindOrg, onToggleProd, onApiVersion
   );
 }
 
-function ConnectOrgForm({ projectId, rpcCall, onError, onRescanOrgs }: {
+function ConnectOrgForm({ projectId, disabled, rpcCall, onError, onRescanOrgs }: {
   projectId: string;
+  disabled?: boolean;
   rpcCall: ProjectOrgViewProps['rpcCall'];
   onError: ProjectOrgViewProps['onError'];
   onRescanOrgs: () => void;
@@ -287,6 +315,7 @@ function ConnectOrgForm({ projectId, rpcCall, onError, onRescanOrgs }: {
       <input
         className="d360-input"
         value={loginAlias}
+        disabled={disabled}
         onChange={(e) => setLoginAlias(e.target.value)}
         placeholder="Org alias (optional, e.g. d360-uat)"
       />
@@ -294,10 +323,11 @@ function ConnectOrgForm({ projectId, rpcCall, onError, onRescanOrgs }: {
         className="d360-input"
         style={{ flex: 1, minWidth: 220 }}
         value={loginUrl}
+        disabled={disabled}
         onChange={(e) => setLoginUrl(e.target.value)}
         placeholder="Instance URL (optional, e.g. https://test.salesforce.com)"
       />
-      <button className="d360-btn d360-btn-primary" onClick={() => void handleConnect()} disabled={connecting}>
+      <button className="d360-btn d360-btn-primary" onClick={() => void handleConnect()} disabled={disabled || connecting}>
         {connecting ? 'Waiting for Browser Login…' : '+ Connect Org (sf org login web)'}
       </button>
     </div>

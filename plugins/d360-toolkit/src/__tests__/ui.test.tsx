@@ -630,4 +630,42 @@ describe('D360 Toolkit frontend', () => {
     expect(confirmSpy).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith("graphs.query", expect.objectContaining({ live: true })));
   });
+
+  it("shows a calm setup banner without failing orgs.list RPC on first open when Salesforce CLI is unavailable, and supports projectId prop", async () => {
+    mockContext = { projectId: null, threadId: null };
+    const fallback = mockRpcCall.getMockImplementation()!;
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "workbench.load") {
+        return {
+          ...SAMPLE_WORKBENCH,
+          projectId: String(args?.projectId ?? "proj-prop"),
+          cliStatus: {
+            available: false,
+            command: "sf",
+            resolvedPath: null,
+            error: "Salesforce CLI (\"sf\") was not found on PATH or in standard install locations."
+          }
+        };
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab projectId="proj-prop" />);
+    expect(await screen.findByText(/Salesforce CLI setup required/i)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mockRpcCall).toHaveBeenCalledWith("workbench.load", { projectId: "proj-prop" });
+    expect(mockRpcCall).not.toHaveBeenCalledWith("orgs.list", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("dataspaces.list", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.list", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: "Org & Tools" }));
+    expect(await screen.findByText(/Salesforce CLI is not available/i)).toBeTruthy();
+
+    const recheckBtns = screen.getAllByRole("button", { name: /Re-check CLI/i });
+    fireEvent.click(recheckBtns[0]);
+    await waitFor(() =>
+      expect(mockRpcCall.mock.calls.filter(([m]) => m === "workbench.load").length).toBeGreaterThanOrEqual(2)
+    );
+  });
 });

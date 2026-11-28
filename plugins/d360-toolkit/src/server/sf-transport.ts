@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   type OrgEnvironmentKind,
+  type SfCliStatus,
   type SfOrgSummary,
   type TransportMode
 } from '../shared/types.ts';
@@ -55,6 +57,7 @@ export interface SfTransport {
   request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>>;
   detectProjectDefaultOrg(projectPath: string | null): string | null;
   clearSessionCache(orgKey?: string): void;
+  getCliStatus?(): SfCliStatus;
 }
 
 interface CachedSession {
@@ -76,37 +79,120 @@ const DEFAULT_TOKEN_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_CLI_TIMEOUT_MS = 45_000;
 const LOGIN_CLI_TIMEOUT_MS = 180_000;
 
-function findWindowsExecutable(command: string): string | undefined {
-  const names = extname(command) ? [command] : ['.exe', '.cmd', '.bat', '.com'].map((ext) => command + ext);
-  const directories = basename(command) !== command
-    ? [process.cwd()]
-    : (process.env.PATH ?? '').split(delimiter).map((dir) => dir.replace(/^"|"$/g, '')).filter(isAbsolute);
+function stripSurroundingQuotes(value: string): string {
+  return value.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+}
 
-  for (const directory of directories) {
+function isBareSfCommand(command: string): boolean {
+  if (basename(command) !== command) return false;
+  const lower = command.toLowerCase();
+  return lower === 'sf' || lower === 'sf.cmd' || lower === 'sf.exe' || lower === 'sfdx' || lower === 'sfdx.cmd';
+}
+
+function getFallbackCliDirectories(command: string): string[] {
+  const lower = command.toLowerCase();
+  if (process.platform === 'win32') {
+    if (lower === 'node' || lower === 'node.exe') {
+      return [
+        process.env.ProgramFiles ? join(process.env.ProgramFiles, 'nodejs') : '',
+        process.env['ProgramFiles(x86)'] ? join(process.env['ProgramFiles(x86)'], 'nodejs') : ''
+      ].filter((dir): dir is string => Boolean(dir) && isAbsolute(dir));
+    }
+    if (!isBareSfCommand(command)) return [];
+    return [
+      process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'sf', 'client', 'bin') : '',
+      process.env.ProgramFiles ? join(process.env.ProgramFiles, 'sf', 'bin') : '',
+      process.env['ProgramFiles(x86)'] ? join(process.env['ProgramFiles(x86)'], 'sf', 'bin') : '',
+      process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'sf', 'bin') : '',
+      process.env.APPDATA ? join(process.env.APPDATA, 'npm') : ''
+    ].filter((dir): dir is string => Boolean(dir) && isAbsolute(dir));
+  }
+
+  if (!isBareSfCommand(command)) return [];
+  return [
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+    join(homedir(), '.local', 'bin'),
+    join(homedir(), '.npm-global', 'bin'),
+    '/usr/bin'
+  ];
+}
+
+function getSearchDirectories(command: string): string[] {
+  const pathDirs = (process.env.PATH ?? '')
+    .split(delimiter)
+    .map(stripSurroundingQuotes)
+    .filter(isAbsolute);
+  const combined = [...pathDirs, ...getFallbackCliDirectories(command)];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const dir of combined) {
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(dir);
+  }
+  return out;
+}
+
+function findWindowsExecutable(command: string): string | undefined {
+  const cleaned = stripSurroundingQuotes(command);
+  if (!cleaned) return undefined;
+  const names = extname(cleaned) ? [cleaned] : ['.exe', '.cmd', '.bat', '.com'].map((ext) => cleaned + ext);
+  if (basename(cleaned) !== cleaned) {
     for (const name of names) {
-      const candidate = isAbsolute(name) ? name : resolve(directory, name);
+      const candidate = isAbsolute(name) ? name : resolve(process.cwd(), name);
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    }
+    return undefined;
+  }
+
+  for (const directory of getSearchDirectories(cleaned)) {
+    for (const name of names) {
+      const candidate = join(directory, name);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
     }
   }
   return undefined;
 }
 
-function resolveWindowsInvocation(command: string): { executable: string; entryPoint?: string } {
+function findPosixExecutable(command: string): string | undefined {
+  const cleaned = stripSurroundingQuotes(command);
+  if (!cleaned) return undefined;
+  if (cleaned.includes('/')) {
+    const candidate = isAbsolute(cleaned) ? cleaned : resolve(process.cwd(), cleaned);
+    return statSync(candidate, { throwIfNoEntry: false })?.isFile() ? candidate : undefined;
+  }
+  for (const directory of getSearchDirectories(cleaned)) {
+    const candidate = join(directory, cleaned);
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+  }
+  return undefined;
+}
+
+interface CliInvocation {
+  executable: string;
+  entryPoint?: string;
+  prependArgs?: string[];
+}
+
+function resolveWindowsInvocation(command: string): CliInvocation & { launcher: string } {
   const launcher = findWindowsExecutable(command);
   if (!launcher) {
     throw Object.assign(new Error('Salesforce CLI executable not found.'), { code: 'ENOENT' });
   }
-  if (!/\.(cmd|bat)$/i.test(launcher)) return { executable: launcher };
+  if (!/\.(cmd|bat)$/i.test(launcher)) return { executable: launcher, launcher };
 
   const dir = dirname(launcher);
   // npm installs its shim alongside node_modules on Windows.
   const npmEntry = join(dir, 'node_modules', '@salesforce', 'cli', 'bin', 'run.js');
   if (existsSync(npmEntry)) {
     const executable = findWindowsExecutable(join(dir, 'node.exe')) ?? findWindowsExecutable('node.exe');
-    if (executable) return { executable, entryPoint: npmEntry };
+    if (executable) return { executable, entryPoint: npmEntry, launcher };
   }
 
   // The Windows installer ships its own Node and can install updates under LOCALAPPDATA.
+  // Modern @salesforce/cli installers ship client/bin/run.js (older ones used client/bin/run).
   const bundledClient = join(dir, '..', 'client');
   const installedClients = [bundledClient, join(dir, '..')];
   const updateRoot = process.env.LOCALAPPDATA;
@@ -114,21 +200,66 @@ function resolveWindowsInvocation(command: string): { executable: string; entryP
     installedClients.unshift(join(updateRoot, 'sf', 'client'));
   }
   for (const client of installedClients) {
-    const executable = join(client, 'bin', 'node.exe');
-    const entryPoint = join(client, 'bin', 'run');
-    if (existsSync(executable) && existsSync(entryPoint)) return { executable, entryPoint };
+    const entryPoint = ['run.js', 'run']
+      .map((name) => join(client, 'bin', name))
+      .find((candidate) => existsSync(candidate));
+    if (!entryPoint) continue;
+    const bundledNode = join(client, 'bin', 'node.exe');
+    const executable = existsSync(bundledNode) ? bundledNode : findWindowsExecutable('node.exe');
+    if (executable) {
+      return { executable, entryPoint, prependArgs: ['--no-deprecation'], launcher };
+    }
   }
 
-  throw new Error('Unsupported Salesforce CLI batch launcher. Install the Windows or npm Salesforce CLI, or configure an executable path.');
+  throw new Error(
+    'Unsupported Salesforce CLI batch launcher. Install the Windows or npm Salesforce CLI, or configure an executable path.'
+  );
+}
+
+export function probeSfCli(command: string): SfCliStatus {
+  const cleaned = stripSurroundingQuotes(command) || 'sf';
+  try {
+    if (process.platform === 'win32') {
+      const { launcher } = resolveWindowsInvocation(cleaned);
+      return { available: true, command: cleaned, resolvedPath: launcher };
+    }
+    const resolved = findPosixExecutable(cleaned);
+    if (!resolved) {
+      return {
+        available: false,
+        command: cleaned,
+        resolvedPath: null,
+        error: `Salesforce CLI ("${cleaned}") was not found on PATH or in standard install locations.`
+      };
+    }
+    return { available: true, command: cleaned, resolvedPath: resolved };
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    const message =
+      code === 'ENOENT'
+        ? `Salesforce CLI ("${cleaned}") was not found on PATH or in standard install locations.`
+        : err instanceof Error
+          ? err.message
+          : String(err);
+    return {
+      available: false,
+      command: cleaned,
+      resolvedPath: null,
+      error: message
+    };
+  }
 }
 
 export const defaultCommandRunner: CommandRunner = async (command, args, options) => {
   try {
-    const { executable, entryPoint } = process.platform === 'win32'
-      ? resolveWindowsInvocation(command)
-      : { executable: command };
-    const argv = entryPoint ? [entryPoint, ...args] : [...args];
-    const { stdout, stderr } = await execFileAsync(executable, argv, {
+    const invocation: CliInvocation =
+      process.platform === 'win32'
+        ? resolveWindowsInvocation(command)
+        : { executable: findPosixExecutable(command) ?? stripSurroundingQuotes(command) };
+    const argv = invocation.entryPoint
+      ? [...(invocation.prependArgs ?? []), invocation.entryPoint, ...args]
+      : [...args];
+    const { stdout, stderr } = await execFileAsync(invocation.executable, argv, {
       cwd: options?.cwd,
       timeout: options?.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
       maxBuffer: 25 * 1024 * 1024,
@@ -143,7 +274,7 @@ export const defaultCommandRunner: CommandRunner = async (command, args, options
     };
     if (error.code === 'ENOENT') {
       throw new Error(
-        `Salesforce CLI ("${command}") was not found on PATH. Install @salesforce/cli or set the sf executable path in D360 Toolkit settings.`
+        `Salesforce CLI ("${command}") was not found on PATH or standard install locations. Install @salesforce/cli or set the sf executable path in D360 Toolkit settings.`
       );
     }
     return {
@@ -289,6 +420,7 @@ function validateInstanceUrl(instanceUrl: string): string {
 export class SfSessionTransport implements SfTransport {
   private readonly sfExecutable: () => string;
   private readonly runner: CommandRunner;
+  private readonly hasCustomRunner: boolean;
   private readonly fetchImpl: FetchLike;
   private readonly tokenTtlMs: number;
   private readonly defaultApiVersion: () => string;
@@ -301,11 +433,20 @@ export class SfSessionTransport implements SfTransport {
 
   constructor(options: SfSessionTransportOptions = {}) {
     this.sfExecutable = options.sfExecutable ?? (() => 'sf');
+    this.hasCustomRunner = Boolean(options.runner);
     this.runner = options.runner ?? defaultCommandRunner;
     this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
     this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS;
     this.defaultApiVersion = options.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
     this.now = options.now ?? (() => Date.now());
+  }
+
+  getCliStatus(): SfCliStatus {
+    const command = this.sfExecutable();
+    if (this.hasCustomRunner) {
+      return { available: true, command, resolvedPath: command };
+    }
+    return probeSfCli(command);
   }
 
   detectProjectDefaultOrg(projectPath: string | null): string | null {
@@ -338,8 +479,16 @@ export class SfSessionTransport implements SfTransport {
   }
 
   async listOrgs(cwd?: string): Promise<SfOrgSummary[]> {
-    const res = await this.runner(this.sfExecutable(), ['org', 'list', '--json'], { cwd });
-    const parsed = parseJsonSafe<unknown>(res.stdout);
+    // Skip live connection probes on discovery so stale/unreachable orgs don't stall 1st open for 30s+.
+    let res = await this.runner(this.sfExecutable(), ['org', 'list', '--skip-connection-status', '--json'], { cwd });
+    let parsed = parseJsonSafe<unknown>(res.stdout);
+    if (res.exitCode !== 0 && !parsed) {
+      const msg = `${res.stderr}\n${res.stdout}`;
+      if (/nonexistent flag|unknown flag|unexpected argument.*skip-connection-status/i.test(msg)) {
+        res = await this.runner(this.sfExecutable(), ['org', 'list', '--json'], { cwd });
+        parsed = parseJsonSafe<unknown>(res.stdout);
+      }
+    }
     if (res.exitCode !== 0 && !parsed) {
       throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Failed to list Salesforce CLI orgs.'));
     }

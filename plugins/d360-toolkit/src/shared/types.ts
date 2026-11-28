@@ -16,6 +16,13 @@ export const MAX_HISTORY_ENTRIES = 100;
 export type TransportMode = 'native-fetch' | 'sf-cli-rest';
 export type OrgEnvironmentKind = 'prod' | 'sandbox' | 'scratch' | 'devhub' | 'unknown';
 
+export interface SfCliStatus {
+  available: boolean;
+  command: string;
+  resolvedPath: string | null;
+  error?: string;
+}
+
 export interface SfOrgSummary {
   alias: string | null;
   username: string;
@@ -220,4 +227,5 @@ export interface ProjectWorkbenchState {
   savedQueries: SavedQueryRecord[];
   history: QueryHistoryRecord[];
   graphPresets: DataGraphPresetRecord[];
+  cliStatus?: SfCliStatus;
 }
