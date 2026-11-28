@@ -1,0 +1,305 @@
+import { useState } from 'react';
+import type { ProjectOrgBinding, SfOrgSummary } from '../shared/types.ts';
+
+export interface ProjectOrgViewProps {
+  projectId: string;
+  projectName: string;
+  projectPath: string | null;
+  binding: ProjectOrgBinding | null;
+  orgs: SfOrgSummary[];
+  orgsLoading: boolean;
+  onRescanOrgs: () => void;
+  onBindOrg: (orgKey: string, dataspace: string) => void;
+  rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
+  onError: (msg: string | null) => void;
+}
+
+const AGENT_TOOLS = [
+  {
+    name: 'd360_query_sql',
+    desc: 'Read-only Data 360 SQL query against DLOs, DMOs, CIs, and Unified objects (50 default / 200 max rows).'
+  },
+  {
+    name: 'd360_query_data_graph',
+    desc: 'Read-only Real-Time or Standard Data Graph query by Primary Key ID or lookupKeys with optional projections.'
+  },
+  {
+    name: 'd360_list_objects',
+    desc: 'List cached active DMOs, DLOs, Calculated Insights, Data Graphs, and Data Spaces.'
+  },
+  {
+    name: 'd360_describe_object',
+    desc: 'Describe object fields/types/keys or nested Data Graph DMO hierarchy.'
+  }
+];
+
+export function ProjectOrgView(props: ProjectOrgViewProps) {
+  const { projectId, projectName, projectPath, binding, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
+
+  const updateOrgPref = async (org: SfOrgSummary, patch: { apiVersion?: string; isProdOverride?: boolean }) => {
+    const key = org.alias ?? org.username;
+    try {
+      await rpcCall('orgs.setPrefs', { orgKey: key, ...patch });
+      onRescanOrgs();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <ProjectScopeSummaryCard
+        projectId={projectId}
+        projectName={projectName}
+        projectPath={projectPath}
+        detectedSfDefaultOrg={binding?.detectedSfDefaultOrg}
+      />
+
+      <div className="d360-card">
+        <div className="d360-row-between" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+          <div>
+            <strong>Salesforce CLI Orgs (Zero-OAuth-App Auth)</strong>
+            <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+              Uses <code>sf org login web</code> (no Connected App / ECA required). Session tokens stay strictly in
+              server memory and call Connect REST APIs via native Node <code>fetch</code>, with automatic fallback to{' '}
+              <code>sf api request rest</code>.
+            </div>
+          </div>
+          <button className="d360-btn" onClick={onRescanOrgs} disabled={orgsLoading}>
+            {orgsLoading ? 'Scanning…' : '↻ Rescan Orgs'}
+          </button>
+        </div>
+
+        <ConnectOrgForm projectId={projectId} rpcCall={rpcCall} onError={onError} onRescanOrgs={onRescanOrgs} />
+
+        <ProjectOrgsTable
+          orgs={orgs}
+          binding={binding}
+          onBindOrg={onBindOrg}
+          onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
+          onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+        />
+      </div>
+
+      <AgentToolsCard />
+    </div>
+  );
+}
+
+function ProjectScopeSummaryCard({ projectId, projectName, projectPath, detectedSfDefaultOrg }: {
+  projectId: string;
+  projectName: string;
+  projectPath: string | null;
+  detectedSfDefaultOrg?: string | null;
+}) {
+  return (
+    <div className="d360-card">
+      <div className="d360-row-between" style={{ marginBottom: 8 }}>
+        <div>
+          <strong>Project Scope: {projectName}</strong>
+          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+            {projectPath ? `Root: ${projectPath}` : `Project ID: ${projectId}`} ·{' '}
+            {detectedSfDefaultOrg
+              ? `Detected .sf/config.json target-org: ${detectedSfDefaultOrg}`
+              : 'No local .sf/config.json target-org detected'}
+          </div>
+        </div>
+        <span className="d360-badge d360-badge-std">Project-Level Plugin</span>
+      </div>
+    </div>
+  );
+}
+
+function AgentToolsCard() {
+  return (
+    <div className="d360-card">
+      <div className="d360-row-between" style={{ marginBottom: 10 }}>
+        <div>
+          <strong>Zana Agent MCP Tools &amp; <code>zcc d360</code> CLI</strong>
+          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+            All agent tools are strictly read-only and automatically resolve this project&apos;s active org &amp;
+            dataspace.
+          </div>
+        </div>
+        <span className="d360-badge d360-badge-rt">Read-Only Guardrails</span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+        {AGENT_TOOLS.map((t) => (
+          <div
+            key={t.name}
+            style={{
+              background: 'var(--d360-bg-base)',
+              border: '1px solid var(--d360-border)',
+              borderRadius: 6,
+              padding: '9px 11px'
+            }}
+          >
+            <div style={{ fontFamily: 'var(--d360-mono)', fontSize: 12, fontWeight: 600, color: 'var(--d360-accent)' }}>
+              {t.name}
+            </div>
+            <div style={{ fontSize: 11.5, opacity: 0.8, marginTop: 4 }}>{t.desc}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
+  org: SfOrgSummary;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+}) {
+  return (
+    <>
+      <td>
+        <button
+          className={`d360-badge ${org.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}
+          style={{ cursor: 'pointer' }}
+          title="Click to toggle Production warning tag"
+          onClick={() => void onToggleProd(org)}
+        >
+          {org.isProd ? 'PROD' : org.environment.toUpperCase()}
+        </button>
+      </td>
+      <td>
+        <span className={`d360-badge ${org.transportMode === 'sf-cli-rest' ? 'd360-badge-muted' : 'd360-badge-rt'}`}>
+          {org.transportMode === 'sf-cli-rest' ? 'sf api rest fallback' : 'Token + Native Fetch'}
+        </span>
+      </td>
+      <td>
+        <select
+          className="d360-input"
+          value={org.apiVersion}
+          onChange={(e) => void onApiVersionChange(org, e.target.value)}
+        >
+          <option value="v64.0">v64.0</option>
+          <option value="v65.0">v65.0 (default)</option>
+          <option value="v66.0">v66.0</option>
+        </select>
+      </td>
+    </>
+  );
+}
+
+function ProjectOrgRow({ org, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
+  org: SfOrgSummary;
+  binding: ProjectOrgBinding | null;
+  onBindOrg: (orgKey: string, dataspace: string) => void;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+}) {
+  const key = org.alias ?? org.username;
+  const isActive = binding?.orgKey === key || binding?.orgKey === org.username;
+  return (
+    <tr>
+      <td>
+        <strong>{org.alias ?? org.username}</strong>
+        {org.alias && <div style={{ fontSize: 11, opacity: 0.7 }}>{org.username}</div>}
+      </td>
+      <OrgPrefsControls org={org} onToggleProd={onToggleProd} onApiVersionChange={onApiVersionChange} />
+      <td>
+        {isActive ? (
+          <span className="d360-badge d360-badge-rt">Active for Project</span>
+        ) : (
+          <button className="d360-btn d360-btn-sm" onClick={() => onBindOrg(key, org.defaultDataspace)}>
+            Use for Project
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function ProjectOrgsTable({ orgs, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
+  orgs: SfOrgSummary[];
+  binding: ProjectOrgBinding | null;
+  onBindOrg: (orgKey: string, dataspace: string) => void;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+}) {
+  if (orgs.length === 0) {
+    return (
+      <div className="d360-empty">
+        No authenticated Salesforce CLI orgs found. Install <code>@salesforce/cli</code> and click{' '}
+        <strong>Connect Org</strong> above.
+      </div>
+    );
+  }
+  return (
+    <table className="d360-table">
+      <thead>
+        <tr>
+          <th>Alias / Username</th>
+          <th>Environment</th>
+          <th>Transport</th>
+          <th>API Version</th>
+          <th>Project Default</th>
+        </tr>
+      </thead>
+      <tbody>
+        {orgs.map((org) => (
+          <ProjectOrgRow
+            key={org.username}
+            org={org}
+            binding={binding}
+            onBindOrg={onBindOrg}
+            onToggleProd={onToggleProd}
+            onApiVersionChange={onApiVersionChange}
+          />
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function ConnectOrgForm({ projectId, rpcCall, onError, onRescanOrgs }: {
+  projectId: string;
+  rpcCall: ProjectOrgViewProps['rpcCall'];
+  onError: ProjectOrgViewProps['onError'];
+  onRescanOrgs: () => void;
+}) {
+  const [loginAlias, setLoginAlias] = useState('');
+  const [loginUrl, setLoginUrl] = useState('');
+  const [connecting, setConnecting] = useState(false);
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    onError(null);
+    try {
+      await rpcCall('orgs.connect', {
+        alias: loginAlias.trim() || undefined,
+        instanceUrl: loginUrl.trim() || undefined,
+        projectId
+      });
+      setLoginAlias('');
+      setLoginUrl('');
+      onRescanOrgs();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  return (
+    <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+      <input
+        className="d360-input"
+        value={loginAlias}
+        onChange={(e) => setLoginAlias(e.target.value)}
+        placeholder="Org alias (optional, e.g. d360-uat)"
+      />
+      <input
+        className="d360-input"
+        style={{ flex: 1, minWidth: 220 }}
+        value={loginUrl}
+        onChange={(e) => setLoginUrl(e.target.value)}
+        placeholder="Instance URL (optional, e.g. https://test.salesforce.com)"
+      />
+      <button className="d360-btn d360-btn-primary" onClick={() => void handleConnect()} disabled={connecting}>
+        {connecting ? 'Waiting for Browser Login…' : '+ Connect Org (sf org login web)'}
+      </button>
+    </div>
+  );
+}

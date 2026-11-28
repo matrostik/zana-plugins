@@ -1,0 +1,543 @@
+import { execFile } from 'node:child_process';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import {
+  DEFAULT_API_VERSION,
+  DEFAULT_DATASPACE,
+  type OrgEnvironmentKind,
+  type SfOrgSummary,
+  type TransportMode
+} from '../shared/types.ts';
+
+const execFileAsync = promisify(execFile);
+
+export interface CommandResult {
+  stdout: string;
+  stderr: string;
+  exitCode: number;
+}
+
+export type CommandRunner = (
+  command: string,
+  args: readonly string[],
+  options?: { cwd?: string; timeoutMs?: number }
+) => Promise<CommandResult>;
+
+export type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }
+) => Promise<{
+  ok: boolean;
+  status: number;
+  statusText: string;
+  text(): Promise<string>;
+}>;
+
+export interface ConnectRequest {
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  path: string;
+  body?: unknown;
+  timeoutMs?: number;
+}
+
+export interface ConnectResponse<T = unknown> {
+  status: number;
+  data: T;
+  latencyMs: number;
+  byteLength: number;
+  transportMode: TransportMode;
+}
+
+export interface SfTransport {
+  listOrgs(cwd?: string): Promise<SfOrgSummary[]>;
+  loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]>;
+  request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>>;
+  detectProjectDefaultOrg(projectPath: string | null): string | null;
+  clearSessionCache(orgKey?: string): void;
+}
+
+interface CachedSession {
+  instanceUrl: string;
+  accessToken: string;
+  fetchedAt: number;
+}
+
+export interface SfSessionTransportOptions {
+  sfExecutable?: () => string;
+  runner?: CommandRunner;
+  fetchImpl?: FetchLike;
+  tokenTtlMs?: number;
+  defaultApiVersion?: () => string;
+  now?: () => number;
+}
+
+const DEFAULT_TOKEN_TTL_MS = 15 * 60 * 1000;
+const DEFAULT_CLI_TIMEOUT_MS = 45_000;
+const LOGIN_CLI_TIMEOUT_MS = 180_000;
+
+function findWindowsExecutable(command: string): string | undefined {
+  const names = extname(command) ? [command] : ['.exe', '.cmd', '.bat', '.com'].map((ext) => command + ext);
+  const directories = basename(command) !== command
+    ? [process.cwd()]
+    : (process.env.PATH ?? '').split(delimiter).map((dir) => dir.replace(/^"|"$/g, '')).filter(isAbsolute);
+
+  for (const directory of directories) {
+    for (const name of names) {
+      const candidate = isAbsolute(name) ? name : resolve(directory, name);
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function resolveWindowsInvocation(command: string): { executable: string; entryPoint?: string } {
+  const launcher = findWindowsExecutable(command);
+  if (!launcher) {
+    throw Object.assign(new Error('Salesforce CLI executable not found.'), { code: 'ENOENT' });
+  }
+  if (!/\.(cmd|bat)$/i.test(launcher)) return { executable: launcher };
+
+  const dir = dirname(launcher);
+  // npm installs its shim alongside node_modules on Windows.
+  const npmEntry = join(dir, 'node_modules', '@salesforce', 'cli', 'bin', 'run.js');
+  if (existsSync(npmEntry)) {
+    const executable = findWindowsExecutable(join(dir, 'node.exe')) ?? findWindowsExecutable('node.exe');
+    if (executable) return { executable, entryPoint: npmEntry };
+  }
+
+  // The Windows installer ships its own Node and can install updates under LOCALAPPDATA.
+  const bundledClient = join(dir, '..', 'client');
+  const installedClients = [bundledClient, join(dir, '..')];
+  const updateRoot = process.env.LOCALAPPDATA;
+  if (updateRoot && statSync(bundledClient, { throwIfNoEntry: false })?.isDirectory()) {
+    installedClients.unshift(join(updateRoot, 'sf', 'client'));
+  }
+  for (const client of installedClients) {
+    const executable = join(client, 'bin', 'node.exe');
+    const entryPoint = join(client, 'bin', 'run');
+    if (existsSync(executable) && existsSync(entryPoint)) return { executable, entryPoint };
+  }
+
+  throw new Error('Unsupported Salesforce CLI batch launcher. Install the Windows or npm Salesforce CLI, or configure an executable path.');
+}
+
+export const defaultCommandRunner: CommandRunner = async (command, args, options) => {
+  try {
+    const { executable, entryPoint } = process.platform === 'win32'
+      ? resolveWindowsInvocation(command)
+      : { executable: command };
+    const argv = entryPoint ? [entryPoint, ...args] : [...args];
+    const { stdout, stderr } = await execFileAsync(executable, argv, {
+      cwd: options?.cwd,
+      timeout: options?.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
+      maxBuffer: 25 * 1024 * 1024,
+      windowsHide: true
+    });
+    return { stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 };
+  } catch (err) {
+    const error = err as NodeJS.ErrnoException & {
+      stdout?: string | Buffer;
+      stderr?: string | Buffer;
+      code?: number | string;
+    };
+    if (error.code === 'ENOENT') {
+      throw new Error(
+        `Salesforce CLI ("${command}") was not found on PATH. Install @salesforce/cli or set the sf executable path in D360 Toolkit settings.`
+      );
+    }
+    return {
+      stdout: String(error.stdout ?? ''),
+      stderr: String(error.stderr ?? error.message ?? ''),
+      exitCode: typeof error.code === 'number' ? error.code : 1
+    };
+  }
+};
+
+function parseJsonSafe<T>(text: string): T | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed) as T;
+  } catch {
+    const start = trimmed.indexOf('{');
+    const end = trimmed.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(trimmed.slice(start, end + 1)) as T;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+function extractSfErrorMessage(stdout: string, stderr: string, fallback: string): string {
+  const parsed = parseJsonSafe<{ message?: string; name?: string }>(stdout) ??
+    parseJsonSafe<{ message?: string; name?: string }>(stderr);
+  if (parsed?.message) return parsed.message;
+  const raw = (stderr || stdout).trim();
+  return raw ? raw.slice(0, 600) : fallback;
+}
+
+function classifyOrgEnvironment(raw: Record<string, unknown>, group: string): {
+  environment: OrgEnvironmentKind;
+  isProd: boolean;
+} {
+  const isScratch = Boolean(raw.isScratch) || group === 'scratchOrgs';
+  const isSandbox = Boolean(raw.isSandbox) || group === 'sandboxes';
+  const isDevHub = Boolean(raw.isDevHub) || group === 'devHubs';
+  const instanceUrl = String(raw.instanceUrl ?? '').toLowerCase();
+  const looksSandboxUrl = instanceUrl.includes('.sandbox.') || instanceUrl.includes('--');
+
+  if (isScratch) return { environment: 'scratch', isProd: false };
+  if (isSandbox || looksSandboxUrl) return { environment: 'sandbox', isProd: false };
+  if (isDevHub) return { environment: 'devhub', isProd: true };
+  if (group === 'nonScratchOrgs' || group === 'other') {
+    return { environment: 'prod', isProd: true };
+  }
+  return { environment: 'unknown', isProd: false };
+}
+
+function parseOrgListResult(raw: unknown, defaultApiVersion: string): SfOrgSummary[] {
+  const root = (raw as { result?: Record<string, unknown> })?.result ?? {};
+  const groups = ['nonScratchOrgs', 'sandboxes', 'scratchOrgs', 'devHubs', 'other'];
+  const byUsername = new Map<string, SfOrgSummary>();
+
+  for (const group of groups) {
+    const entries = root[group];
+    if (!Array.isArray(entries)) continue;
+    for (const item of entries) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const username = typeof rec.username === 'string' ? rec.username : '';
+      if (!username) continue;
+      const { environment, isProd } = classifyOrgEnvironment(rec, group);
+      const existing = byUsername.get(username);
+      const alias = typeof rec.alias === 'string' && rec.alias.trim() ? rec.alias.trim() : existing?.alias ?? null;
+      byUsername.set(username, {
+        alias,
+        username,
+        orgId: typeof rec.orgId === 'string' ? rec.orgId : existing?.orgId,
+        instanceUrl: typeof rec.instanceUrl === 'string' ? rec.instanceUrl : existing?.instanceUrl,
+        connectedStatus: typeof rec.connectedStatus === 'string' ? rec.connectedStatus : existing?.connectedStatus,
+        isDefaultUsername: Boolean(rec.isDefaultUsername) || Boolean(existing?.isDefaultUsername),
+        isScratch: Boolean(rec.isScratch) || environment === 'scratch',
+        isSandbox: Boolean(rec.isSandbox) || environment === 'sandbox',
+        isDevHub: Boolean(rec.isDevHub) || environment === 'devhub',
+        environment,
+        isProd,
+        apiVersion: defaultApiVersion,
+        defaultDataspace: DEFAULT_DATASPACE
+      });
+    }
+  }
+
+  return Array.from(byUsername.values()).sort((a, b) => {
+    if (a.isDefaultUsername !== b.isDefaultUsername) return a.isDefaultUsername ? -1 : 1;
+    return (a.alias ?? a.username).localeCompare(b.alias ?? b.username);
+  });
+}
+
+function formatSalesforceHttpError(status: number, bodyText: string): string {
+  const parsed = parseJsonSafe<unknown>(bodyText);
+  if (Array.isArray(parsed) && parsed.length > 0) {
+    const first = parsed[0] as Record<string, unknown>;
+    const code = typeof first.errorCode === 'string' ? `${first.errorCode}: ` : '';
+    const msg = typeof first.message === 'string' ? first.message : bodyText.slice(0, 400);
+    return `Salesforce API ${status} — ${code}${msg}`;
+  }
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const msg =
+      (typeof obj.message === 'string' && obj.message) ||
+      (typeof obj.error_description === 'string' && obj.error_description) ||
+      (typeof obj.error === 'string' && obj.error);
+    if (msg) return `Salesforce API ${status} — ${msg}`;
+  }
+  return `Salesforce API ${status}: ${bodyText.slice(0, 400) || 'Request failed'}`;
+}
+
+function validateLoginAlias(alias: string): string {
+  if (alias.startsWith('-') || /[\s\x00-\x1f]/.test(alias)) {
+    throw new Error('Invalid org alias: alias cannot start with "-" or contain whitespace.');
+  }
+  return alias;
+}
+
+function validateInstanceUrl(instanceUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(instanceUrl);
+  } catch {
+    throw new Error('Invalid Salesforce instance URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Salesforce instance URL must use http: or https:.');
+  }
+  return instanceUrl;
+}
+
+/**
+ * Deep transport module behind the SfTransport seam.
+ * Uses Salesforce CLI for zero-OAuth-app org discovery, login, and memory-only
+ * token acquisition (`sf org auth show-access-token`), executes Connect REST
+ * calls over native Node fetch, and automatically falls back to
+ * `sf api request rest` if token export is unavailable.
+ */
+export class SfSessionTransport implements SfTransport {
+  private readonly sfExecutable: () => string;
+  private readonly runner: CommandRunner;
+  private readonly fetchImpl: FetchLike;
+  private readonly tokenTtlMs: number;
+  private readonly defaultApiVersion: () => string;
+  private readonly now: () => number;
+
+  /** Strictly in-memory session cache; never persisted to SQLite or disk. */
+  private readonly sessions = new Map<string, CachedSession>();
+  /** Orgs where token export is unavailable and sf api request rest fallback is active. */
+  private readonly fallbackOrgs = new Set<string>();
+
+  constructor(options: SfSessionTransportOptions = {}) {
+    this.sfExecutable = options.sfExecutable ?? (() => 'sf');
+    this.runner = options.runner ?? defaultCommandRunner;
+    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+    this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS;
+    this.defaultApiVersion = options.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  detectProjectDefaultOrg(projectPath: string | null): string | null {
+    if (!projectPath) return null;
+    const candidates = [
+      join(projectPath, '.sf', 'config.json'),
+      join(projectPath, '.sfdx', 'sfdx-config.json')
+    ];
+    for (const filePath of candidates) {
+      if (!existsSync(filePath)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>;
+        const value = parsed['target-org'] ?? parsed.defaultusername;
+        if (typeof value === 'string' && value.trim()) return value.trim();
+      } catch {
+        // Ignore malformed local sf config and continue checking fallbacks.
+      }
+    }
+    return null;
+  }
+
+  clearSessionCache(orgKey?: string): void {
+    if (orgKey) {
+      this.sessions.delete(orgKey);
+      this.fallbackOrgs.delete(orgKey);
+      return;
+    }
+    this.sessions.clear();
+    this.fallbackOrgs.clear();
+  }
+
+  async listOrgs(cwd?: string): Promise<SfOrgSummary[]> {
+    const res = await this.runner(this.sfExecutable(), ['org', 'list', '--json'], { cwd });
+    const parsed = parseJsonSafe<unknown>(res.stdout);
+    if (res.exitCode !== 0 && !parsed) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Failed to list Salesforce CLI orgs.'));
+    }
+    const orgs = parseOrgListResult(parsed, this.defaultApiVersion());
+    return orgs.map((org) => {
+      const key = org.alias ?? org.username;
+      const mode: TransportMode = this.fallbackOrgs.has(key) || this.fallbackOrgs.has(org.username)
+        ? 'sf-cli-rest'
+        : 'native-fetch';
+      return { ...org, transportMode: mode };
+    });
+  }
+
+  async loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]> {
+    const args = ['org', 'login', 'web', '--json'];
+    const alias = options.alias?.trim();
+    if (alias) {
+      args.push('--alias', validateLoginAlias(alias));
+    }
+    const instanceUrl = options.instanceUrl?.trim();
+    if (instanceUrl) {
+      args.push('--instance-url', validateInstanceUrl(instanceUrl));
+    }
+    const res = await this.runner(this.sfExecutable(), args, {
+      cwd: options.cwd,
+      timeoutMs: LOGIN_CLI_TIMEOUT_MS
+    });
+    if (res.exitCode !== 0) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Salesforce CLI web login failed.'));
+    }
+    this.clearSessionCache();
+    return this.listOrgs(options.cwd);
+  }
+
+  async request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+    const normalizedOrg = orgKey.trim();
+    if (!normalizedOrg) {
+      throw new Error('Target Salesforce org is required.');
+    }
+    if (normalizedOrg.startsWith('-')) {
+      throw new Error('Invalid target Salesforce org identifier.');
+    }
+
+    if (this.fallbackOrgs.has(normalizedOrg)) {
+      return this.requestViaSfCliRest<T>(normalizedOrg, req);
+    }
+
+    const session = await this.acquireSession(normalizedOrg, false);
+    if (!session) {
+      this.fallbackOrgs.add(normalizedOrg);
+      return this.requestViaSfCliRest<T>(normalizedOrg, req);
+    }
+
+    const first = await this.executeNativeFetch<T>(session, req);
+    if (first.status !== 401) {
+      return first;
+    }
+
+    // Token expired: force refresh via sf CLI once and retry.
+    const refreshed = await this.acquireSession(normalizedOrg, true);
+    if (!refreshed) {
+      this.fallbackOrgs.add(normalizedOrg);
+      return this.requestViaSfCliRest<T>(normalizedOrg, req);
+    }
+    const retry = await this.executeNativeFetch<T>(refreshed, req);
+    if (retry.status === 401) {
+      throw new Error(
+        `Session for "${normalizedOrg}" is unauthorized (401). Re-authenticate with "Connect Org" (sf org login web).`
+      );
+    }
+    return retry;
+  }
+
+  private async acquireSession(orgKey: string, forceRefresh: boolean): Promise<CachedSession | null> {
+    if (!forceRefresh) {
+      const cached = this.sessions.get(orgKey);
+      if (cached && this.now() - cached.fetchedAt < this.tokenTtlMs) {
+        return cached;
+      }
+    } else {
+      this.sessions.delete(orgKey);
+    }
+
+    // sf org display refreshes expired CLI tokens and returns instanceUrl.
+    const displayRes = await this.runner(this.sfExecutable(), [
+      'org',
+      'display',
+      '--target-org',
+      orgKey,
+      '--json'
+    ]);
+    const displayJson = parseJsonSafe<{ result?: { instanceUrl?: string; accessToken?: string } }>(
+      displayRes.stdout
+    );
+    if (displayRes.exitCode !== 0 || !displayJson?.result?.instanceUrl) {
+      return null;
+    }
+
+    const instanceUrl = displayJson.result.instanceUrl.replace(/\/+$/, '');
+    let accessToken = displayJson.result.accessToken;
+
+    // Post-May 2026 sf CLI redacts accessToken in `sf org display`; use `sf org auth show-access-token`.
+    if (!accessToken || accessToken === '[REDACTED]') {
+      const tokenRes = await this.runner(this.sfExecutable(), [
+        'org',
+        'auth',
+        'show-access-token',
+        '--target-org',
+        orgKey,
+        '--json',
+        '--no-prompt'
+      ]);
+      const tokenJson = parseJsonSafe<{ result?: { accessToken?: string } }>(tokenRes.stdout);
+      accessToken = tokenJson?.result?.accessToken;
+    }
+
+    if (!accessToken || accessToken === '[REDACTED]') {
+      return null;
+    }
+
+    const session: CachedSession = { instanceUrl, accessToken, fetchedAt: this.now() };
+    this.sessions.set(orgKey, session);
+    return session;
+  }
+
+  private async executeNativeFetch<T>(
+    session: CachedSession,
+    req: ConnectRequest
+  ): Promise<ConnectResponse<T>> {
+    const cleanPath = req.path.startsWith('/') ? req.path : `/${req.path}`;
+    const url = `${session.instanceUrl}${cleanPath}`;
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${session.accessToken}`,
+      Accept: 'application/json'
+    };
+    let body: string | undefined;
+    if (req.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), req.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS);
+    const start = this.now();
+    try {
+      const res = await this.fetchImpl(url, {
+        method: req.method,
+        headers,
+        body,
+        signal: controller.signal
+      });
+      const text = await res.text();
+      const latencyMs = Math.max(0, this.now() - start);
+      const byteLength = Buffer.byteLength(text, 'utf8');
+
+      if (res.status === 401) {
+        return { status: 401, data: null as T, latencyMs, byteLength, transportMode: 'native-fetch' };
+      }
+      if (!res.ok) {
+        throw new Error(formatSalesforceHttpError(res.status, text));
+      }
+      const parsed = text.trim() ? (parseJsonSafe<T>(text) ?? (text as unknown as T)) : (null as T);
+      return {
+        status: res.status,
+        data: parsed,
+        latencyMs,
+        byteLength,
+        transportMode: 'native-fetch'
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async requestViaSfCliRest<T>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+    const cleanPath = req.path.startsWith('/') ? req.path : `/${req.path}`;
+    const args = ['api', 'request', 'rest', cleanPath, '--target-org', orgKey, '--method', req.method];
+    if (req.body !== undefined) {
+      const serialized = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+      args.push('--body', serialized);
+    }
+
+    const start = this.now();
+    const res = await this.runner(this.sfExecutable(), args, { timeoutMs: req.timeoutMs });
+    const latencyMs = Math.max(0, this.now() - start);
+    if (res.exitCode !== 0) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, `sf api request rest failed for ${cleanPath}`));
+    }
+    const byteLength = Buffer.byteLength(res.stdout, 'utf8');
+    const parsed = res.stdout.trim()
+      ? (parseJsonSafe<T>(res.stdout) ?? (res.stdout as unknown as T))
+      : (null as T);
+    return {
+      status: 200,
+      data: parsed,
+      latencyMs,
+      byteLength,
+      transportMode: 'sf-cli-rest'
+    };
+  }
+}

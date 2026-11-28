@@ -1,0 +1,54 @@
+{
+  "name": "@zcc-ext/d360-toolkit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Project-level Salesforce Data 360 & Personalization Toolkit for Zana Command Center: Data 360 SQL Workbench (DLOs, DMOs, CIs, Unified objects), Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
+  "engines": {
+    "zcc": ">=1.0.0",
+    "zccPluginSdk": ">=0.1.0"
+  },
+  "zcc": {
+    "name": "D360 Toolkit",
+    "description": "Project-level Salesforce Data 360 & Personalization Toolkit: query DLOs, DMOs, Calculated Insights, and Unified objects with schema-aware SQL autocomplete, inspect Real-Time and Standard Data Graphs with live diffing, and expose read-only Data 360 tools to Zana agents — zero OAuth app required.",
+    "branding": {
+      "icon": "Database"
+    },
+    "server": "./server.mjs",
+    "app": "./app.js",
+    "projectTab": {
+      "label": "D360 Toolkit",
+      "icon": "Database",
+      "global": false
+    },
+    "skills": [
+      "skills"
+    ]
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.18.6",
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-sql": "^6.8.0",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.5",
+    "@lezer/highlight": "^1.2.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^22.19.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitest/coverage-v8": "^4.1.11",
+    "jsdom": "^26.1.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.11"
+  }
+}

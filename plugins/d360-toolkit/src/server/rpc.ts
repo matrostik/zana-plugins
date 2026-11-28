@@ -1,0 +1,261 @@
+import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
+import { DEFAULT_DATASPACE, type DataGraphLookupKey, type DataGraphQueryInput } from '../shared/types.ts';
+import type { D360Toolkit } from './d360-toolkit.ts';
+import type { WorkbenchStore } from './workbench-store.ts';
+
+function asRecord(args: unknown): Record<string, unknown> {
+  return args && typeof args === 'object' ? (args as Record<string, unknown>) : {};
+}
+
+function requireString(obj: Record<string, unknown>, key: string): string {
+  const val = obj[key];
+  if (typeof val !== 'string' || !val.trim()) {
+    throw new Error(`Missing required string parameter "${key}".`);
+  }
+  return val.trim();
+}
+
+function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
+  const val = obj[key];
+  return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
+function parseLookupKeys(raw: unknown): DataGraphLookupKey[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid lookupKeys: expected an array of { fieldPath, value } objects.');
+  }
+  return raw.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Invalid lookupKeys[${idx}]: expected an object with string fieldPath and value.`);
+    }
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.fieldPath !== 'string' || typeof rec.value !== 'string') {
+      throw new Error(`Invalid lookupKeys[${idx}]: fieldPath and value must be strings.`);
+    }
+    return { fieldPath: rec.fieldPath, value: rec.value };
+  });
+}
+
+function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
+  zcc.rpc.method('workbench.load', async (args) => {
+    const p = asRecord(args);
+    return toolkit.getProjectWorkbench(requireString(p, 'projectId'));
+  });
+
+  zcc.rpc.method('orgs.list', async (args) => {
+    const p = asRecord(args);
+    return toolkit.listOrgs(optionalString(p, 'projectId'));
+  });
+
+  zcc.rpc.method('orgs.connect', async (args) => {
+    const p = asRecord(args);
+    return toolkit.connectOrg({
+      alias: optionalString(p, 'alias'),
+      instanceUrl: optionalString(p, 'instanceUrl'),
+      projectId: optionalString(p, 'projectId')
+    });
+  });
+
+  zcc.rpc.method('orgs.setPrefs', (args) => {
+    const p = asRecord(args);
+    return toolkit.setOrgPrefs({
+      orgKey: requireString(p, 'orgKey'),
+      apiVersion: optionalString(p, 'apiVersion'),
+      defaultDataspace: optionalString(p, 'defaultDataspace'),
+      isProdOverride: typeof p.isProdOverride === 'boolean' || p.isProdOverride === null
+        ? (p.isProdOverride as boolean | null)
+        : undefined
+    });
+  });
+
+  zcc.rpc.method('orgs.bindProject', (args) => {
+    const p = asRecord(args);
+    return toolkit.bindProjectOrg({
+      projectId: requireString(p, 'projectId'),
+      orgKey: optionalString(p, 'orgKey') ?? null,
+      dataspace: optionalString(p, 'dataspace')
+    });
+  });
+
+  zcc.rpc.method('dataspaces.list', async (args) => {
+    const p = asRecord(args);
+    return toolkit.listDataSpaces(requireString(p, 'orgKey'));
+  });
+
+  zcc.rpc.method('catalog.get', async (args) => {
+    const p = asRecord(args);
+    return toolkit.getCatalog(requireString(p, 'orgKey'), optionalString(p, 'dataspace'), {
+      refresh: Boolean(p.refresh),
+      includeUnmappedDmos: Boolean(p.includeUnmappedDmos)
+    });
+  });
+
+  zcc.rpc.method('catalog.describe', async (args) => {
+    const p = asRecord(args);
+    return toolkit.describeObject(
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      requireString(p, 'objectName')
+    );
+  });
+}
+
+function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
+  zcc.rpc.method('sql.submit', async (args) => {
+    const p = asRecord(args);
+    return toolkit.submitSql({
+      orgKey: requireString(p, 'orgKey'),
+      dataspace: optionalString(p, 'dataspace'),
+      sql: requireString(p, 'sql'),
+      pageSize: typeof p.pageSize === 'number' ? p.pageSize : undefined,
+      projectId: optionalString(p, 'projectId')
+    });
+  });
+
+  zcc.rpc.method('sql.status', async (args) => {
+    const p = asRecord(args);
+    return toolkit.getSqlStatus(
+      requireString(p, 'orgKey'),
+      requireString(p, 'queryId'),
+      optionalString(p, 'dataspace')
+    );
+  });
+
+  zcc.rpc.method('sql.rows', async (args) => {
+    const p = asRecord(args);
+    return toolkit.getSqlRows(requireString(p, 'orgKey'), requireString(p, 'queryId'), {
+      offset: typeof p.offset === 'number' ? p.offset : 0,
+      limit: typeof p.limit === 'number' ? p.limit : undefined,
+      dataspace: optionalString(p, 'dataspace')
+    });
+  });
+
+  zcc.rpc.method('sql.cancel', async (args) => {
+    const p = asRecord(args);
+    return toolkit.cancelSql(
+      requireString(p, 'orgKey'),
+      requireString(p, 'queryId'),
+      optionalString(p, 'dataspace')
+    );
+  });
+
+  zcc.rpc.method('sql.export', async (args) => {
+    const p = asRecord(args);
+    const format = p.format === 'json' ? 'json' : 'csv';
+    return toolkit.exportSqlRows({
+      orgKey: requireString(p, 'orgKey'),
+      queryId: requireString(p, 'queryId'),
+      dataspace: optionalString(p, 'dataspace'),
+      format,
+      maxRows: typeof p.maxRows === 'number' ? p.maxRows : undefined
+    });
+  });
+}
+
+function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore): void {
+  zcc.rpc.method('workbench.saveTab', (args) => {
+    const p = asRecord(args);
+    return store.saveTab({
+      id: optionalString(p, 'id'),
+      projectId: requireString(p, 'projectId'),
+      title: optionalString(p, 'title') ?? 'Untitled.sql',
+      sql: typeof p.sql === 'string' ? p.sql : ''
+    });
+  });
+
+  zcc.rpc.method('workbench.deleteTab', (args) => {
+    const p = asRecord(args);
+    store.deleteTab(requireString(p, 'projectId'), requireString(p, 'tabId'));
+    return { deleted: true };
+  });
+
+  zcc.rpc.method('workbench.saveQuery', (args) => {
+    const p = asRecord(args);
+    return store.saveQuery({
+      id: optionalString(p, 'id'),
+      projectId: requireString(p, 'projectId'),
+      title: requireString(p, 'title'),
+      sql: requireString(p, 'sql'),
+      dataspace: optionalString(p, 'dataspace')
+    });
+  });
+
+  zcc.rpc.method('workbench.deleteSavedQuery', (args) => {
+    const p = asRecord(args);
+    store.deleteSavedQuery(requireString(p, 'projectId'), requireString(p, 'queryId'));
+    return { deleted: true };
+  });
+
+  zcc.rpc.method('workbench.history', (args) => {
+    const p = asRecord(args);
+    return store.listHistory(
+      requireString(p, 'projectId'),
+      typeof p.limit === 'number' ? p.limit : 50
+    );
+  });
+}
+
+function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store: WorkbenchStore): void {
+  zcc.rpc.method('graphs.list', async (args) => {
+    const p = asRecord(args);
+    return toolkit.listDataGraphs(requireString(p, 'orgKey'), optionalString(p, 'dataspace'));
+  });
+
+  zcc.rpc.method('graphs.query', async (args) => {
+    const p = asRecord(args);
+    const input: DataGraphQueryInput = {
+      graphEntityName: requireString(p, 'graphEntityName'),
+      graphType: p.graphType === 'real-time' ? 'real-time' : 'standard',
+      dataspace: optionalString(p, 'dataspace'),
+      mode: p.mode === 'id' ? 'id' : 'lookup',
+      recordId: optionalString(p, 'recordId'),
+      lookupKeys: p.lookupKeys !== undefined ? parseLookupKeys(p.lookupKeys) : undefined,
+      fields: optionalString(p, 'fields'),
+      filters: optionalString(p, 'filters'),
+      live: Boolean(p.live),
+      noCache: Boolean(p.noCache)
+    };
+    return toolkit.queryDataGraph(requireString(p, 'orgKey'), input);
+  });
+
+  zcc.rpc.method('graphs.refresh', async (args) => {
+    const p = asRecord(args);
+    return toolkit.refreshDataGraph(requireString(p, 'orgKey'), requireString(p, 'graphApiName'));
+  });
+
+  zcc.rpc.method('graphs.presets.save', (args) => {
+    const p = asRecord(args);
+    return store.saveGraphPreset({
+      id: optionalString(p, 'id'),
+      projectId: requireString(p, 'projectId'),
+      name: requireString(p, 'name'),
+      graphEntityName: requireString(p, 'graphEntityName'),
+      dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      mode: p.mode === 'id' ? 'id' : 'lookup',
+      recordId: optionalString(p, 'recordId'),
+      lookupKeys: p.lookupKeys !== undefined ? parseLookupKeys(p.lookupKeys) : [],
+      fields: optionalString(p, 'fields'),
+      filters: optionalString(p, 'filters'),
+      live: Boolean(p.live),
+      noCache: p.noCache !== false
+    });
+  });
+
+  zcc.rpc.method('graphs.presets.delete', (args) => {
+    const p = asRecord(args);
+    store.deleteGraphPreset(requireString(p, 'projectId'), requireString(p, 'presetId'));
+    return { deleted: true };
+  });
+}
+
+export function registerRpcHandlers(
+  zcc: ZccPluginApi,
+  toolkit: D360Toolkit,
+  store: WorkbenchStore
+): void {
+  registerOrgRpcHandlers(zcc, toolkit);
+  registerSqlRpcHandlers(zcc, toolkit);
+  registerWorkbenchRpcHandlers(zcc, store);
+  registerGraphRpcHandlers(zcc, toolkit, store);
+}

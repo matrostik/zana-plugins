@@ -1,0 +1,273 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { defaultCommandRunner, SfSessionTransport, type CommandRunner, type FetchLike } from '../server/sf-transport.ts';
+
+describe('SfSessionTransport', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== 'win32')('launches the Salesforce npm CLI directly and preserves literal arguments', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd360-sf-shim-'));
+    tempDirs.push(dir);
+    const shim = join(dir, 'sf.cmd');
+    const entry = join(dir, 'node_modules', '@salesforce', 'cli', 'bin');
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(shim, '@exit /b 17\r\n');
+    writeFileSync(join(entry, 'run.js'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+    const args = ['org with spaces', 'a & b', '{"sql":"SELECT 1"}'];
+    const result = await defaultCommandRunner(shim, args);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(args);
+  });
+
+  it('discovers and classifies orgs (prod, sandbox, scratch, devhub) and detects .sf/config.json', async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), 'd360-sf-proj-'));
+    tempDirs.push(projectDir);
+    mkdirSync(join(projectDir, '.sf'));
+    writeFileSync(join(projectDir, '.sf', 'config.json'), JSON.stringify({ 'target-org': 'd360-uat' }), 'utf8');
+
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'list') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: {
+              nonScratchOrgs: [
+                {
+                  alias: 'd360-prod',
+                  username: 'admin@prod.example.com',
+                  instanceUrl: 'https://acme.my.salesforce.com',
+                  isDefaultUsername: false
+                },
+                {
+                  alias: 'd360-uat',
+                  username: 'dev@uat.example.com',
+                  instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com',
+                  isDefaultUsername: true
+                }
+              ],
+              scratchOrgs: [
+                {
+                  alias: 'd360-scratch',
+                  username: 'scratch@example.com',
+                  instanceUrl: 'https://s1.scratch.my.salesforce.com',
+                  isScratch: true
+                }
+              ],
+              devHubs: [
+                {
+                  alias: 'my-devhub',
+                  username: 'hub@example.com',
+                  instanceUrl: 'https://hub.my.salesforce.com',
+                  isDevHub: true
+                }
+              ]
+            }
+          })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const transport = new SfSessionTransport({ runner, defaultApiVersion: () => 'v65.0' });
+    expect(transport.detectProjectDefaultOrg(projectDir)).toBe('d360-uat');
+    expect(transport.detectProjectDefaultOrg(null)).toBeNull();
+
+    const orgs = await transport.listOrgs(projectDir);
+    expect(orgs.map((o) => o.alias)).toEqual(['d360-uat', 'd360-prod', 'd360-scratch', 'my-devhub']);
+    expect(orgs.find((o) => o.alias === 'd360-prod')?.isProd).toBe(true);
+    expect(orgs.find((o) => o.alias === 'd360-uat')?.environment).toBe('sandbox');
+    expect(orgs.find((o) => o.alias === 'd360-uat')?.isProd).toBe(false);
+    expect(orgs.find((o) => o.alias === 'd360-scratch')?.environment).toBe('scratch');
+    expect(orgs.find((o) => o.alias === 'my-devhub')?.environment).toBe('devhub');
+  });
+
+  it('acquires token via sf org auth show-access-token when sf org display is redacted, caches in memory, and refreshes once on 401', async () => {
+    let clock = 1_000_000;
+    let tokenCounter = 0;
+
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: {
+              instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com/',
+              accessToken: '[REDACTED]'
+            }
+          })
+        };
+      }
+      if (args[0] === 'org' && args[1] === 'auth' && args[2] === 'show-access-token') {
+        tokenCounter++;
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { accessToken: `tok-${tokenCounter}` } })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let fetchCalls = 0;
+    const fetchImpl: FetchLike = vi.fn(async (url, init) => {
+      fetchCalls++;
+      if (fetchCalls === 1) {
+        expect(init?.headers?.Authorization).toBe('Bearer tok-1');
+        expect(url).toBe('https://acme--uat.sandbox.my.salesforce.com/services/data/v65.0/ssot/data-spaces');
+        return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ dataSpaces: [{ name: 'default' }] }) };
+      }
+      if (fetchCalls === 2) {
+        // Cached token reused, returns 401 to trigger refresh
+        expect(init?.headers?.Authorization).toBe('Bearer tok-1');
+        return { ok: false, status: 401, statusText: 'Unauthorized', text: async () => 'Session expired' };
+      }
+      // Retry after refresh must use tok-2
+      expect(init?.headers?.Authorization).toBe('Bearer tok-2');
+      return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ ok: true }) };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      fetchImpl,
+      now: () => clock
+    });
+
+    const first = await transport.request<{ dataSpaces: Array<{ name: string }> }>('d360-uat', {
+      method: 'GET',
+      path: '/services/data/v65.0/ssot/data-spaces'
+    });
+    expect(first.transportMode).toBe('native-fetch');
+    expect(first.data.dataSpaces[0].name).toBe('default');
+    expect(tokenCounter).toBe(1);
+
+    // Second request uses cache, hits 401, refreshes once, and succeeds
+    clock += 1000;
+    const second = await transport.request<{ ok: boolean }>('d360-uat', {
+      method: 'POST',
+      path: '/services/data/v65.0/ssot/query-sql',
+      body: { sql: 'SELECT 1' }
+    });
+    expect(second.data.ok).toBe(true);
+    expect(tokenCounter).toBe(2);
+    expect(fetchCalls).toBe(3);
+
+    transport.clearSessionCache('d360-uat');
+  });
+
+  it('automatically falls back to sf api request rest when token export is unavailable', async () => {
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: '[REDACTED]' } })
+        };
+      }
+      if (args[0] === 'org' && args[1] === 'auth') {
+        return { exitCode: 1, stdout: '', stderr: 'Unknown command show-access-token' };
+      }
+      if (args[0] === 'api' && args[1] === 'request' && args[2] === 'rest') {
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ data: [{ id: 'rec-1' }] }) };
+      }
+      if (args[0] === 'org' && args[1] === 'list') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { nonScratchOrgs: [{ alias: 'locked-org', username: 'u@locked.com' }] }
+          })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const fetchImpl: FetchLike = vi.fn(async () => {
+      throw new Error('fetch should not be called in fallback mode');
+    });
+
+    const transport = new SfSessionTransport({ runner, fetchImpl });
+    const res = await transport.request<{ data: Array<{ id: string }> }>('locked-org', {
+      method: 'POST',
+      path: '/services/data/v65.0/ssot/query-sql',
+      body: { sql: 'SELECT 1' }
+    });
+    expect(res.transportMode).toBe('sf-cli-rest');
+    expect(res.data.data[0].id).toBe('rec-1');
+
+    // Subsequent listOrgs reports sf-cli-rest mode for that org
+    const orgs = await transport.listOrgs();
+    expect(orgs[0].transportMode).toBe('sf-cli-rest');
+  });
+
+  it('rejects flag-like aliases, non-http instance URLs, and flag-like org keys', async () => {
+    const runner = vi.fn();
+    const transport = new SfSessionTransport({ runner });
+
+    await expect(transport.loginOrg({ alias: '--help' })).rejects.toThrow(/Invalid org alias/i);
+    await expect(transport.loginOrg({ alias: 'bad alias' })).rejects.toThrow(/Invalid org alias/i);
+    await expect(transport.loginOrg({ instanceUrl: '--target-org' })).rejects.toThrow(/Invalid Salesforce instance URL/i);
+    await expect(transport.loginOrg({ instanceUrl: 'javascript:alert(1)' })).rejects.toThrow(/http: or https:/i);
+    await expect(transport.request('-target', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' })).rejects.toThrow(/Invalid target/i);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('formats Salesforce REST API error responses and supports loginOrg', async () => {
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'login') {
+        expect(args).toContain('--alias');
+        expect(args).toContain('new-org');
+        expect(args).toContain('--instance-url');
+        expect(args).toContain('https://test.salesforce.com');
+        return { exitCode: 0, stdout: '{}', stderr: '' };
+      }
+      if (args[0] === 'org' && args[1] === 'list') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { sandboxes: [{ alias: 'new-org', username: 'u@test.com', isSandbox: true }] }
+          })
+        };
+      }
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { instanceUrl: 'https://test.salesforce.com', accessToken: 'direct-tok' }
+          })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'fail' };
+    });
+
+    const fetchImpl: FetchLike = vi.fn(async () => ({
+      ok: false,
+      status: 400,
+      statusText: 'Bad Request',
+      text: async () => JSON.stringify([{ errorCode: 'MALFORMED_QUERY', message: 'Unexpected token' }])
+    }));
+
+    const transport = new SfSessionTransport({ runner, fetchImpl });
+    const loggedIn = await transport.loginOrg({
+      alias: 'new-org',
+      instanceUrl: 'https://test.salesforce.com'
+    });
+    expect(loggedIn).toHaveLength(1);
+    expect(loggedIn[0].alias).toBe('new-org');
+
+    await expect(
+      transport.request('new-org', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' })
+    ).rejects.toThrow(/MALFORMED_QUERY: Unexpected token/);
+  });
+});
