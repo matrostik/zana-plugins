@@ -34,33 +34,12 @@ const AGENT_TOOLS = [
 ];
 
 export function ProjectOrgView(props: ProjectOrgViewProps) {
-  const {
-    projectId,
-    projectName,
-    projectPath,
-    binding,
-    orgs,
-    orgsLoading,
-    onRescanOrgs,
-    onBindOrg,
-    rpcCall,
-    onError
-  } = props;
+  const { projectId, projectName, projectPath, binding, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
 
-  const handleApiVersionChange = async (org: SfOrgSummary, nextVersion: string) => {
+  const updateOrgPref = async (org: SfOrgSummary, patch: { apiVersion?: string; isProdOverride?: boolean }) => {
     const key = org.alias ?? org.username;
     try {
-      await rpcCall('orgs.setPrefs', { orgKey: key, apiVersion: nextVersion });
-      onRescanOrgs();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleToggleProd = async (org: SfOrgSummary) => {
-    const key = org.alias ?? org.username;
-    try {
-      await rpcCall('orgs.setPrefs', { orgKey: key, isProdOverride: !org.isProd });
+      await rpcCall('orgs.setPrefs', { orgKey: key, ...patch });
       onRescanOrgs();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -69,23 +48,13 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
 
   return (
     <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Project Binding Summary */}
-      <div className="d360-card">
-        <div className="d360-row-between" style={{ marginBottom: 8 }}>
-          <div>
-            <strong>Project Scope: {projectName}</strong>
-            <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
-              {projectPath ? `Root: ${projectPath}` : `Project ID: ${projectId}`} ·{' '}
-              {binding?.detectedSfDefaultOrg
-                ? `Detected .sf/config.json target-org: ${binding.detectedSfDefaultOrg}`
-                : 'No local .sf/config.json target-org detected'}
-            </div>
-          </div>
-          <span className="d360-badge d360-badge-std">Project-Level Plugin</span>
-        </div>
-      </div>
+      <ProjectScopeSummaryCard
+        projectId={projectId}
+        projectName={projectName}
+        projectPath={projectPath}
+        detectedSfDefaultOrg={binding?.detectedSfDefaultOrg}
+      />
 
-      {/* Zero-OAuth-App sf CLI Orgs */}
       <div className="d360-card">
         <div className="d360-row-between" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
           <div>
@@ -107,12 +76,36 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
           orgs={orgs}
           binding={binding}
           onBindOrg={onBindOrg}
-          handleToggleProd={handleToggleProd}
-          handleApiVersionChange={handleApiVersionChange}
+          onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
+          onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
         />
       </div>
 
       <AgentToolsCard />
+    </div>
+  );
+}
+
+function ProjectScopeSummaryCard({ projectId, projectName, projectPath, detectedSfDefaultOrg }: {
+  projectId: string;
+  projectName: string;
+  projectPath: string | null;
+  detectedSfDefaultOrg?: string | null;
+}) {
+  return (
+    <div className="d360-card">
+      <div className="d360-row-between" style={{ marginBottom: 8 }}>
+        <div>
+          <strong>Project Scope: {projectName}</strong>
+          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+            {projectPath ? `Root: ${projectPath}` : `Project ID: ${projectId}`} ·{' '}
+            {detectedSfDefaultOrg
+              ? `Detected .sf/config.json target-org: ${detectedSfDefaultOrg}`
+              : 'No local .sf/config.json target-org detected'}
+          </div>
+        </div>
+        <span className="d360-badge d360-badge-std">Project-Level Plugin</span>
+      </div>
     </div>
   );
 }
@@ -152,12 +145,49 @@ function AgentToolsCard() {
   );
 }
 
-function ProjectOrgRow({ org, binding, onBindOrg, handleToggleProd, handleApiVersionChange }: {
+function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
+  org: SfOrgSummary;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+}) {
+  return (
+    <>
+      <td>
+        <button
+          className={`d360-badge ${org.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}
+          style={{ cursor: 'pointer' }}
+          title="Click to toggle Production warning tag"
+          onClick={() => void onToggleProd(org)}
+        >
+          {org.isProd ? 'PROD' : org.environment.toUpperCase()}
+        </button>
+      </td>
+      <td>
+        <span className={`d360-badge ${org.transportMode === 'sf-cli-rest' ? 'd360-badge-muted' : 'd360-badge-rt'}`}>
+          {org.transportMode === 'sf-cli-rest' ? 'sf api rest fallback' : 'Token + Native Fetch'}
+        </span>
+      </td>
+      <td>
+        <select
+          className="d360-input"
+          value={org.apiVersion}
+          onChange={(e) => void onApiVersionChange(org, e.target.value)}
+        >
+          <option value="v64.0">v64.0</option>
+          <option value="v65.0">v65.0 (default)</option>
+          <option value="v66.0">v66.0</option>
+        </select>
+      </td>
+    </>
+  );
+}
+
+function ProjectOrgRow({ org, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
   org: SfOrgSummary;
   binding: ProjectOrgBinding | null;
   onBindOrg: (orgKey: string, dataspace: string) => void;
-  handleToggleProd: (org: SfOrgSummary) => Promise<void>;
-  handleApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
 }) {
   const key = org.alias ?? org.username;
   const isActive = binding?.orgKey === key || binding?.orgKey === org.username;
@@ -167,44 +197,12 @@ function ProjectOrgRow({ org, binding, onBindOrg, handleToggleProd, handleApiVer
         <strong>{org.alias ?? org.username}</strong>
         {org.alias && <div style={{ fontSize: 11, opacity: 0.7 }}>{org.username}</div>}
       </td>
-      <td>
-        <button
-          className={`d360-badge ${org.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}
-          style={{ cursor: 'pointer' }}
-          title="Click to toggle Production warning tag"
-          onClick={() => void handleToggleProd(org)}
-        >
-          {org.isProd ? 'PROD' : org.environment.toUpperCase()}
-        </button>
-      </td>
-      <td>
-        <span
-          className={`d360-badge ${
-            org.transportMode === 'sf-cli-rest' ? 'd360-badge-muted' : 'd360-badge-rt'
-          }`}
-        >
-          {org.transportMode === 'sf-cli-rest' ? 'sf api rest fallback' : 'Token + Native Fetch'}
-        </span>
-      </td>
-      <td>
-        <select
-          className="d360-input"
-          value={org.apiVersion}
-          onChange={(e) => void handleApiVersionChange(org, e.target.value)}
-        >
-          <option value="v64.0">v64.0</option>
-          <option value="v65.0">v65.0 (default)</option>
-          <option value="v66.0">v66.0</option>
-        </select>
-      </td>
+      <OrgPrefsControls org={org} onToggleProd={onToggleProd} onApiVersionChange={onApiVersionChange} />
       <td>
         {isActive ? (
           <span className="d360-badge d360-badge-rt">Active for Project</span>
         ) : (
-          <button
-            className="d360-btn d360-btn-sm"
-            onClick={() => onBindOrg(key, org.defaultDataspace)}
-          >
+          <button className="d360-btn d360-btn-sm" onClick={() => onBindOrg(key, org.defaultDataspace)}>
             Use for Project
           </button>
         )}
@@ -213,12 +211,12 @@ function ProjectOrgRow({ org, binding, onBindOrg, handleToggleProd, handleApiVer
   );
 }
 
-function ProjectOrgsTable({ orgs, binding, onBindOrg, handleToggleProd, handleApiVersionChange }: {
+function ProjectOrgsTable({ orgs, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
   orgs: SfOrgSummary[];
   binding: ProjectOrgBinding | null;
   onBindOrg: (orgKey: string, dataspace: string) => void;
-  handleToggleProd: (org: SfOrgSummary) => Promise<void>;
-  handleApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onToggleProd: (org: SfOrgSummary) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
 }) {
   if (orgs.length === 0) {
     return (
@@ -246,8 +244,8 @@ function ProjectOrgsTable({ orgs, binding, onBindOrg, handleToggleProd, handleAp
             org={org}
             binding={binding}
             onBindOrg={onBindOrg}
-            handleToggleProd={handleToggleProd}
-            handleApiVersionChange={handleApiVersionChange}
+            onToggleProd={onToggleProd}
+            onApiVersionChange={onApiVersionChange}
           />
         ))}
       </tbody>

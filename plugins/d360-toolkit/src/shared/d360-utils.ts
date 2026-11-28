@@ -12,7 +12,13 @@ import {
 } from './types.ts';
 
 const READ_ONLY_SQL_VERB = /^(SELECT|WITH|EXPLAIN|DESCRIBE|SHOW)$/i;
-const WRITE_SQL_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL|UPSERT|REPLACE|COPY|INTO|EXECUTE|REFRESH|RENAME|COMMENT|VACUUM|ANALYZE|SET|LOCK|LOAD|UNLOAD)$/i;
+const EXPLAINABLE_READ_ONLY_VERB = /^(SELECT|WITH|SHOW|DESCRIBE)$/i;
+const EXPLAIN_MODIFIER = /^(ANALYZE|VERBOSE|FORMATTED|EXTENDED|COSTS|BUFFERS|TIMING|SUMMARY|SETTINGS|GENERIC_PLAN)$/i;
+const STATEMENT_WRITE_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL|UPSERT|REPLACE|COPY|INTO|EXECUTE|REFRESH|RENAME|COMMENT|VACUUM|ANALYZE|SET|LOCK|LOAD|UNLOAD)$/i;
+const NESTED_WRITE_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|UPSERT|VACUUM|INTO)$/i;
+
+const SF_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
+const CSV_FORMULA_PREFIX = /^[\t\r ]*[=+\-@]|^[\t\r]/;
 
 /**
  * Strip leading SQL line/block comments so read-only validation inspects the real verb.
@@ -33,31 +39,96 @@ export function stripLeadingSqlComments(sql: string): string {
   return remaining;
 }
 
-export function validateReadOnlySql(sql: string): { ok: true; normalizedSql: string } | { ok: false; error: string } {
-  const trimmed = sql.trim();
-  if (!trimmed) {
-    return { ok: false, error: 'SQL query cannot be empty.' };
-  }
-  // Keep comments and quoted text out of the verb and statement-boundary checks.
-  const tokens = /\s+|--[^\r\n]*|\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][\w$]*|\$[\w]*\$|\/\*|[\s\S]/gi;
-  let foundVerb = false;
+interface SqlToken {
+  text: string;
+  index: number;
+}
+
+function tokenizeSql(trimmed: string): { ok: true; tokens: SqlToken[]; terminator: number } | { ok: false; error: string } {
+  const regex = /\s+|--[^\r\n]*|\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][\w$]*|\$[\w]*\$|\/\*|[\s\S]/gi;
+  const tokens: SqlToken[] = [];
   let terminator = -1;
-  for (const match of trimmed.matchAll(tokens)) {
+
+  for (const match of trimmed.matchAll(regex)) {
     const token = match[0];
     if (/^\s|^--/.test(token) || (token.startsWith('/*') && token.endsWith('*/'))) continue;
     if (/^['"]$|^\/\*$|^\$[\w]*\$$/.test(token) || /\\['"]/.test(token)) {
       return { ok: false, error: 'SQL contains an unsupported or unterminated quote or comment.' };
     }
-    if (!foundVerb) {
-      if (!READ_ONLY_SQL_VERB.test(token)) return readOnlySqlError();
-      foundVerb = true;
-    } else if (terminator !== -1 || WRITE_SQL_VERB.test(token)) {
+    if (terminator !== -1) {
       return readOnlySqlError();
-    } else if (token === ';') {
+    }
+    if (token === ';') {
       terminator = match.index;
+      continue;
+    }
+    tokens.push({ text: token, index: match.index });
+  }
+  return { ok: true, tokens, terminator };
+}
+
+function validateExplainTarget(tokens: readonly SqlToken[]): boolean {
+  let idx = 1;
+  while (idx < tokens.length) {
+    const tok = tokens[idx].text;
+    if (tok === '(') {
+      let depth = 1;
+      idx++;
+      while (idx < tokens.length && depth > 0) {
+        if (tokens[idx].text === '(') depth++;
+        else if (tokens[idx].text === ')') depth--;
+        idx++;
+      }
+      if (depth !== 0) return false;
+      continue;
+    }
+    if (EXPLAIN_MODIFIER.test(tok)) {
+      idx++;
+      continue;
+    }
+    return EXPLAINABLE_READ_ONLY_VERB.test(tok);
+  }
+  return false;
+}
+
+export function validateReadOnlySql(sql: string): { ok: true; normalizedSql: string } | { ok: false; error: string } {
+  const trimmed = sql.trim();
+  if (!trimmed) {
+    return { ok: false, error: 'SQL query cannot be empty.' };
+  }
+
+  const parsed = tokenizeSql(trimmed);
+  if (!parsed.ok) return parsed;
+
+  const { tokens, terminator } = parsed;
+  if (tokens.length === 0) {
+    return { ok: false, error: 'SQL query contains only comments.' };
+  }
+
+  const firstVerb = tokens[0].text;
+  if (!READ_ONLY_SQL_VERB.test(firstVerb)) {
+    return readOnlySqlError();
+  }
+  if (/^EXPLAIN$/i.test(firstVerb) && !validateExplainTarget(tokens)) {
+    return readOnlySqlError();
+  }
+
+  for (let i = 1; i < tokens.length; i++) {
+    const token = tokens[i].text;
+    const prev = tokens[i - 1].text;
+    const next = tokens[i + 1]?.text;
+    const isQualifiedField = prev === '.';
+    const isFunctionCall = next === '(';
+
+    if (!isQualifiedField && !isFunctionCall && NESTED_WRITE_VERB.test(token)) {
+      return readOnlySqlError();
+    }
+    // Check statement-boundary positions (e.g. CTE/subquery start `(DELETE ...)`) for broader write verbs.
+    if ((prev === '(' || (prev === 'AS' && tokens[i - 2]?.text === '(')) && !isFunctionCall && STATEMENT_WRITE_VERB.test(token)) {
+      return readOnlySqlError();
     }
   }
-  if (!foundVerb) return { ok: false, error: 'SQL query contains only comments.' };
+
   const normalizedSql = terminator === -1
     ? trimmed
     : (trimmed.slice(0, terminator) + trimmed.slice(terminator + 1)).trim();
@@ -75,6 +146,61 @@ function isContactFieldPath(fieldPath: string): boolean {
   return /(email|phone|contactpoint)/i.test(fieldPath);
 }
 
+export function validateSalesforceIdentifier(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    throw new Error(`${label} is required.`);
+  }
+  if (!SF_IDENTIFIER_PATTERN.test(trimmed)) {
+    throw new Error(
+      `Invalid ${label} "${trimmed}". Expected a Salesforce API identifier matching [A-Za-z][A-Za-z0-9_]*.`
+    );
+  }
+  return trimmed;
+}
+
+export function validateDataGraphRecordId(raw: string | undefined): string {
+  const id = (raw ?? '').trim();
+  if (!id) {
+    throw new Error('Primary Key Record ID is required when querying by ID.');
+  }
+  if (id === '.' || id === '..' || /[/\\\x00-\x1f\s]/.test(id) || /%2[ef]|%5c/i.test(id)) {
+    throw new Error('Invalid Primary Key Record ID: path separators, whitespace, and dot segments are not allowed.');
+  }
+  return id;
+}
+
+export function assertResolvedRoute(basePath: string, expectedPrefix: string, expectedSegments: number): void {
+  const resolved = new URL(basePath, 'https://d360.invalid').pathname;
+  if (!resolved.startsWith(expectedPrefix)) {
+    throw new Error('Invalid Data Graph path: traversal outside the Data Graph endpoint is not allowed.');
+  }
+  const suffix = resolved.slice(expectedPrefix.length);
+  const parts = suffix.split('/').filter(Boolean);
+  if (parts.length !== expectedSegments) {
+    throw new Error('Invalid Data Graph path: unexpected path structure.');
+  }
+}
+
+function buildLookupKeysParam(lookupKeys: readonly DataGraphLookupKey[] | undefined, warnings: string[]): string {
+  const keys: DataGraphLookupKey[] = (lookupKeys ?? [])
+    .map((k) => ({ fieldPath: k.fieldPath.trim(), value: k.value.trim() }))
+    .filter((k) => k.fieldPath.length > 0 && k.value.length > 0);
+  if (keys.length === 0) {
+    throw new Error('At least one lookup key (DMO.field = value) is required.');
+  }
+  const contactKeys = keys.filter((k) => isContactFieldPath(k.fieldPath));
+  if (contactKeys.length > 1) {
+    warnings.push(
+      'Data 360 contact lookups only support a single email or phone key per request; extra contact keys may be rejected.'
+    );
+  }
+  if (keys.some(({ fieldPath, value }) => /[,=\[\]]/.test(fieldPath) || /[,=\[\]]/.test(value))) {
+    throw new Error('Lookup keys and values cannot contain commas, brackets, or equal signs.');
+  }
+  return `[${keys.map((k) => `${k.fieldPath}=${k.value}`).join(',')}]`;
+}
+
 export interface BuiltDataGraphRequest {
   path: string;
   warnings: string[];
@@ -83,18 +209,15 @@ export interface BuiltDataGraphRequest {
 
 /**
  * Build the Connect REST API path for querying a Data Graph by ID or lookupKeys.
- * Enforces Data 360 constraints (e.g., live=true unsupported on real-time graphs).
+ * Enforces Data 360 constraints (e.g., live=true unsupported on real-time graphs)
+ * and prevents dot-segment path traversal outside `/ssot/data-graphs/data/`.
  */
 export function buildDataGraphQueryPath(
   apiVersion: string,
   input: DataGraphQueryInput
 ): BuiltDataGraphRequest {
   const version = apiVersion || DEFAULT_API_VERSION;
-  const entityName = input.graphEntityName.trim();
-  if (!entityName) {
-    throw new Error('Data Graph entity name is required.');
-  }
-
+  const entityName = validateSalesforceIdentifier(input.graphEntityName, 'Data Graph entity name');
   const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
   const graphType: DataGraphType = input.graphType ?? 'standard';
   const warnings: string[] = [];
@@ -102,39 +225,22 @@ export function buildDataGraphQueryPath(
   const params = new URLSearchParams();
   params.set('dataspace', dataspace);
 
+  const routePrefix = `/services/data/${version}/ssot/data-graphs/data/`;
   let basePath: string;
   if (input.mode === 'id') {
-    const id = (input.recordId ?? '').trim();
-    if (!id) {
-      throw new Error('Primary Key Record ID is required when querying by ID.');
-    }
-    basePath = `/services/data/${version}/ssot/data-graphs/data/${encodeURIComponent(entityName)}/${encodeURIComponent(id)}`;
+    const id = validateDataGraphRecordId(input.recordId);
+    basePath = `${routePrefix}${encodeURIComponent(entityName)}/${encodeURIComponent(id)}`;
+    assertResolvedRoute(basePath, routePrefix, 2);
   } else {
-    const keys: DataGraphLookupKey[] = (input.lookupKeys ?? [])
-      .map((k) => ({ fieldPath: k.fieldPath.trim(), value: k.value.trim() }))
-      .filter((k) => k.fieldPath.length > 0 && k.value.length > 0);
-    if (keys.length === 0) {
-      throw new Error('At least one lookup key (DMO.field = value) is required.');
-    }
-    const contactKeys = keys.filter((k) => isContactFieldPath(k.fieldPath));
-    if (contactKeys.length > 1) {
-      warnings.push(
-        'Data 360 contact lookups only support a single email or phone key per request; extra contact keys may be rejected.'
-      );
-    }
-    if (keys.some(({ fieldPath, value }) => /[,=\[\]]/.test(fieldPath) || /[,=\[\]]/.test(value))) {
-      throw new Error('Lookup keys and values cannot contain commas, brackets, or equal signs.');
-    }
-    const encodedPairs = keys.map((k) => `${k.fieldPath}=${k.value}`).join(',');
-    params.set('lookupKeys', `[${encodedPairs}]`);
-    basePath = `/services/data/${version}/ssot/data-graphs/data/${encodeURIComponent(entityName)}`;
+    params.set('lookupKeys', buildLookupKeysParam(input.lookupKeys, warnings));
+    basePath = `${routePrefix}${encodeURIComponent(entityName)}`;
+    assertResolvedRoute(basePath, routePrefix, 1);
   }
 
   const fields = input.fields?.trim();
   if (fields) {
     params.set('fields', fields.startsWith('[') ? fields : `[${fields}]`);
   }
-
   const filters = input.filters?.trim();
   if (filters) {
     params.set('filters', filters.startsWith('[') ? filters : `[${filters}]`);
@@ -147,16 +253,11 @@ export function buildDataGraphQueryPath(
   } else if (effectiveLive) {
     params.set('live', 'true');
   }
-
   if (input.noCache) {
     params.set('noCache', 'true');
   }
 
-  return {
-    path: `${basePath}?${params.toString()}`,
-    warnings,
-    effectiveLive
-  };
+  return { path: `${basePath}?${params.toString()}`, warnings, effectiveLive };
 }
 
 function tryParseJsonBlob(value: unknown): unknown {
@@ -244,6 +345,46 @@ export function normalizeDataGraphResult(params: {
 
 export type DiffKind = 'added' | 'changed' | 'removed';
 
+function diffJsonArrays(
+  a: readonly unknown[],
+  b: readonly unknown[],
+  path: string,
+  diffs: Map<string, DiffKind>,
+  walk: (x: unknown, y: unknown, p: string) => void
+): void {
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    const childPath = `${path}[${i}]`;
+    if (i >= a.length) {
+      diffs.set(childPath, 'added');
+    } else if (i >= b.length) {
+      diffs.set(childPath, 'removed');
+    } else {
+      walk(a[i], b[i], childPath);
+    }
+  }
+}
+
+function diffJsonObjects(
+  objA: Record<string, unknown>,
+  objB: Record<string, unknown>,
+  path: string,
+  diffs: Map<string, DiffKind>,
+  walk: (x: unknown, y: unknown, p: string) => void
+): void {
+  const keys = new Set([...Object.keys(objA), ...Object.keys(objB)]);
+  for (const key of keys) {
+    const childPath = path ? `${path}.${key}` : key;
+    if (!(key in objA)) {
+      diffs.set(childPath, 'added');
+    } else if (!(key in objB)) {
+      diffs.set(childPath, 'removed');
+    } else {
+      walk(objA[key], objB[key], childPath);
+    }
+  }
+}
+
 /**
  * Compute structural JSON diffs between two Data Graph snapshots for Live Watch mode.
  * Returns a map from canonical JSONPath-like keys (e.g. "a.b[0].c") to change kind.
@@ -261,51 +402,35 @@ export function diffJsonSnapshots(prev: unknown, next: unknown): Map<string, Dif
       if (path) diffs.set(path, 'removed');
       return;
     }
-    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
-      if (path) diffs.set(path, 'changed');
-      return;
-    }
-    if (Array.isArray(a) !== Array.isArray(b)) {
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) {
       if (path) diffs.set(path, 'changed');
       return;
     }
     if (Array.isArray(a) && Array.isArray(b)) {
-      const maxLen = Math.max(a.length, b.length);
-      for (let i = 0; i < maxLen; i++) {
-        const childPath = `${path}[${i}]`;
-        if (i >= a.length) {
-          diffs.set(childPath, 'added');
-        } else if (i >= b.length) {
-          diffs.set(childPath, 'removed');
-        } else {
-          walk(a[i], b[i], childPath);
-        }
-      }
+      diffJsonArrays(a, b, path, diffs, walk);
       return;
     }
-
-    const objA = a as Record<string, unknown>;
-    const objB = b as Record<string, unknown>;
-    const keys = new Set([...Object.keys(objA), ...Object.keys(objB)]);
-    for (const key of keys) {
-      const childPath = path ? `${path}.${key}` : key;
-      if (!(key in objA)) {
-        diffs.set(childPath, 'added');
-      } else if (!(key in objB)) {
-        diffs.set(childPath, 'removed');
-      } else {
-        walk(objA[key], objB[key], childPath);
-      }
-    }
+    diffJsonObjects(a as Record<string, unknown>, b as Record<string, unknown>, path, diffs, walk);
   }
 
   walk(prev, next, '');
   return diffs;
 }
 
+function sanitizeCsvFormulaCell(value: unknown, text: string): string {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return text;
+  }
+  if (typeof value === 'bigint' || typeof value === 'boolean') {
+    return text;
+  }
+  return CSV_FORMULA_PREFIX.test(text) ? `'${text}` : text;
+}
+
 function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const rawText = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  const text = sanitizeCsvFormulaCell(value, rawText);
   if (/[",\r\n]/.test(text)) {
     return `"${text.replace(/"/g, '""')}"`;
   }

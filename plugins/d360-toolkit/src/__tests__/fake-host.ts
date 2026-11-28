@@ -76,6 +76,57 @@ function createMemoryPluginDb(): PluginDatabase {
   };
 }
 
+function createFakeSettingsService(
+  initialSettings?: Record<string, string | number | boolean | undefined>,
+  failInitialSettings?: boolean
+) {
+  let values: Record<string, string | number | boolean | undefined> = { ...(initialSettings ?? {}) };
+  const listeners: Array<(vals: Record<string, string | number | boolean | undefined>) => void> = [];
+  return {
+    define() {
+      return {
+        async get() {
+          if (failInitialSettings) throw new Error('settings read failed');
+          return { ...values };
+        },
+        onChange(listener: (vals: Record<string, string | number | boolean | undefined>) => void) {
+          listeners.push(listener);
+        }
+      };
+    },
+    update(next: Record<string, string | number | boolean | undefined>) {
+      values = { ...values, ...next };
+      for (const listener of listeners) listener({ ...values });
+    }
+  };
+}
+
+function createRegistrationHarness() {
+  const rpcHandlers = new Map<string, (args?: unknown) => unknown>();
+  const agentTools = new Map<string, FakeAgentTool>();
+  const cliCommands = new Map<string, FakeCliCommand>();
+  const disposeHooks: Array<() => void | Promise<void>> = [];
+  const logs: Array<{ level: string; message: string }> = [];
+
+  return {
+    rpcHandlers,
+    agentTools,
+    cliCommands,
+    disposeHooks,
+    logs,
+    log: {
+      info: (message: string) => logs.push({ level: 'info', message }),
+      warn: (message: string) => logs.push({ level: 'warn', message }),
+      error: (message: string) => logs.push({ level: 'error', message }),
+      debug: (message: string) => logs.push({ level: 'debug', message })
+    },
+    rpc: { method: (name: string, handler: (args?: unknown) => unknown) => rpcHandlers.set(name, handler) },
+    agents: { registerTool: (def: FakeAgentTool) => agentTools.set(def.name, def) },
+    cli: { register: (cmd: FakeCliCommand) => cliCommands.set(cmd.name, cmd) },
+    onDispose: (fn: () => void | Promise<void>) => disposeHooks.push(fn)
+  };
+}
+
 export interface FakeHost {
   zcc: ZccPluginApi;
   rpcHandlers: Map<string, (args?: unknown) => unknown>;
@@ -95,84 +146,36 @@ export function createFakeHost(options: {
   failInitialSettings?: boolean;
 } = {}): FakeHost {
   const db = createMemoryPluginDb();
-  const rpcHandlers = new Map<string, (args?: unknown) => unknown>();
-  const agentTools = new Map<string, FakeAgentTool>();
-  const cliCommands = new Map<string, FakeCliCommand>();
-  const disposeHooks: Array<() => void | Promise<void>> = [];
-  const settingListeners: Array<(values: Record<string, string | number | boolean | undefined>) => void> = [];
-  const logs: Array<{ level: string; message: string }> = [];
-  let settingsValues: Record<string, string | number | boolean | undefined> = {
-    ...(options.initialSettings ?? {})
-  };
+  const settings = createFakeSettingsService(options.initialSettings, options.failInitialSettings);
+  const harness = createRegistrationHarness();
   const projects: FakeProject[] = [...(options.projects ?? [])];
 
   const zcc = {
     pluginId: 'd360-toolkit',
-    log: {
-      info: (message: string) => logs.push({ level: 'info', message }),
-      warn: (message: string) => logs.push({ level: 'warn', message }),
-      error: (message: string) => logs.push({ level: 'error', message }),
-      debug: (message: string) => logs.push({ level: 'debug', message })
-    },
-    settings: {
-      define() {
-        return {
-          async get() {
-            if (options.failInitialSettings) {
-              throw new Error('settings read failed');
-            }
-            return { ...settingsValues };
-          },
-          onChange(listener: (values: Record<string, string | number | boolean | undefined>) => void) {
-            settingListeners.push(listener);
-          }
-        };
-      }
-    },
-    storage: {
-      database: () => db
-    },
-    sdk: {
-      projects: {
-        async list() {
-          return projects;
-        }
-      }
-    },
-    rpc: {
-      method(name: string, handler: (args?: unknown) => unknown) {
-        rpcHandlers.set(name, handler);
-      }
-    },
-    agents: {
-      registerTool(def: FakeAgentTool) {
-        agentTools.set(def.name, def);
-      }
-    },
-    cli: {
-      register(cmd: FakeCliCommand) {
-        cliCommands.set(cmd.name, cmd);
-      }
-    },
-    onDispose(fn: () => void | Promise<void>) {
-      disposeHooks.push(fn);
-    }
+    log: harness.log,
+    settings: { define: settings.define },
+    storage: { database: () => db },
+    sdk: { projects: { list: async () => projects } },
+    rpc: harness.rpc,
+    agents: harness.agents,
+    cli: harness.cli,
+    onDispose: harness.onDispose
   } as unknown as ZccPluginApi;
 
   return {
     zcc,
-    rpcHandlers,
-    agentTools,
-    cliCommands,
-    logs,
+    rpcHandlers: harness.rpcHandlers,
+    agentTools: harness.agentTools,
+    cliCommands: harness.cliCommands,
+    logs: harness.logs,
     projects,
     async callRpc<T = unknown>(method: string, args?: unknown): Promise<T> {
-      const handler = rpcHandlers.get(method);
+      const handler = harness.rpcHandlers.get(method);
       if (!handler) throw new Error(`RPC method not registered: ${method}`);
       return (await handler(args)) as T;
     },
     async runCli(name: string, argv: string[], ctx: Partial<FakeCliContext> = {}): Promise<FakeCliResult> {
-      const cmd = cliCommands.get(name);
+      const cmd = harness.cliCommands.get(name);
       if (!cmd) throw new Error(`CLI command not registered: ${name}`);
       return cmd.run(argv, {
         pluginId: 'd360-toolkit',
@@ -181,16 +184,9 @@ export function createFakeHost(options: {
         cwd: ctx.cwd ?? process.cwd()
       });
     },
-    updateSettings(next: Record<string, string | number | boolean | undefined>) {
-      settingsValues = { ...settingsValues, ...next };
-      for (const listener of settingListeners) {
-        listener({ ...settingsValues });
-      }
-    },
+    updateSettings: settings.update,
     async dispose() {
-      for (const hook of disposeHooks) {
-        await hook();
-      }
+      for (const hook of harness.disposeHooks) await hook();
     }
   };
 }

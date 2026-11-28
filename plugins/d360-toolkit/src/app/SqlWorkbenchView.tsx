@@ -391,6 +391,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           </div>
 
           <SqlEditor
+            tabId={activeTab?.id}
             value={currentSql}
             onChange={handleSqlChange}
             onRun={() => void handleRunSql()}

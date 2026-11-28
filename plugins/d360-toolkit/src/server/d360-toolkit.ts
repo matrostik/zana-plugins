@@ -1,11 +1,13 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
+  assertResolvedRoute,
   buildDataGraphQueryPath,
   formatRowsAsCsv,
   isValidApiVersion,
   normalizeDataGraphResult,
   truncateCellForAgent,
-  validateReadOnlySql
+  validateReadOnlySql,
+  validateSalesforceIdentifier
 } from '../shared/d360-utils.ts';
 import {
   AGENT_SQL_DEFAULT_ROWS,
@@ -396,6 +398,11 @@ function parseDataGraphsMetadata(raw: unknown, fallbackDataspace: string): DataG
   });
 }
 
+function clampPositiveInt(value: number | undefined, max: number, fallback: number): number {
+  const numeric = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return Math.min(max, Math.max(1, Math.floor(numeric)));
+}
+
 /**
  * Primary deep domain module for D360 Toolkit.
  * Shared by RPC handlers (UI), Read-Only Agent MCP tools, and the `zcc d360` CLI.
@@ -408,6 +415,7 @@ export class D360Toolkit {
   private readonly resolveProject: (projectId: string) => Promise<ProjectInfo | null>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
+  private readonly knownOrgKeys = new Map<string, string[]>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
@@ -419,8 +427,66 @@ export class D360Toolkit {
     this.now = deps.now ?? (() => Date.now());
   }
 
+  private recordOrgAliases(orgs: readonly SfOrgSummary[]): void {
+    for (const org of orgs) {
+      const keys = [org.alias, org.username].filter((k): k is string => Boolean(k));
+      for (const key of keys) {
+        this.knownOrgKeys.set(key, keys);
+      }
+    }
+  }
+
+  private findPrefsInMap(orgKey: string, prefsMap: Map<string, OrgPrefs>): OrgPrefs | undefined {
+    const cleanKey = orgKey.trim();
+    const direct = prefsMap.get(cleanKey);
+    if (direct) return direct;
+    const aliases = this.knownOrgKeys.get(cleanKey) ?? [];
+    for (const candidate of aliases) {
+      const hit = prefsMap.get(candidate);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  private isSameOrg(a: string | null | undefined, b: string | null | undefined): boolean {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const aliases = this.knownOrgKeys.get(a);
+    return Boolean(aliases?.includes(b));
+  }
+
+  private async resolveOrgPrefs(orgKey: string, projectPath?: string | null): Promise<OrgPrefs> {
+    const cleanKey = orgKey.trim();
+    const prefsMap = this.store.listAllOrgPrefs();
+    const cached = this.findPrefsInMap(cleanKey, prefsMap);
+    if (cached) return cached;
+
+    if (prefsMap.size > 0 && !this.knownOrgKeys.has(cleanKey)) {
+      try {
+        const discovered = await this.transport.listOrgs(projectPath ?? undefined);
+        this.recordOrgAliases(discovered);
+        const resolved = this.findPrefsInMap(cleanKey, prefsMap);
+        if (resolved) return resolved;
+      } catch (err) {
+        this.logger?.debug(`Unable to resolve alias/username mapping for ${cleanKey}: ${String(err)}`);
+      }
+    }
+
+    return {
+      orgKey: cleanKey,
+      apiVersion: this.defaultApiVersion(),
+      defaultDataspace: DEFAULT_DATASPACE,
+      isProdOverride: null
+    };
+  }
+
   getApiVersion(orgKey: string): string {
-    return this.store.getOrgPrefs(orgKey, this.defaultApiVersion()).apiVersion;
+    const prefsMap = this.store.listAllOrgPrefs();
+    return this.findPrefsInMap(orgKey, prefsMap)?.apiVersion ?? this.defaultApiVersion();
+  }
+
+  private async resolveApiVersion(orgKey: string): Promise<string> {
+    return (await this.resolveOrgPrefs(orgKey)).apiVersion;
   }
 
   async resolveOrgForProject(projectId?: string, explicitOrg?: string): Promise<{
@@ -444,8 +510,11 @@ export class D360Toolkit {
       );
     }
 
-    const prefs = this.store.getOrgPrefs(orgKey, this.defaultApiVersion());
-    const dataspace = binding?.dataspace || prefs.defaultDataspace || DEFAULT_DATASPACE;
+    const prefs = await this.resolveOrgPrefs(orgKey, projectPath);
+    const matchesBoundOrg = Boolean(
+      binding?.orgKey && (!explicitOrg?.trim() || this.isSameOrg(binding.orgKey, orgKey))
+    );
+    const dataspace = (matchesBoundOrg ? binding?.dataspace : undefined) || prefs.defaultDataspace || DEFAULT_DATASPACE;
     return { orgKey, dataspace, projectPath };
   }
 
@@ -454,9 +523,16 @@ export class D360Toolkit {
     const projectPath = project?.path ?? null;
     const detectedSfDefaultOrg = this.transport.detectProjectDefaultOrg(projectPath);
     const savedBinding = this.store.getProjectBinding(projectId);
+    const effectiveOrgKey = savedBinding.orgKey ?? detectedSfDefaultOrg;
+    let effectiveDataspace = savedBinding.dataspace;
+    if (!savedBinding.orgKey && effectiveOrgKey) {
+      const prefs = await this.resolveOrgPrefs(effectiveOrgKey, projectPath);
+      effectiveDataspace = prefs.defaultDataspace || DEFAULT_DATASPACE;
+    }
     const binding: ProjectOrgBinding = {
-      ...savedBinding,
-      orgKey: savedBinding.orgKey ?? detectedSfDefaultOrg,
+      projectId: savedBinding.projectId,
+      orgKey: effectiveOrgKey,
+      dataspace: effectiveDataspace,
       detectedSfDefaultOrg
     };
 
@@ -475,11 +551,12 @@ export class D360Toolkit {
   async listOrgs(projectId?: string): Promise<SfOrgSummary[]> {
     const project = projectId ? await this.resolveProject(projectId) : null;
     const rawOrgs = await this.transport.listOrgs(project?.path ?? undefined);
+    this.recordOrgAliases(rawOrgs);
     const prefsMap = this.store.listAllOrgPrefs();
 
     return rawOrgs.map((org) => {
       const key = org.alias ?? org.username;
-      const prefs = prefsMap.get(key) ?? prefsMap.get(org.username);
+      const prefs = this.findPrefsInMap(key, prefsMap) ?? this.findPrefsInMap(org.username, prefsMap);
       if (!prefs) return org;
       return {
         ...org,
@@ -506,13 +583,15 @@ export class D360Toolkit {
     defaultDataspace?: string;
     isProdOverride?: boolean | null;
   }): OrgPrefs {
-    const existing = this.store.getOrgPrefs(input.orgKey, this.defaultApiVersion());
+    const cleanKey = input.orgKey.trim();
+    const prefsMap = this.store.listAllOrgPrefs();
+    const existing = this.findPrefsInMap(cleanKey, prefsMap) ?? this.store.getOrgPrefs(cleanKey, this.defaultApiVersion());
     const apiVersion = input.apiVersion?.trim() || existing.apiVersion;
     if (!isValidApiVersion(apiVersion)) {
       throw new Error(`Invalid Salesforce API version "${apiVersion}". Expected format like "v65.0".`);
     }
     return this.store.saveOrgPrefs({
-      orgKey: input.orgKey.trim(),
+      orgKey: existing.orgKey || cleanKey,
       apiVersion,
       defaultDataspace: input.defaultDataspace?.trim() || existing.defaultDataspace,
       isProdOverride: input.isProdOverride !== undefined ? input.isProdOverride : existing.isProdOverride
@@ -528,7 +607,7 @@ export class D360Toolkit {
   }
 
   async listDataSpaces(orgKey: string): Promise<DataSpaceInfo[]> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     try {
       const res = await this.transport.request<Record<string, unknown>>(orgKey, {
         method: 'GET',
@@ -577,7 +656,7 @@ export class D360Toolkit {
       }
     }
 
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const dsParam = encodeURIComponent(ds);
 
     const [metaRes, dloRes, ciRes] = await Promise.allSettled([
@@ -657,8 +736,7 @@ export class D360Toolkit {
     dataspace: string,
     objectName: string
   ): Promise<D360ObjectSummary> {
-    const cleanName = objectName.trim();
-    if (!cleanName) throw new Error('Object name is required.');
+    const cleanName = validateSalesforceIdentifier(objectName, 'Object name');
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
 
     const cached = this.store.getCachedCatalog(orgKey, ds);
@@ -667,7 +745,7 @@ export class D360Toolkit {
       return fromCache;
     }
 
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const kind = inferObjectKind(cleanName);
     const encoded = encodeURIComponent(cleanName);
     const endpoint =
@@ -712,8 +790,8 @@ export class D360Toolkit {
       throw new Error(validation.error);
     }
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
-    const version = this.getApiVersion(params.orgKey);
-    const pageSize = Math.min(UI_SQL_PAGE_SIZE, Math.max(1, params.pageSize ?? UI_SQL_PAGE_SIZE));
+    const version = await this.resolveApiVersion(params.orgKey);
+    const pageSize = clampPositiveInt(params.pageSize, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     let result: SqlExecutionResult;
     try {
@@ -764,7 +842,7 @@ export class D360Toolkit {
   }
 
   async getSqlStatus(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<SqlExecutionResult> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const res = await this.transport.request(orgKey, {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
@@ -789,10 +867,11 @@ export class D360Toolkit {
     queryId: string,
     options: { offset?: number; limit?: number; dataspace?: string } = {}
   ): Promise<SqlExecutionResult> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const ds = options.dataspace?.trim() || DEFAULT_DATASPACE;
-    const offset = Math.max(0, Math.floor(options.offset ?? 0));
-    const limit = Math.min(UI_SQL_PAGE_SIZE, Math.max(1, Math.floor(options.limit ?? UI_SQL_PAGE_SIZE)));
+    const rawOffset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0;
+    const offset = Math.max(0, Math.floor(rawOffset));
+    const limit = clampPositiveInt(options.limit, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     const res = await this.transport.request(orgKey, {
       method: 'GET',
@@ -802,7 +881,7 @@ export class D360Toolkit {
   }
 
   async cancelSql(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<{ cancelled: true }> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const response = await this.transport.request(orgKey, {
       method: 'DELETE',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
@@ -830,8 +909,8 @@ export class D360Toolkit {
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
     const limit =
       params.caller === 'agent'
-        ? Math.min(AGENT_SQL_MAX_ROWS, Math.max(1, Math.floor(params.maxRows ?? AGENT_SQL_DEFAULT_ROWS)))
-        : Math.min(UI_SQL_PAGE_SIZE, Math.max(1, Math.floor(params.maxRows ?? UI_SQL_PAGE_SIZE)));
+        ? clampPositiveInt(params.maxRows, AGENT_SQL_MAX_ROWS, AGENT_SQL_DEFAULT_ROWS)
+        : clampPositiveInt(params.maxRows, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     const start = this.now();
     let result = await this.submitSql({
@@ -880,7 +959,7 @@ export class D360Toolkit {
     format: 'csv' | 'json';
     maxRows?: number;
   }): Promise<{ content: string; rowCount: number; truncated: boolean }> {
-    const cap = Math.min(UI_SQL_EXPORT_MAX_ROWS, Math.max(1, params.maxRows ?? UI_SQL_EXPORT_MAX_ROWS));
+    const cap = clampPositiveInt(params.maxRows, UI_SQL_EXPORT_MAX_ROWS, UI_SQL_EXPORT_MAX_ROWS);
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
     const allRows: unknown[][] = [];
     let columns: SqlColumnInfo[] = [];
@@ -922,7 +1001,7 @@ export class D360Toolkit {
   }
 
   async listDataGraphs(orgKey: string, dataspace = DEFAULT_DATASPACE): Promise<DataGraphSummary[]> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const res = await this.transport.request(orgKey, {
       method: 'GET',
@@ -932,7 +1011,7 @@ export class D360Toolkit {
   }
 
   async queryDataGraph(orgKey: string, input: DataGraphQueryInput): Promise<DataGraphQueryResult> {
-    const version = this.getApiVersion(orgKey);
+    const version = await this.resolveApiVersion(orgKey);
     const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
     const graphType: DataGraphType = input.graphType ?? 'standard';
     const built = buildDataGraphQueryPath(version, { ...input, dataspace, graphType });
@@ -959,12 +1038,14 @@ export class D360Toolkit {
    * Trigger a Standard Data Graph refresh. Intentionally exposed only to UI/CLI (never MCP agents).
    */
   async refreshDataGraph(orgKey: string, graphApiName: string): Promise<{ triggered: true; latencyMs: number }> {
-    const cleanName = graphApiName.trim();
-    if (!cleanName) throw new Error('Data Graph API name is required.');
-    const version = this.getApiVersion(orgKey);
+    const cleanName = validateSalesforceIdentifier(graphApiName, 'Data Graph API name');
+    const version = await this.resolveApiVersion(orgKey);
+    const prefix = `/services/data/${version}/ssot/data-graphs/`;
+    const path = `${prefix}${encodeURIComponent(cleanName)}/actions/refresh`;
+    assertResolvedRoute(path, prefix, 3);
     const res = await this.transport.request(orgKey, {
       method: 'POST',
-      path: `/services/data/${version}/ssot/data-graphs/${encodeURIComponent(cleanName)}/actions/refresh`,
+      path,
       body: {}
     });
     return { triggered: true, latencyMs: res.latencyMs };

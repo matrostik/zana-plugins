@@ -209,6 +209,18 @@ describe('SfSessionTransport', () => {
     expect(orgs[0].transportMode).toBe('sf-cli-rest');
   });
 
+  it('rejects flag-like aliases, non-http instance URLs, and flag-like org keys', async () => {
+    const runner = vi.fn();
+    const transport = new SfSessionTransport({ runner });
+
+    await expect(transport.loginOrg({ alias: '--help' })).rejects.toThrow(/Invalid org alias/i);
+    await expect(transport.loginOrg({ alias: 'bad alias' })).rejects.toThrow(/Invalid org alias/i);
+    await expect(transport.loginOrg({ instanceUrl: '--target-org' })).rejects.toThrow(/Invalid Salesforce instance URL/i);
+    await expect(transport.loginOrg({ instanceUrl: 'javascript:alert(1)' })).rejects.toThrow(/http: or https:/i);
+    await expect(transport.request('-target', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' })).rejects.toThrow(/Invalid target/i);
+    expect(runner).not.toHaveBeenCalled();
+  });
+
   it('formats Salesforce REST API error responses and supports loginOrg', async () => {
     const runner: CommandRunner = vi.fn(async (_cmd, args) => {
       if (args[0] === 'org' && args[1] === 'login') {

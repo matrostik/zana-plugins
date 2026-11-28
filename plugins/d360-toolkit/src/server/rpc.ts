@@ -1,5 +1,5 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
-import type { DataGraphQueryInput } from '../shared/types.ts';
+import { DEFAULT_DATASPACE, type DataGraphLookupKey, type DataGraphQueryInput } from '../shared/types.ts';
 import type { D360Toolkit } from './d360-toolkit.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
@@ -20,11 +20,24 @@ function optionalString(obj: Record<string, unknown>, key: string): string | und
   return typeof val === 'string' && val.trim() ? val.trim() : undefined;
 }
 
-export function registerRpcHandlers(
-  zcc: ZccPluginApi,
-  toolkit: D360Toolkit,
-  store: WorkbenchStore
-): void {
+function parseLookupKeys(raw: unknown): DataGraphLookupKey[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) {
+    throw new Error('Invalid lookupKeys: expected an array of { fieldPath, value } objects.');
+  }
+  return raw.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Invalid lookupKeys[${idx}]: expected an object with string fieldPath and value.`);
+    }
+    const rec = entry as Record<string, unknown>;
+    if (typeof rec.fieldPath !== 'string' || typeof rec.value !== 'string') {
+      throw new Error(`Invalid lookupKeys[${idx}]: fieldPath and value must be strings.`);
+    }
+    return { fieldPath: rec.fieldPath, value: rec.value };
+  });
+}
+
+function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
   zcc.rpc.method('workbench.load', async (args) => {
     const p = asRecord(args);
     return toolkit.getProjectWorkbench(requireString(p, 'projectId'));
@@ -82,11 +95,13 @@ export function registerRpcHandlers(
     const p = asRecord(args);
     return toolkit.describeObject(
       requireString(p, 'orgKey'),
-      optionalString(p, 'dataspace') ?? 'default',
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
       requireString(p, 'objectName')
     );
   });
+}
 
+function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
   zcc.rpc.method('sql.submit', async (args) => {
     const p = asRecord(args);
     return toolkit.submitSql({
@@ -136,7 +151,9 @@ export function registerRpcHandlers(
       maxRows: typeof p.maxRows === 'number' ? p.maxRows : undefined
     });
   });
+}
 
+function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore): void {
   zcc.rpc.method('workbench.saveTab', (args) => {
     const p = asRecord(args);
     return store.saveTab({
@@ -177,7 +194,9 @@ export function registerRpcHandlers(
       typeof p.limit === 'number' ? p.limit : 50
     );
   });
+}
 
+function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store: WorkbenchStore): void {
   zcc.rpc.method('graphs.list', async (args) => {
     const p = asRecord(args);
     return toolkit.listDataGraphs(requireString(p, 'orgKey'), optionalString(p, 'dataspace'));
@@ -191,7 +210,7 @@ export function registerRpcHandlers(
       dataspace: optionalString(p, 'dataspace'),
       mode: p.mode === 'id' ? 'id' : 'lookup',
       recordId: optionalString(p, 'recordId'),
-      lookupKeys: Array.isArray(p.lookupKeys) ? (p.lookupKeys as DataGraphQueryInput['lookupKeys']) : undefined,
+      lookupKeys: p.lookupKeys !== undefined ? parseLookupKeys(p.lookupKeys) : undefined,
       fields: optionalString(p, 'fields'),
       filters: optionalString(p, 'filters'),
       live: Boolean(p.live),
@@ -212,10 +231,10 @@ export function registerRpcHandlers(
       projectId: requireString(p, 'projectId'),
       name: requireString(p, 'name'),
       graphEntityName: requireString(p, 'graphEntityName'),
-      dataspace: optionalString(p, 'dataspace') ?? 'default',
+      dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
       mode: p.mode === 'id' ? 'id' : 'lookup',
       recordId: optionalString(p, 'recordId'),
-      lookupKeys: Array.isArray(p.lookupKeys) ? (p.lookupKeys as DataGraphQueryInput['lookupKeys']) : [],
+      lookupKeys: p.lookupKeys !== undefined ? parseLookupKeys(p.lookupKeys) : [],
       fields: optionalString(p, 'fields'),
       filters: optionalString(p, 'filters'),
       live: Boolean(p.live),
@@ -228,4 +247,15 @@ export function registerRpcHandlers(
     store.deleteGraphPreset(requireString(p, 'projectId'), requireString(p, 'presetId'));
     return { deleted: true };
   });
+}
+
+export function registerRpcHandlers(
+  zcc: ZccPluginApi,
+  toolkit: D360Toolkit,
+  store: WorkbenchStore
+): void {
+  registerOrgRpcHandlers(zcc, toolkit);
+  registerSqlRpcHandlers(zcc, toolkit);
+  registerWorkbenchRpcHandlers(zcc, store);
+  registerGraphRpcHandlers(zcc, toolkit, store);
 }

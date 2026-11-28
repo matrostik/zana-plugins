@@ -1,5 +1,6 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
+  AGENT_LIST_MAX_OBJECTS,
   AGENT_SQL_DEFAULT_ROWS,
   AGENT_SQL_MAX_ROWS,
   type DataGraphLookupKey
@@ -14,6 +15,8 @@ type ToolRegistration = Parameters<ZccPluginApi['agents']['registerTool']>[0] & 
     icon?: { glyph: string };
   };
 };
+
+const GRAPH_VALUE_FLAGS = new Set(['--org', '--dataspace', '--id', '--lookup', '--fields', '--filters']);
 
 function parseFlag(argv: readonly string[], name: string): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -36,6 +39,23 @@ function parseAllFlags(argv: readonly string[], name: string): string[] {
     }
   }
   return out;
+}
+
+function findFirstPositionalArg(argv: readonly string[], valueFlags: ReadonlySet<string>): string | undefined {
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === '--') {
+      return argv[i + 1];
+    }
+    if (token.startsWith('--')) {
+      if (!token.includes('=') && valueFlags.has(token)) {
+        i++;
+      }
+      continue;
+    }
+    return token;
+  }
+  return undefined;
 }
 
 function parseLookupPair(raw: string): DataGraphLookupKey {
@@ -66,6 +86,64 @@ async function resolveOrgAndDataspace(
   return { orgKey: resolved.orgKey, dataspace: dataspace || resolved.dataspace };
 }
 
+async function executeListObjectsTool(
+  toolkit: D360Toolkit,
+  rawInput: unknown,
+  ctx?: { projectId?: string }
+) {
+  const input = (rawInput ?? {}) as Record<string, unknown>;
+  const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
+  const kind = typeof input.kind === 'string' ? input.kind : 'all';
+  const search = typeof input.search === 'string' ? input.search.trim().toLowerCase() : '';
+
+  if (kind === 'dataspaces') {
+    const dataspaces = await toolkit.listDataSpaces(orgKey);
+    return { org: orgKey, dataspaces };
+  }
+
+  if (kind === 'graphs') {
+    const graphs = await toolkit.listDataGraphs(orgKey, ds);
+    const filtered = search
+      ? graphs.filter((g) => g.apiName.toLowerCase().includes(search) || g.entityName.toLowerCase().includes(search))
+      : graphs;
+    return { org: orgKey, dataspace: ds, graphs: filtered };
+  }
+
+  const [catalog, graphs] = await Promise.all([
+    toolkit.getCatalog(orgKey, ds, { refresh: Boolean(input.refresh) }),
+    kind === 'all' ? toolkit.listDataGraphs(orgKey, ds).catch(() => []) : Promise.resolve([])
+  ]);
+
+  const objects = catalog.objects
+    .filter((o) => kind === 'all' || o.kind === kind)
+    .filter((o) => !search || o.name.toLowerCase().includes(search) || o.displayName.toLowerCase().includes(search))
+    .slice(0, AGENT_LIST_MAX_OBJECTS)
+    .map((o) => ({
+      name: o.name,
+      displayName: o.displayName,
+      kind: o.kind,
+      mapped: o.mapped,
+      fieldCount: o.fields.length
+    }));
+
+  return {
+    org: orgKey,
+    dataspace: ds,
+    cachedAt: catalog.cachedAt,
+    objects,
+    ...(kind === 'all'
+      ? {
+          dataGraphs: graphs.map((g) => ({
+            apiName: g.apiName,
+            entityName: g.entityName,
+            type: g.type,
+            primaryObjectName: g.primaryObjectName
+          }))
+        }
+      : {})
+  };
+}
+
 function listObjectsTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_list_objects',
@@ -89,59 +167,7 @@ function listObjectsTool(toolkit: D360Toolkit): ToolRegistration {
       label: { pending: 'Listing Data 360 objects', completed: 'Listed Data 360 objects' },
       icon: { glyph: 'database' }
     },
-    async execute(rawInput, ctx) {
-      const input = (rawInput ?? {}) as Record<string, unknown>;
-      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
-      const kind = typeof input.kind === 'string' ? input.kind : 'all';
-      const search = typeof input.search === 'string' ? input.search.trim().toLowerCase() : '';
-
-      if (kind === 'dataspaces') {
-        const dataspaces = await toolkit.listDataSpaces(orgKey);
-        return { org: orgKey, dataspaces };
-      }
-
-      if (kind === 'graphs') {
-        const graphs = await toolkit.listDataGraphs(orgKey, ds);
-        const filtered = search
-          ? graphs.filter((g) => g.apiName.toLowerCase().includes(search) || g.entityName.toLowerCase().includes(search))
-          : graphs;
-        return { org: orgKey, dataspace: ds, graphs: filtered };
-      }
-
-      const [catalog, graphs] = await Promise.all([
-        toolkit.getCatalog(orgKey, ds, { refresh: Boolean(input.refresh) }),
-        kind === 'all' ? toolkit.listDataGraphs(orgKey, ds).catch(() => []) : Promise.resolve([])
-      ]);
-
-      const objects = catalog.objects
-        .filter((o) => kind === 'all' || o.kind === kind)
-        .filter((o) => !search || o.name.toLowerCase().includes(search) || o.displayName.toLowerCase().includes(search))
-        .slice(0, 150)
-        .map((o) => ({
-          name: o.name,
-          displayName: o.displayName,
-          kind: o.kind,
-          mapped: o.mapped,
-          fieldCount: o.fields.length
-        }));
-
-      return {
-        org: orgKey,
-        dataspace: ds,
-        cachedAt: catalog.cachedAt,
-        objects,
-        ...(kind === 'all'
-          ? {
-              dataGraphs: graphs.map((g) => ({
-                apiName: g.apiName,
-                entityName: g.entityName,
-                type: g.type,
-                primaryObjectName: g.primaryObjectName
-              }))
-            }
-          : {})
-      };
-    }
+    execute: (rawInput, ctx) => executeListObjectsTool(toolkit, rawInput, ctx)
   };
 }
 
@@ -215,10 +241,13 @@ function querySqlTool(toolkit: D360Toolkit): ToolRegistration {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const sql = typeof input.sql === 'string' ? input.sql : '';
       const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
-      const maxRows = typeof input.maxRows === 'number' ? input.maxRows : AGENT_SQL_DEFAULT_ROWS;
+      const maxRows =
+        typeof input.maxRows === 'number' && Number.isFinite(input.maxRows)
+          ? input.maxRows
+          : AGENT_SQL_DEFAULT_ROWS;
 
       return toolkit.executeSqlToCompletion({
-        orgKey: orgKey,
+        orgKey,
         dataspace: ds,
         sql,
         caller: 'agent',
@@ -308,7 +337,7 @@ async function runQueryCommand(toolkit: D360Toolkit, projectId: string | undefin
 }
 
 async function runGraphCommand(toolkit: D360Toolkit, projectId: string | undefined, rest: readonly string[]): Promise<CliResult> {
-  const graphEntityName = rest.find((t) => !t.startsWith('--'));
+  const graphEntityName = findFirstPositionalArg(rest, GRAPH_VALUE_FLAGS);
   if (!graphEntityName) return { exitCode: 1, stderr: 'Missing <graphEntityName> argument.\n' };
   const { orgKey, dataspace } = await resolveOrgAndDataspace(toolkit, projectId, {
     org: parseFlag(rest, '--org'),

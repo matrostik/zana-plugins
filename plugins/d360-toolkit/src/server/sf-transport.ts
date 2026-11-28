@@ -259,6 +259,26 @@ function formatSalesforceHttpError(status: number, bodyText: string): string {
   return `Salesforce API ${status}: ${bodyText.slice(0, 400) || 'Request failed'}`;
 }
 
+function validateLoginAlias(alias: string): string {
+  if (alias.startsWith('-') || /[\s\x00-\x1f]/.test(alias)) {
+    throw new Error('Invalid org alias: alias cannot start with "-" or contain whitespace.');
+  }
+  return alias;
+}
+
+function validateInstanceUrl(instanceUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(instanceUrl);
+  } catch {
+    throw new Error('Invalid Salesforce instance URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Salesforce instance URL must use http: or https:.');
+  }
+  return instanceUrl;
+}
+
 /**
  * Deep transport module behind the SfTransport seam.
  * Uses Salesforce CLI for zero-OAuth-app org discovery, login, and memory-only
@@ -335,11 +355,13 @@ export class SfSessionTransport implements SfTransport {
 
   async loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]> {
     const args = ['org', 'login', 'web', '--json'];
-    if (options.alias?.trim()) {
-      args.push('--alias', options.alias.trim());
+    const alias = options.alias?.trim();
+    if (alias) {
+      args.push('--alias', validateLoginAlias(alias));
     }
-    if (options.instanceUrl?.trim()) {
-      args.push('--instance-url', options.instanceUrl.trim());
+    const instanceUrl = options.instanceUrl?.trim();
+    if (instanceUrl) {
+      args.push('--instance-url', validateInstanceUrl(instanceUrl));
     }
     const res = await this.runner(this.sfExecutable(), args, {
       cwd: options.cwd,
@@ -356,6 +378,9 @@ export class SfSessionTransport implements SfTransport {
     const normalizedOrg = orgKey.trim();
     if (!normalizedOrg) {
       throw new Error('Target Salesforce org is required.');
+    }
+    if (normalizedOrg.startsWith('-')) {
+      throw new Error('Invalid target Salesforce org identifier.');
     }
 
     if (this.fallbackOrgs.has(normalizedOrg)) {

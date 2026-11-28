@@ -125,6 +125,13 @@ function GraphNodeTree({
   );
 }
 
+function confirmProdAction(message: string): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') {
+    return true;
+  }
+  return window.confirm(message);
+}
+
 export function DataGraphView(props: DataGraphViewProps) {
   const {
     projectId,
@@ -236,9 +243,13 @@ export function DataGraphView(props: DataGraphViewProps) {
 
   const executeFetch = async (computeDiff: boolean) => {
     if (!orgKey || !selectedGraph || fetchInFlightRef.current) return;
-    if (live && isProdOrg && !computeDiff && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      const ok = window.confirm('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on a Prod org. Continue?');
-      if (!ok) return;
+    if (
+      live &&
+      isProdOrg &&
+      !computeDiff &&
+      !confirmProdAction('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on a Prod org. Continue?')
+    ) {
+      return;
     }
     fetchInFlightRef.current = true;
     setFetching(true);
@@ -293,6 +304,13 @@ export function DataGraphView(props: DataGraphViewProps) {
       return;
     }
     if (!orgKey || !selectedGraph) return;
+    if (
+      live &&
+      isProdOrg &&
+      !confirmProdAction('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on every poll in a Prod org. Start Live Watch anyway?')
+    ) {
+      return;
+    }
     watchDeadlineRef.current = Date.now() + WATCH_AUTO_PAUSE_MS;
     setWatchRemainingSec(Math.round(WATCH_AUTO_PAUSE_MS / 1000));
     setWatching(true);
@@ -311,11 +329,25 @@ export function DataGraphView(props: DataGraphViewProps) {
     void executeFetch(true);
   };
 
+  const handleToggleLive = (checked: boolean) => {
+    if (
+      checked &&
+      watching &&
+      isProdOrg &&
+      !confirmProdAction('Enabling live=true while Live Watch is active consumes extra Data 360 credits on every poll in a Prod org. Enable anyway?')
+    ) {
+      return;
+    }
+    setLive(checked);
+  };
+
   const handleRefreshGraph = async () => {
     if (!orgKey || !selectedGraph) return;
-    if (isProdOrg && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      const ok = window.confirm(`Trigger Data Graph refresh for "${selectedGraph.apiName}" on Production org "${orgKey}"?`);
-      if (!ok) return;
+    if (
+      isProdOrg &&
+      !confirmProdAction(`Trigger Data Graph refresh for "${selectedGraph.apiName}" on Production org "${orgKey}"?`)
+    ) {
+      return;
     }
     try {
       const res = await rpcCall<{ triggered: true; latencyMs: number }>('graphs.refresh', {
@@ -529,7 +561,7 @@ export function DataGraphView(props: DataGraphViewProps) {
                 type="checkbox"
                 checked={live}
                 disabled={selectedGraph?.type === 'real-time'}
-                onChange={(e) => setLive(e.target.checked)}
+                onChange={(e) => handleToggleLive(e.target.checked)}
               />
               <span>
                 <code>live=true</code>{' '}

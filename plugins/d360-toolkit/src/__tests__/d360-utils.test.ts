@@ -32,17 +32,33 @@ describe('d360-utils', () => {
       expect(validateReadOnlySql('VALUES (1)').ok).toBe(false);
       expect(validateReadOnlySql('SELECT 1; SELECT 2').ok).toBe(false);
       expect(validateReadOnlySql('EXPLAIN CREATE TABLE example (id INT)').ok).toBe(false);
+      expect(validateReadOnlySql('EXPLAIN ANALYZE DELETE FROM ssot__Individual__dlm').ok).toBe(false);
       expect(validateReadOnlySql("SELECT 'a; UPDATE', \"delete\" /* ; DROP */; -- done").ok).toBe(true);
       expect(validateReadOnlySql("SELECT 'unterminated").ok).toBe(false);
     });
 
-    it('rejects empty, comment-only, and DML/DDL queries', () => {
+    it('allows read-only queries using scalar REPLACE and identifier names like comment or set', () => {
+      expect(validateReadOnlySql("SELECT REPLACE(name__c, 'a', 'b') AS clean_name FROM x__dlm").ok).toBe(true);
+      expect(validateReadOnlySql('SELECT comment, set, copy, load FROM x__dlm').ok).toBe(true);
+      expect(
+        validateReadOnlySql("WITH cleaned AS (SELECT REPLACE(email__c, ' ', '') AS e FROM x__dlm) SELECT * FROM cleaned").ok
+      ).toBe(true);
+      expect(validateReadOnlySql("EXPLAIN ANALYZE SELECT REPLACE(name__c, 'a', 'b') FROM x__dlm").ok).toBe(true);
+      expect(validateReadOnlySql('EXPLAIN (FORMAT JSON) SELECT 1').ok).toBe(true);
+    });
+
+    it('rejects empty, comment-only, and DML/DDL queries including CTE or chained writes', () => {
       expect(validateReadOnlySql('   ').ok).toBe(false);
       expect(validateReadOnlySql('-- only a comment').ok).toBe(false);
       expect(validateReadOnlySql('/* unterminated').ok).toBe(false);
       expect(validateReadOnlySql('/* comment */ DELETE FROM ssot__Individual__dlm').ok).toBe(false);
       expect(validateReadOnlySql('DROP TABLE foo').ok).toBe(false);
       expect(validateReadOnlySql('INSERT INTO foo VALUES (1)').ok).toBe(false);
+      expect(validateReadOnlySql('REPLACE INTO foo VALUES (1)').ok).toBe(false);
+      expect(validateReadOnlySql('SET search_path = public').ok).toBe(false);
+      expect(validateReadOnlySql('WITH d AS (DELETE FROM foo) SELECT * FROM d').ok).toBe(false);
+      expect(validateReadOnlySql('SELECT * INTO backup_tbl FROM foo').ok).toBe(false);
+      expect(validateReadOnlySql('SELECT 1; REPLACE INTO foo VALUES (1)').ok).toBe(false);
     });
   });
 
@@ -94,6 +110,24 @@ describe('d360-utils', () => {
         mode: 'lookup',
         lookupKeys: [{ fieldPath: 'Object__dlm.Field__c', value }]
       })).toThrow(/lookup key/i);
+    });
+
+    it('rejects dot-segment traversal and invalid Salesforce identifiers', () => {
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: '../actions/refresh', mode: 'id', recordId: '1' })
+      ).toThrow(/Invalid Data Graph entity name/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'id', recordId: '..' })
+      ).toThrow(/Invalid Primary Key Record ID/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'id', recordId: '.' })
+      ).toThrow(/Invalid Primary Key Record ID/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'id', recordId: '%2e%2e' })
+      ).toThrow(/Invalid Primary Key Record ID/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'id', recordId: 'a/b' })
+      ).toThrow(/Invalid Primary Key Record ID/i);
     });
 
     it('throws on missing entity name, recordId, or lookupKeys', () => {
@@ -170,19 +204,27 @@ describe('d360-utils', () => {
   });
 
   describe('formatRowsAsCsv, truncateCellForAgent, isValidApiVersion', () => {
-    it('formats CSV with RFC4180 quoting and null/object handling', () => {
+    it('formats CSV with RFC4180 quoting, null/object handling, formula neutralization, and numeric preservation', () => {
       const csv = formatRowsAsCsv(
         [
           { name: 'id', type: 'TEXT' },
           { name: 'note', type: 'TEXT' },
-          { name: 'meta', type: 'JSON' }
+          { name: 'meta', type: 'JSON' },
+          { name: 'delta', type: 'NUMBER' },
+          { name: '=alias_cmd', type: 'TEXT' }
         ],
         [
-          ['1', 'hello, "world"', { k: 1 }],
-          ['2', null, 'line1\nline2']
+          ['1', 'hello, "world"', { k: 1 }, -42.5, '=SUM(A1:A2)'],
+          ['2', null, 'line1\nline2', 0, '  +cmd'],
+          ['3', '@evil', '\t=1+1', -1, '-1+1']
         ]
       );
-      expect(csv).toBe('id,note,meta\n1,"hello, ""world""","{""k"":1}"\n2,,"line1\nline2"');
+      expect(csv).toBe(
+        "id,note,meta,delta,'=alias_cmd\n" +
+        '1,"hello, ""world""","{""k"":1}",-42.5,\'=SUM(A1:A2)\n' +
+        "2,,\"line1\nline2\",0,'  +cmd\n" +
+        "3,'@evil,'\t=1+1,-1,'-1+1"
+      );
     });
 
     it('truncates long string and object cells for agent safety', () => {

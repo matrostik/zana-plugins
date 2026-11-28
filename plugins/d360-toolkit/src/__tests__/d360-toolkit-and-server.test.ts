@@ -565,4 +565,91 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     const missingSql = await host.runCli('d360', ['query']);
     expect(missingSql.exitCode).toBe(1);
   });
+  it("resolves org prefs across alias and username mismatches", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-alias", name: "Alias Proj", path: "/repos/alias" }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes("/ssot/query-sql")) {
+        return ok({
+          queryId: "q-alias",
+          status: { completionStatus: "FINISHED", rowCount: 1 },
+          metadata: [{ name: "x", type: "NUMBER" }],
+          data: [[1]]
+        });
+      }
+      return ok({});
+    }, { detectedOrg: "dev@uat.example.com" });
+
+    await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    await host.callRpc("orgs.setPrefs", {
+      orgKey: "d360-uat",
+      apiVersion: "v66.0",
+      defaultDataspace: "retail"
+    });
+
+    await host.agentTools.get("d360_query_sql")!.execute({ sql: "SELECT 1" }, { projectId: "proj-alias" });
+    const sqlCall = transport.calls.find((c) => c.req.path.includes("/ssot/query-sql"));
+    expect(sqlCall?.req.path).toContain("/services/data/v66.0/ssot/query-sql?dataspace=retail");
+  });
+
+  it("validates lookupKeys in graphs.query and graphs.presets.save, guards NaN maxRows, and parses --org before graph entity name", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-val", name: "Val Proj", path: "/repos/val" }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes("/ssot/data-graphs/data/Unified_Profile_RT/1")) {
+        return ok({ data: [{ jsonBlob: "{\"id\":\"1\"}" }] });
+      }
+      if (req.path.includes("/ssot/query-sql")) {
+        return ok({
+          queryId: "q-nan",
+          status: { completionStatus: "FINISHED", rowCount: 1 },
+          metadata: [{ name: "id", type: "NUMBER" }],
+          data: [[1]]
+        });
+      }
+      return ok({});
+    });
+
+    await createPlugin(host.zcc, { transport, sleep: async () => {} });
+
+    await expect(
+      host.callRpc("graphs.query", {
+        orgKey: "d360-uat",
+        graphEntityName: "Unified_Profile_RT",
+        mode: "lookup",
+        lookupKeys: [null]
+      })
+    ).rejects.toThrow(/Invalid lookupKeys\[0\]/i);
+
+    await expect(
+      host.callRpc("graphs.presets.save", {
+        projectId: "proj-val",
+        name: "Bad",
+        graphEntityName: "Unified_Profile_RT",
+        mode: "lookup",
+        lookupKeys: [{ fieldPath: 123, value: "x" }]
+      })
+    ).rejects.toThrow(/Invalid lookupKeys\[0\]/i);
+
+    await host.agentTools.get("d360_query_sql")!.execute(
+      { sql: "SELECT 1", maxRows: Number.NaN },
+      { projectId: "proj-val" }
+    );
+    const sqlCall = transport.calls.find((c) => c.req.path.includes("/ssot/query-sql"));
+    expect((sqlCall?.req.body as { rowLimit: number }).rowLimit).toBe(50);
+
+    const cliGraph = await host.runCli(
+      "d360",
+      ["graph", "--org", "d360-uat", "Unified_Profile_RT", "--id", "1"],
+      { projectId: "proj-val" }
+    );
+    expect(cliGraph.exitCode).toBe(0);
+    expect(JSON.parse(cliGraph.stdout!).graphEntityName).toBe("Unified_Profile_RT");
+
+    await expect(
+      host.callRpc("graphs.refresh", { orgKey: "d360-uat", graphApiName: "../bad" })
+    ).rejects.toThrow(/Invalid Data Graph API name/i);
+  });
 });

@@ -541,4 +541,93 @@ describe('D360 Toolkit frontend', () => {
     render(<D360ProjectTab />);
     expect(screen.getByText(/operates at the project level/i)).toBeTruthy();
   });
+  it("prevents stale org/dataspace responses from overwriting active metadata and splits dataspace/graph/catalog reloads", async () => {
+    const fallback = mockRpcCall.getMockImplementation()!;
+    let resolveSlowCatalog!: (v: SchemaCatalog) => void;
+    let resolveSlowGraphs!: (v: DataGraphSummary[]) => void;
+    let boundOrg = "d360-prod";
+    let boundDs = "retail";
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "workbench.load") {
+        return {
+          ...SAMPLE_WORKBENCH,
+          binding: { projectId: "proj-1", orgKey: boundOrg, dataspace: boundDs, detectedSfDefaultOrg: "d360-prod" }
+        };
+      }
+      if (method === "orgs.bindProject") {
+        boundOrg = String(args?.orgKey ?? "");
+        boundDs = String(args?.dataspace ?? "default");
+        return { projectId: "proj-1", orgKey: boundOrg, dataspace: boundDs };
+      }
+      if (method === "catalog.get" && args?.orgKey === "d360-prod") {
+        return new Promise<SchemaCatalog>((resolve) => { resolveSlowCatalog = resolve; });
+      }
+      if (method === "graphs.list" && args?.orgKey === "d360-prod") {
+        return new Promise<DataGraphSummary[]>((resolve) => { resolveSlowGraphs = resolve; });
+      }
+      if (method === "catalog.get" && args?.orgKey === "d360-uat") {
+        return { ...SAMPLE_CATALOG, orgKey: "d360-uat", objects: [{ name: "UAT_Only__dlm", displayName: "UAT Only", kind: "dmo", mapped: true, fields: [] }] };
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    await waitFor(() => expect(resolveSlowCatalog).toBeTypeOf("function"));
+
+    // Switch org from d360-prod (bound to retail) -> d360-uat (defaultDataspace: default)
+    fireEvent.change(screen.getByLabelText("Org"), { target: { value: "d360-uat" } });
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith("orgs.bindProject", expect.objectContaining({ orgKey: "d360-uat", dataspace: "default" }))
+    );
+    await waitFor(() => expect(screen.getByText(/▸ UAT_Only__dlm/)).toBeTruthy());
+
+    // Now resolve slow d360-prod responses; they must NOT overwrite d360-uat catalog
+    await act(async () => {
+      resolveSlowCatalog({
+        ...SAMPLE_CATALOG,
+        objects: [{ name: "Stale_Prod__dlm", displayName: "Stale Prod", kind: "dmo", mapped: true, fields: [] }]
+      });
+      resolveSlowGraphs([]);
+    });
+    expect(screen.queryByText(/Stale_Prod__dlm/)).toBeNull();
+    expect(screen.getByText(/▸ UAT_Only__dlm/)).toBeTruthy();
+
+    // Toggling unmapped DMOs only reloads catalog.get (does not re-fetch dataspaces.list or graphs.list)
+    const dsCallsBefore = mockRpcCall.mock.calls.filter(([m]) => m === "dataspaces.list").length;
+    const graphCallsBefore = mockRpcCall.mock.calls.filter(([m]) => m === "graphs.list").length;
+    fireEvent.click(screen.getByLabelText(/Show unmapped DMOs/i));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith("catalog.get", expect.objectContaining({ includeUnmappedDmos: true }))
+    );
+    expect(mockRpcCall.mock.calls.filter(([m]) => m === "dataspaces.list").length).toBe(dsCallsBefore);
+    expect(mockRpcCall.mock.calls.filter(([m]) => m === "graphs.list").length).toBe(graphCallsBefore);
+  });
+
+  it("surfaces dataspaces.list errors and requires confirmation before Live Watch with live=true on Prod", async () => {
+    const fallback = mockRpcCall.getMockImplementation()!;
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "dataspaces.list") {
+        throw new Error("Dataspace permissions missing");
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText("Dataspace permissions missing")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Data Graphs/i }));
+    await waitFor(() => expect(screen.getByText("Account_360_Std")).toBeTruthy());
+    fireEvent.click(screen.getByText("Account_360_Std"));
+    fireEvent.click(screen.getByLabelText(/live=true/i));
+
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.query", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
+    expect(confirmSpy).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith("graphs.query", expect.objectContaining({ live: true })));
+  });
 });

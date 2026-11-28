@@ -13,10 +13,10 @@ export interface CreateD360PluginDeps {
   now?: () => number;
 }
 
-export default async function createPlugin(
-  zcc: ZccPluginApi,
-  deps: CreateD360PluginDeps = {}
-): Promise<{ toolkit: D360Toolkit; store: WorkbenchStore; transport: SfTransport }> {
+async function initializeSettings(zcc: ZccPluginApi): Promise<{
+  getSfPath: () => string;
+  getDefaultApiVersion: () => string;
+}> {
   const settings = zcc.settings.define({
     sfPath: {
       type: 'string',
@@ -36,16 +36,11 @@ export default async function createPlugin(
   let defaultApiVersion = DEFAULT_API_VERSION;
 
   const applySettings = (values: Record<string, string | number | boolean | undefined>) => {
-    if (typeof values.sfPath === 'string' && values.sfPath.trim()) {
-      sfPath = values.sfPath.trim();
-    } else {
-      sfPath = 'sf';
-    }
-    if (typeof values.defaultApiVersion === 'string' && isValidApiVersion(values.defaultApiVersion)) {
-      defaultApiVersion = values.defaultApiVersion.trim();
-    } else {
-      defaultApiVersion = DEFAULT_API_VERSION;
-    }
+    sfPath = typeof values.sfPath === 'string' && values.sfPath.trim() ? values.sfPath.trim() : 'sf';
+    defaultApiVersion =
+      typeof values.defaultApiVersion === 'string' && isValidApiVersion(values.defaultApiVersion)
+        ? values.defaultApiVersion.trim()
+        : DEFAULT_API_VERSION;
   };
 
   try {
@@ -55,44 +50,54 @@ export default async function createPlugin(
   }
   settings.onChange(applySettings);
 
-  const transport: SfTransport =
-    deps.transport ??
-    new SfSessionTransport({
-      sfExecutable: () => sfPath,
-      defaultApiVersion: () => defaultApiVersion,
-      now: deps.now
-    });
+  return {
+    getSfPath: () => sfPath,
+    getDefaultApiVersion: () => defaultApiVersion
+  };
+}
 
-  const store = new WorkbenchStore(zcc.storage.database(), deps.now);
-
-  const resolveProject = async (projectId: string): Promise<ProjectInfo | null> => {
+function createProjectResolver(zcc: ZccPluginApi): (projectId: string) => Promise<ProjectInfo | null> {
+  return async (projectId: string): Promise<ProjectInfo | null> => {
     try {
       const list = await zcc.sdk.projects.list();
       const found = list.find((p) => p.id === projectId);
       if (!found) return null;
       return { id: found.id, name: found.name, path: found.path ?? null };
     } catch (err) {
-      zcc.log.warn('Failed to resolve D360 project ' + projectId + ': ' + String(err));
+      zcc.log.warn(`Failed to resolve D360 project ${projectId}: ${String(err)}`);
       return null;
     }
   };
+}
 
+export default async function createPlugin(
+  zcc: ZccPluginApi,
+  deps: CreateD360PluginDeps = {}
+): Promise<{ toolkit: D360Toolkit; store: WorkbenchStore; transport: SfTransport }> {
+  const { getSfPath, getDefaultApiVersion } = await initializeSettings(zcc);
+
+  const transport: SfTransport =
+    deps.transport ??
+    new SfSessionTransport({
+      sfExecutable: getSfPath,
+      defaultApiVersion: getDefaultApiVersion,
+      now: deps.now
+    });
+
+  const store = new WorkbenchStore(zcc.storage.database(), deps.now);
   const toolkit = new D360Toolkit({
     transport,
     store,
     logger: zcc.log,
-    defaultApiVersion: () => defaultApiVersion,
-    resolveProject,
+    defaultApiVersion: getDefaultApiVersion,
+    resolveProject: createProjectResolver(zcc),
     sleep: deps.sleep,
     now: deps.now
   });
 
   registerRpcHandlers(zcc, toolkit, store);
   registerCliAndTools(zcc, toolkit);
-
-  zcc.onDispose(() => {
-    transport.clearSessionCache();
-  });
+  zcc.onDispose(() => transport.clearSessionCache());
 
   return { toolkit, store, transport };
 }
