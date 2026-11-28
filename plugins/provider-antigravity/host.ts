@@ -1,5 +1,12 @@
+import { join } from 'node:path';
+import {
+  experimental_defineHostEntry,
+  experimental_filterResolvedNativeRoots,
+  experimental_nativeRootsHostContract
+} from '@zana-ai/zcc-plugin-sdk/host';
 import { experimental_acpProviderBridge } from '@zana-ai/zcc-plugin-sdk/provider-bridge/acp';
 import { experimental_defineProviderBridge } from '@zana-ai/zcc-plugin-sdk/provider-bridge';
+import { resolveSourceAndManagedGeminiHome } from './src/gemini-home.js';
 import {
   getFastNativeReadiness,
   prepareSanitizedGeminiHome,
@@ -260,6 +267,22 @@ function dispatchBridgeMessage(msg: any): { handled: boolean; rewritten: boolean
   return { handled: false, rewritten: false };
 }
 
+export function resolveAntigravityNativeRoots(env: NodeJS.ProcessEnv = process.env) {
+  const { managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
+  return experimental_filterResolvedNativeRoots(
+    {
+      skills: [
+        {
+          path: join(managedGeminiHome, 'config', 'skills'),
+          origin: 'user' as const,
+          shape: 'skills' as const
+        }
+      ]
+    },
+    { warn: console.warn }
+  ).answer;
+}
+
 export const realAcpBridge = experimental_acpProviderBridge;
 
 export const experimental_providerBridge = experimental_defineProviderBridge({
@@ -285,4 +308,11 @@ export const experimental_providerBridge = experimental_defineProviderBridge({
   onClose: () => experimental_acpProviderBridge.onClose?.(),
   onSigterm: () => experimental_acpProviderBridge.onSigterm?.(),
   onSigint: () => experimental_acpProviderBridge.onSigint?.()
+});
+
+export default experimental_defineHostEntry({
+  contract: experimental_nativeRootsHostContract,
+  handlers: {
+    resolveNativeRoots: () => resolveAntigravityNativeRoots()
+  }
 });
