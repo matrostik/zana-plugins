@@ -2,14 +2,14 @@
   "name": "@zcc-ext/d360-toolkit",
   "version": "0.1.0",
   "type": "module",
-  "description": "Project-level Salesforce Data 360 & Personalization Toolkit for Zana Command Center: Data 360 SQL Workbench (DLOs, DMOs, CIs, Unified objects), Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
+  "description": "Project-level Salesforce Data 360 & Personalization Toolkit: SQL Workbench for DLOs/DMOs/CIs, Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
   "engines": {
     "zcc": ">=1.0.0",
     "zccPluginSdk": ">=0.1.0"
   },
   "zcc": {
     "name": "D360 Toolkit",
-    "description": "Project-level Salesforce Data 360 & Personalization Toolkit: query DLOs, DMOs, Calculated Insights, and Unified objects with schema-aware SQL autocomplete, inspect Real-Time and Standard Data Graphs with live diffing, and expose read-only Data 360 tools to Zana agents — zero OAuth app required.",
+    "description": "Project-level Salesforce Data 360 & Personalization Toolkit: SQL Workbench for DLOs/DMOs/CIs, Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
     "branding": {
       "icon": "Database"
     },
