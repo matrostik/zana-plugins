@@ -429,6 +429,8 @@ export class SfSessionTransport implements SfTransport {
 
   /** Strictly in-memory session cache; never persisted to SQLite or disk. */
   private readonly sessions = new Map<string, CachedSession>();
+  /** In-flight session fetches keyed by orgKey to coalesce concurrent CLI probes. */
+  private readonly inFlightSessions = new Map<string, Promise<CachedSession | null>>();
   /** Orgs where token export is unavailable and sf api request rest fallback is active. */
   private readonly fallbackOrgs = new Set<string>();
 
@@ -472,10 +474,12 @@ export class SfSessionTransport implements SfTransport {
   clearSessionCache(orgKey?: string): void {
     if (orgKey) {
       this.sessions.delete(orgKey);
+      this.inFlightSessions.delete(orgKey);
       this.fallbackOrgs.delete(orgKey);
       return;
     }
     this.sessions.clear();
+    this.inFlightSessions.clear();
     this.fallbackOrgs.clear();
   }
 
@@ -589,10 +593,31 @@ export class SfSessionTransport implements SfTransport {
       if (cached && this.now() - cached.fetchedAt < this.tokenTtlMs) {
         return cached;
       }
+      const existing = this.inFlightSessions.get(orgKey);
+      if (existing) {
+        return existing;
+      }
     } else {
       this.sessions.delete(orgKey);
     }
 
+    const pending = this.fetchSessionFromCli(orgKey).then((session) => {
+      // Only cache if clearSessionCache() wasn't called while this probe was in flight.
+      if (session && this.inFlightSessions.get(orgKey) === pending) {
+        this.sessions.set(orgKey, session);
+      }
+      return session;
+    });
+    const tracked = pending.finally(() => {
+      if (this.inFlightSessions.get(orgKey) === pending) {
+        this.inFlightSessions.delete(orgKey);
+      }
+    });
+    this.inFlightSessions.set(orgKey, pending);
+    return tracked;
+  }
+
+  private async fetchSessionFromCli(orgKey: string): Promise<CachedSession | null> {
     // sf org display refreshes expired CLI tokens and returns instanceUrl.
     const displayRes = await this.runner(this.sfExecutable(), [
       'org',
@@ -630,9 +655,7 @@ export class SfSessionTransport implements SfTransport {
       return null;
     }
 
-    const session: CachedSession = { instanceUrl, accessToken, fetchedAt: this.now() };
-    this.sessions.set(orgKey, session);
-    return session;
+    return { instanceUrl, accessToken, fetchedAt: this.now() };
   }
 
   private async executeNativeFetch<T>(

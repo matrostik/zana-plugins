@@ -261,6 +261,54 @@ describe('SfSessionTransport', () => {
     transport.clearSessionCache('d360-uat');
   });
 
+  it('coalesces concurrent session acquisitions for the same orgKey into a single sf org display call', async () => {
+    let displayCalls = 0;
+    let releaseDisplay!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseDisplay = resolve;
+    });
+
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        displayCalls++;
+        await gate;
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: {
+              instanceUrl: 'https://acme.my.salesforce.com',
+              accessToken: 'shared-tok-1'
+            }
+          })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const fetchImpl: FetchLike = vi.fn(async (url) => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => JSON.stringify({ url })
+    }));
+
+    const transport = new SfSessionTransport({ runner, fetchImpl });
+
+    const reqs = [
+      transport.request('d360-prod', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' }),
+      transport.request('d360-prod', { method: 'GET', path: '/services/data/v65.0/ssot/data-lake-objects' }),
+      transport.request('d360-prod', { method: 'GET', path: '/services/data/v65.0/ssot/calculated-insights' })
+    ];
+
+    releaseDisplay();
+    const results = await Promise.all(reqs);
+
+    expect(displayCalls).toBe(1);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(results).toHaveLength(3);
+  });
+
   it('automatically falls back to sf api request rest when token export is unavailable', async () => {
     const runner: CommandRunner = vi.fn(async (_cmd, args) => {
       if (args[0] === 'org' && args[1] === 'display') {
@@ -367,7 +415,8 @@ describe('SfSessionTransport', () => {
       transport.request('new-org', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' })
     ).rejects.toThrow(/MALFORMED_QUERY: Unexpected token/);
   });
-it('supports logoutOrg and validates orgKey', async () => {
+
+  it('supports logoutOrg and validates orgKey', async () => {
     let remaining = [{ alias: 'old-uat', username: 'u@uat.example.com', isSandbox: true }];
     const runner: CommandRunner = vi.fn(async (_cmd, args) => {
       if (args[0] === 'org' && args[1] === 'logout') {

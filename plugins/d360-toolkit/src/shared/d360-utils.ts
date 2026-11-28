@@ -3,6 +3,7 @@ import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   RT_PAYLOAD_LIMIT_BYTES,
+  type D360ObjectSummary,
   type DataGraphLookupKey,
   type DataGraphQueryInput,
   type DataGraphQueryResult,
@@ -19,6 +20,59 @@ const NESTED_WRITE_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MER
 
 const SF_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const CSV_FORMULA_PREFIX = /^[\t\r ]*[=+\-@]|^[\t\r]/;
+const SYSTEM_DG_FRAGMENT_PATTERN = /_fragment\d*__dlm$/i;
+const SYSTEM_DG_STORE_PATTERN = /_dg_(?:value|values|id|ids)__dlm$/i;
+const SYSTEM_DG_STATE_PATTERN = /^datagraphstatetable__dlm$/i;
+
+/**
+ * Identifies Salesforce Data Cloud internal/system objects (such as Data Graph generated
+ * `dg_*`, `*_FRAGMENT*__dlm`, `*_DG_VALUE__dlm`, `*_DG_ID__dlm`, `DataGraphStateTable__dlm`,
+ * or objects categorized as `System`). Respects custom Data Space prefixes if a space itself
+ * uses `dg` as its prefix.
+ */
+export function isSystemD360Object(
+  target: string | Pick<D360ObjectSummary, 'name' | 'category'>,
+  dataspacePrefix?: string
+): boolean {
+  const name = (typeof target === 'string' ? target : target.name).trim();
+  const category = typeof target === 'string' ? undefined : target.category;
+  if (!name) return false;
+  if (category && category.trim().toLowerCase() === 'system') {
+    return true;
+  }
+  const lower = name.toLowerCase();
+  const cleanPrefix = dataspacePrefix?.trim().replace(/_+$/, '').toLowerCase();
+  if (lower.startsWith('dg_') && cleanPrefix !== 'dg') {
+    return true;
+  }
+  if (
+    SYSTEM_DG_FRAGMENT_PATTERN.test(lower) ||
+    SYSTEM_DG_STORE_PATTERN.test(lower) ||
+    SYSTEM_DG_STATE_PATTERN.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Build a Data-Space-aware starter SQL query using the first discovered object
+ * or the Data Space's prefix (falling back to `ssot__Individual__dlm` in `default`).
+ */
+export function buildStarterSql(
+  dataspace: string,
+  options: { prefix?: string; sampleObjectName?: string } = {}
+): string {
+  const ds = dataspace.trim() || DEFAULT_DATASPACE;
+  const prefix = options.prefix?.trim().replace(/_+$/, '');
+  const sampleObj =
+    options.sampleObjectName?.trim() ||
+    (prefix && ds.toLowerCase() !== DEFAULT_DATASPACE ? `${prefix}_Individual__dlm` : 'ssot__Individual__dlm');
+  const header = prefix
+    ? `-- Data 360 SQL Workbench · Data Space: ${ds} (prefix: ${prefix})`
+    : `-- Data 360 SQL Workbench · Data Space: ${ds}`;
+  return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
+}
 
 /**
  * Strip leading SQL line/block comments so read-only validation inspects the real verb.
@@ -45,7 +99,7 @@ interface SqlToken {
 }
 
 function tokenizeSql(trimmed: string): { ok: true; tokens: SqlToken[]; terminator: number } | { ok: false; error: string } {
-  const regex = /\s+|--[^\r\n]*|\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][\w$]*|\$[\w]*\$|\/\*|[\s\S]/gi;
+  const regex = /\s+|--[^\r\n]*|\/\*((?!\/\*|\*\/)[\s\S])*\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][\w$]*|\$[\w]*\$|\/\*|[\s\S]/gi;
   const tokens: SqlToken[] = [];
   let terminator = -1;
 
@@ -195,7 +249,7 @@ function buildLookupKeysParam(lookupKeys: readonly DataGraphLookupKey[] | undefi
       'Data 360 contact lookups only support a single email or phone key per request; extra contact keys may be rejected.'
     );
   }
-  if (keys.some(({ fieldPath, value }) => /[,=\[\]]/.test(fieldPath) || /[,=\[\]]/.test(value))) {
+  if (keys.some(({ fieldPath, value }) => /[,=[\]]/.test(fieldPath) || /[,=[\]]/.test(value))) {
     throw new Error('Lookup keys and values cannot contain commas, brackets, or equal signs.');
   }
   return `[${keys.map((k) => `${k.fieldPath}=${k.value}`).join(',')}]`;
@@ -314,6 +368,7 @@ export function normalizeDataGraphResult(params: {
   graphEntityName: string;
   graphType: DataGraphType;
   dataspace: string;
+  dataspacePrefix?: string;
   requestPath: string;
   rawResponse: unknown;
   latencyMs: number;
@@ -332,6 +387,7 @@ export function normalizeDataGraphResult(params: {
     graphEntityName: params.graphEntityName,
     graphType: params.graphType,
     dataspace: params.dataspace,
+    ...(params.dataspacePrefix ? { dataspacePrefix: params.dataspacePrefix } : {}),
     requestPath: params.requestPath,
     records,
     rawResponse: params.rawResponse,
@@ -458,4 +514,50 @@ export function truncateCellForAgent(value: unknown, maxChars = AGENT_CELL_MAX_C
 
 export function isValidApiVersion(version: string): boolean {
   return /^v\d{2,3}\.0$/.test(version.trim());
+}
+
+function mergeDataSpaces(a?: readonly string[], b?: readonly string[]): string[] | undefined {
+  if (!a?.length && !b?.length) return undefined;
+  return Array.from(new Set([...(a ?? []), ...(b ?? [])]));
+}
+
+/**
+ * Deterministically merge incremental Schema Catalog object batches by object name
+ * (case-insensitive), preserving the richest field list, mapped status, record count,
+ * and merged Data Space attribution.
+ */
+export function mergeCatalogObjects(
+  base: readonly D360ObjectSummary[],
+  incoming: readonly D360ObjectSummary[]
+): D360ObjectSummary[] {
+  const byKey = new Map<string, D360ObjectSummary>();
+  const addOrMerge = (obj: D360ObjectSummary) => {
+    const key = obj.name.toLowerCase();
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, obj);
+      return;
+    }
+    const mergedSpaces = mergeDataSpaces(existing.dataSpaces, obj.dataSpaces);
+    const preferredDisplay =
+      obj.displayName && obj.displayName.toLowerCase() !== obj.name.toLowerCase()
+        ? obj.displayName
+        : existing.displayName || obj.displayName;
+    byKey.set(key, {
+      ...existing,
+      ...obj,
+      name: existing.name,
+      displayName: preferredDisplay,
+      category: obj.category ?? existing.category,
+      mapped: existing.mapped || obj.mapped,
+      fields: obj.fields.length >= existing.fields.length ? obj.fields : existing.fields,
+      totalRecords: obj.totalRecords ?? existing.totalRecords,
+      ...(mergedSpaces ? { dataSpaces: mergedSpaces } : {})
+    });
+  };
+
+  for (const obj of base) addOrMerge(obj);
+  for (const obj of incoming) addOrMerge(obj);
+
+  return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
 }

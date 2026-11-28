@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PluginDatabase } from '@zana-ai/zcc-plugin-sdk/server';
+import { buildStarterSql } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
@@ -85,19 +86,37 @@ const MIGRATIONS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_graph_presets_project ON graph_presets(project_id, created_at DESC)`,
   `ALTER TABLE query_history ADD COLUMN query_id TEXT`,
   `CREATE INDEX IF NOT EXISTS idx_query_history_pending
-     ON query_history(org_key, dataspace, query_id) WHERE status IN ('PENDING', 'RUNNING')`
+     ON query_history(org_key, dataspace, query_id) WHERE status IN ('PENDING', 'RUNNING')`,
+  // Data-Space-first migrations: explicit org default flag, per-(project, org) remembered spaces,
+  // per-(project, dataspace) SQL tabs, and cached dataspace prefix.
+  `ALTER TABLE org_prefs ADD COLUMN default_dataspace_set INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE org_prefs SET default_dataspace_set = 1 WHERE default_dataspace <> 'default'`,
+  `CREATE TABLE IF NOT EXISTS project_org_dataspaces (
+    project_id TEXT NOT NULL,
+    org_key TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, org_key)
+  )`,
+  `INSERT OR IGNORE INTO project_org_dataspaces (project_id, org_key, dataspace, updated_at)
+     SELECT project_id, org_key, dataspace, 0
+     FROM project_bindings
+     WHERE org_key IS NOT NULL AND TRIM(org_key) <> '' AND TRIM(dataspace) <> ''`,
+  `ALTER TABLE sql_tabs ADD COLUMN dataspace TEXT NOT NULL DEFAULT 'default'`,
+  `UPDATE sql_tabs
+     SET dataspace = COALESCE(
+       (SELECT pb.dataspace FROM project_bindings pb
+        WHERE pb.project_id = sql_tabs.project_id AND TRIM(pb.dataspace) <> ''),
+       'default'
+     )`,
+  `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project_ds ON sql_tabs(project_id, dataspace, updated_at)`,
+  `ALTER TABLE schema_cache ADD COLUMN dataspace_prefix TEXT`
 ];
-
-const DEFAULT_STARTER_SQL = `-- Data 360 SQL Workbench
--- Query DMOs (__dlm), DLOs (__dll), Calculated Insights (__cio), or Unified objects
-SELECT *
-FROM ssot__Individual__dlm
-LIMIT 50`;
 
 /**
  * Deep persistence module over plugin-private SQLite.
- * Scopes workbench artifacts (tabs, saved queries, history, presets, org binding) by projectId,
- * while caching org metadata per (orgKey, dataspace). Never stores credentials or tokens.
+ * Scopes workbench artifacts (tabs, saved queries, history, presets, org bindings) by projectId
+ * and dataspace, while caching org metadata per (orgKey, dataspace). Never stores credentials or tokens.
  */
 export class WorkbenchStore {
   private readonly db: PluginDatabase;
@@ -111,9 +130,17 @@ export class WorkbenchStore {
 
   getOrgPrefs(orgKey: string, fallbackApiVersion = DEFAULT_API_VERSION): OrgPrefs {
     const row = this.db
-      .prepare('SELECT org_key, api_version, default_dataspace, is_prod_override FROM org_prefs WHERE org_key = ?')
+      .prepare(
+        'SELECT org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override FROM org_prefs WHERE org_key = ?'
+      )
       .get(orgKey) as
-      | { org_key: string; api_version: string; default_dataspace: string; is_prod_override: number | null }
+      | {
+          org_key: string;
+          api_version: string;
+          default_dataspace: string;
+          default_dataspace_set: number;
+          is_prod_override: number | null;
+        }
       | undefined;
 
     if (!row) {
@@ -121,6 +148,7 @@ export class WorkbenchStore {
         orgKey,
         apiVersion: fallbackApiVersion,
         defaultDataspace: DEFAULT_DATASPACE,
+        hasExplicitDefaultDataspace: false,
         isProdOverride: null
       };
     }
@@ -128,17 +156,19 @@ export class WorkbenchStore {
       orgKey: row.org_key,
       apiVersion: row.api_version,
       defaultDataspace: row.default_dataspace,
+      hasExplicitDefaultDataspace: row.default_dataspace_set === 1,
       isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
     };
   }
 
   listAllOrgPrefs(): Map<string, OrgPrefs> {
     const rows = this.db
-      .prepare('SELECT org_key, api_version, default_dataspace, is_prod_override FROM org_prefs')
+      .prepare('SELECT org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override FROM org_prefs')
       .all() as Array<{
       org_key: string;
       api_version: string;
       default_dataspace: string;
+      default_dataspace_set: number;
       is_prod_override: number | null;
     }>;
     const map = new Map<string, OrgPrefs>();
@@ -147,6 +177,7 @@ export class WorkbenchStore {
         orgKey: row.org_key,
         apiVersion: row.api_version,
         defaultDataspace: row.default_dataspace,
+        hasExplicitDefaultDataspace: row.default_dataspace_set === 1,
         isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
       });
     }
@@ -155,32 +186,96 @@ export class WorkbenchStore {
 
   saveOrgPrefs(prefs: OrgPrefs): OrgPrefs {
     const prodFlag = prefs.isProdOverride === null ? null : prefs.isProdOverride ? 1 : 0;
+    const explicitDsFlag = prefs.hasExplicitDefaultDataspace ? 1 : 0;
     this.db
       .prepare(
-        `INSERT INTO org_prefs (org_key, api_version, default_dataspace, is_prod_override)
-         VALUES (?, ?, ?, ?)
+        `INSERT INTO org_prefs (org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override)
+         VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(org_key) DO UPDATE SET
            api_version = excluded.api_version,
            default_dataspace = excluded.default_dataspace,
+           default_dataspace_set = excluded.default_dataspace_set,
            is_prod_override = excluded.is_prod_override`
       )
-      .run(prefs.orgKey, prefs.apiVersion, prefs.defaultDataspace, prodFlag);
+      .run(prefs.orgKey, prefs.apiVersion, prefs.defaultDataspace, explicitDsFlag, prodFlag);
     return prefs;
   }
 
+  listProjectOrgDataspaces(projectId: string): Record<string, string> {
+    const rows = this.db
+      .prepare('SELECT org_key, dataspace FROM project_org_dataspaces WHERE project_id = ?')
+      .all(projectId) as Array<{ org_key: string; dataspace: string }>;
+    const out: Record<string, string> = {};
+    for (const row of rows) {
+      if (row.org_key && row.dataspace.trim()) {
+        out[row.org_key] = row.dataspace.trim();
+      }
+    }
+    return out;
+  }
+
+  getProjectOrgDataspace(projectId: string, candidateOrgKeys: readonly string[]): string | null {
+    const keys = Array.from(new Set(candidateOrgKeys.map((k) => k.trim()).filter(Boolean)));
+    if (keys.length === 0) return null;
+    const placeholders = keys.map(() => '?').join(', ');
+    const row = this.db
+      .prepare(
+        `SELECT dataspace FROM project_org_dataspaces
+         WHERE project_id = ? AND org_key IN (${placeholders})
+         ORDER BY updated_at DESC LIMIT 1`
+      )
+      .get(projectId, ...keys) as { dataspace: string } | undefined;
+    return row?.dataspace?.trim() || null;
+  }
+
+  saveProjectOrgDataspace(projectId: string, orgKey: string, dataspace: string): void {
+    const cleanOrg = orgKey.trim();
+    const cleanDs = dataspace.trim();
+    if (!cleanOrg || !cleanDs) return;
+    this.db
+      .prepare(
+        `INSERT INTO project_org_dataspaces (project_id, org_key, dataspace, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(project_id, org_key) DO UPDATE SET
+           dataspace = excluded.dataspace,
+           updated_at = excluded.updated_at`
+      )
+      .run(projectId, cleanOrg, cleanDs, this.now());
+  }
+
   getProjectBinding(projectId: string): ProjectOrgBinding {
+    const dataspaceByOrg = this.listProjectOrgDataspaces(projectId);
     const row = this.db
       .prepare('SELECT project_id, org_key, dataspace FROM project_bindings WHERE project_id = ?')
       .get(projectId) as { project_id: string; org_key: string | null; dataspace: string } | undefined;
 
     if (!row) {
-      return { projectId, orgKey: null, dataspace: DEFAULT_DATASPACE };
+      return {
+        projectId,
+        orgKey: null,
+        dataspace: null,
+        dataspaceSelected: false,
+        dataspaceByOrg
+      };
     }
-    return { projectId: row.project_id, orgKey: row.org_key, dataspace: row.dataspace };
+    const cleanOrg = row.org_key?.trim() || null;
+    const cleanDs = row.dataspace?.trim() || null;
+    return {
+      projectId: row.project_id,
+      orgKey: cleanOrg,
+      dataspace: cleanDs,
+      dataspaceSelected: Boolean(cleanOrg && cleanDs),
+      dataspaceByOrg
+    };
   }
 
-  saveProjectBinding(binding: { projectId: string; orgKey: string | null; dataspace: string }): ProjectOrgBinding {
-    const dataspace = binding.dataspace.trim() || DEFAULT_DATASPACE;
+  saveProjectBinding(binding: {
+    projectId: string;
+    orgKey: string | null;
+    dataspace: string | null;
+  }): ProjectOrgBinding {
+    const cleanOrg = binding.orgKey?.trim() || null;
+    const cleanDs = cleanOrg ? binding.dataspace?.trim() || null : null;
     this.db
       .prepare(
         `INSERT INTO project_bindings (project_id, org_key, dataspace)
@@ -189,8 +284,19 @@ export class WorkbenchStore {
            org_key = excluded.org_key,
            dataspace = excluded.dataspace`
       )
-      .run(binding.projectId, binding.orgKey, dataspace);
-    return { projectId: binding.projectId, orgKey: binding.orgKey, dataspace };
+      .run(binding.projectId, cleanOrg, cleanDs ?? '');
+
+    if (cleanOrg && cleanDs) {
+      this.saveProjectOrgDataspace(binding.projectId, cleanOrg, cleanDs);
+    }
+
+    return {
+      projectId: binding.projectId,
+      orgKey: cleanOrg,
+      dataspace: cleanDs,
+      dataspaceSelected: Boolean(cleanOrg && cleanDs),
+      dataspaceByOrg: this.listProjectOrgDataspaces(binding.projectId)
+    };
   }
 
   clearOrgConnectionData(orgKeys: readonly string[]): void {
@@ -198,8 +304,9 @@ export class WorkbenchStore {
     if (keys.length === 0) return;
     const placeholders = keys.map(() => '?').join(', ');
     this.db
-      .prepare(`UPDATE project_bindings SET org_key = NULL, dataspace = ? WHERE org_key IN (${placeholders})`)
-      .run(DEFAULT_DATASPACE, ...keys);
+      .prepare(`UPDATE project_bindings SET org_key = NULL, dataspace = '' WHERE org_key IN (${placeholders})`)
+      .run(...keys);
+    this.db.prepare(`DELETE FROM project_org_dataspaces WHERE org_key IN (${placeholders})`).run(...keys);
     this.db.prepare(`DELETE FROM org_prefs WHERE org_key IN (${placeholders})`).run(...keys);
     this.db.prepare(`DELETE FROM schema_cache WHERE org_key IN (${placeholders})`).run(...keys);
   }
@@ -207,11 +314,11 @@ export class WorkbenchStore {
   getCachedCatalog(orgKey: string, dataspace: string): SchemaCatalog | null {
     const row = this.db
       .prepare(
-        `SELECT payload_json, includes_unmapped_dmos, cached_at
+        `SELECT payload_json, includes_unmapped_dmos, cached_at, dataspace_prefix
          FROM schema_cache WHERE org_key = ? AND dataspace = ?`
       )
       .get(orgKey, dataspace) as
-      | { payload_json: string; includes_unmapped_dmos: number; cached_at: number }
+      | { payload_json: string; includes_unmapped_dmos: number; cached_at: number; dataspace_prefix: string | null }
       | undefined;
 
     if (!row) return null;
@@ -221,6 +328,7 @@ export class WorkbenchStore {
       return {
         orgKey,
         dataspace,
+        ...(row.dataspace_prefix ? { dataspacePrefix: row.dataspace_prefix } : {}),
         cachedAt: row.cached_at,
         includesUnmappedDmos: row.includes_unmapped_dmos === 1,
         objects
@@ -233,61 +341,97 @@ export class WorkbenchStore {
   saveCachedCatalog(catalog: SchemaCatalog): void {
     this.db
       .prepare(
-        `INSERT INTO schema_cache (org_key, dataspace, includes_unmapped_dmos, payload_json, cached_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO schema_cache (org_key, dataspace, includes_unmapped_dmos, payload_json, cached_at, dataspace_prefix)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(org_key, dataspace) DO UPDATE SET
            includes_unmapped_dmos = excluded.includes_unmapped_dmos,
            payload_json = excluded.payload_json,
-           cached_at = excluded.cached_at`
+           cached_at = excluded.cached_at,
+           dataspace_prefix = excluded.dataspace_prefix`
       )
       .run(
         catalog.orgKey,
         catalog.dataspace,
         catalog.includesUnmappedDmos ? 1 : 0,
         JSON.stringify(catalog.objects),
-        catalog.cachedAt
+        catalog.cachedAt,
+        catalog.dataspacePrefix ?? null
       );
   }
 
-  listTabs(projectId: string): SqlTabRecord[] {
+  listTabs(projectId: string, dataspace?: string | null, options: { prefix?: string } = {}): SqlTabRecord[] {
     const rows = this.db
-      .prepare('SELECT id, project_id, title, sql, updated_at FROM sql_tabs WHERE project_id = ? ORDER BY updated_at ASC')
-      .all(projectId) as Array<{ id: string; project_id: string; title: string; sql: string; updated_at: number }>;
+      .prepare(
+        'SELECT id, project_id, dataspace, title, sql, updated_at FROM sql_tabs WHERE project_id = ? ORDER BY updated_at ASC'
+      )
+      .all(projectId) as Array<{
+      id: string;
+      project_id: string;
+      dataspace: string;
+      title: string;
+      sql: string;
+      updated_at: number;
+    }>;
 
-    if (rows.length === 0) {
-      const initial = this.saveTab({
-        projectId,
-        title: 'Query 1.sql',
-        sql: DEFAULT_STARTER_SQL
-      });
-      return [initial];
-    }
-
-    return rows.map((r) => ({
+    const allTabs: SqlTabRecord[] = rows.map((r) => ({
       id: r.id,
       projectId: r.project_id,
+      dataspace: r.dataspace?.trim() || DEFAULT_DATASPACE,
       title: r.title,
       sql: r.sql,
       updatedAt: r.updated_at
     }));
+
+    const targetDs = dataspace?.trim() || (allTabs.length === 0 ? DEFAULT_DATASPACE : null);
+    if (targetDs && !allTabs.some((t) => t.dataspace === targetDs)) {
+      const initial = this.saveTab({
+        projectId,
+        dataspace: targetDs,
+        title: 'Query 1.sql',
+        sql: buildStarterSql(targetDs, { prefix: options.prefix })
+      });
+      allTabs.push(initial);
+    }
+
+    return allTabs;
   }
 
-  saveTab(input: { id?: string; projectId: string; title: string; sql: string }): SqlTabRecord {
-    const id = input.id?.trim() || `tab_${randomUUID()}`;
+  saveTab(input: {
+    id?: string;
+    projectId: string;
+    dataspace?: string;
+    title: string;
+    sql: string;
+  }): SqlTabRecord {
+    const trimmedId = input.id?.trim();
+    const id = trimmedId || `tab_${randomUUID()}`;
     const updatedAt = this.now();
+    const explicitDataspace = input.dataspace?.trim() || null;
+    const title = input.title.trim() || 'Untitled.sql';
+    const existing = trimmedId
+      ? (this.db
+          .prepare('SELECT project_id, dataspace FROM sql_tabs WHERE id = ?')
+          .get(id) as { project_id: string; dataspace: string } | undefined)
+      : undefined;
+    const dataspace =
+      explicitDataspace ??
+      (existing && existing.project_id === input.projectId
+        ? existing.dataspace?.trim() || DEFAULT_DATASPACE
+        : DEFAULT_DATASPACE);
     const { changes } = this.db
       .prepare(
-        `INSERT INTO sql_tabs (id, project_id, title, sql, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           dataspace = COALESCE(?, sql_tabs.dataspace),
            title = excluded.title,
            sql = excluded.sql,
            updated_at = excluded.updated_at
          WHERE sql_tabs.project_id = excluded.project_id`
       )
-      .run(id, input.projectId, input.title.trim() || 'Untitled.sql', input.sql, updatedAt);
+      .run(id, input.projectId, dataspace, title, input.sql, updatedAt, explicitDataspace);
     if (changes === 0) throw new Error('This record belongs to another project.');
-    return { id, projectId: input.projectId, title: input.title.trim() || 'Untitled.sql', sql: input.sql, updatedAt };
+    return { id, projectId: input.projectId, dataspace, title, sql: input.sql, updatedAt };
   }
 
   deleteTab(projectId: string, tabId: string): void {

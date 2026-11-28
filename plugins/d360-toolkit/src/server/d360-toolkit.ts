@@ -4,6 +4,7 @@ import {
   buildDataGraphQueryPath,
   formatRowsAsCsv,
   isValidApiVersion,
+  mergeCatalogObjects,
   normalizeDataGraphResult,
   truncateCellForAgent,
   validateReadOnlySql,
@@ -12,10 +13,15 @@ import {
 import {
   AGENT_SQL_DEFAULT_ROWS,
   AGENT_SQL_MAX_ROWS,
+  DATASPACE_CACHE_TTL_MS,
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
+  DMO_PAGE_SIZE,
+  MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
   UI_SQL_PAGE_SIZE,
+  type CatalogSectionKind,
+  type CatalogSectionResult,
   type D360FieldInfo,
   type D360ObjectKind,
   type D360ObjectSummary,
@@ -28,6 +34,7 @@ import {
   type OrgPrefs,
   type ProjectOrgBinding,
   type ProjectWorkbenchState,
+  type ResolvedDataspaceContext,
   type SchemaCatalog,
   type SfOrgSummary,
   type SqlColumnInfo,
@@ -54,12 +61,34 @@ export interface D360ToolkitDeps {
   resolveProject?: (projectId: string) => Promise<ProjectInfo | null>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  dataspaceCacheTtlMs?: number;
 }
 
-const MAX_UNMAPPED_DMO_PAGES = 15;
-const DMO_PAGE_SIZE = 100;
+export class DataspaceSelectionRequiredError extends Error {
+  readonly orgKey: string;
+  readonly availableDataspaces: DataSpaceInfo[];
+
+  constructor(orgKey: string, availableDataspaces: DataSpaceInfo[]) {
+    const formatted = availableDataspaces
+      .map((ds) => `${ds.name}${ds.prefix ? ` (prefix: ${ds.prefix})` : ''}`)
+      .join(', ');
+    super(
+      `Data Space selection is required for org "${orgKey}". Available Data Spaces: ${formatted}. ` +
+        `Pass an explicit "dataspace" parameter or select a Data Space in D360 Toolkit first.`
+    );
+    this.name = 'DataspaceSelectionRequiredError';
+    this.orgKey = orgKey;
+    this.availableDataspaces = availableDataspaces;
+  }
+}
+
 const SQL_POLL_MAX_ATTEMPTS = 40;
 const SQL_POLL_INTERVAL_MS = 350;
+
+function sameName(a: string | undefined | null, b: string | undefined | null): boolean {
+  if (!a || !b) return false;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
 
 function inferObjectKind(name: string, entityType?: string): D360ObjectKind {
   const lower = name.toLowerCase();
@@ -91,7 +120,101 @@ function parseFieldsList(rawFields: unknown): D360FieldInfo[] {
   return out;
 }
 
-function parseMetadataEntities(raw: unknown): D360ObjectSummary[] {
+function extractRecordDataSpaces(rec: Record<string, unknown>): string[] | null {
+  const names = new Set<string>();
+  const arrayCandidates = [rec.dataSpaceInfo, rec.dataspaceInfo, rec.dataSpaces, rec.dataspaces];
+  let sawSpaceField = false;
+
+  for (const candidate of arrayCandidates) {
+    if (!Array.isArray(candidate)) continue;
+    sawSpaceField = true;
+    for (const entry of candidate) {
+      if (typeof entry === 'string' && entry.trim()) {
+        names.add(entry.trim());
+      } else if (entry && typeof entry === 'object') {
+        const e = entry as Record<string, unknown>;
+        const val = String(e.name ?? e.dataSpaceName ?? e.dataspaceName ?? e.apiName ?? '').trim();
+        if (val) names.add(val);
+      }
+    }
+  }
+
+  const singleCandidates = [rec.dataSpaceName, rec.dataspaceName, rec.dataSpace, rec.dataspace];
+  for (const candidate of singleCandidates) {
+    if (typeof candidate === 'string' && candidate.trim()) {
+      sawSpaceField = true;
+      names.add(candidate.trim());
+    }
+  }
+
+  return sawSpaceField ? Array.from(names) : null;
+}
+
+function matchesDataSpaceList(spaces: readonly string[] | null, targetDataspace: string): boolean | null {
+  if (spaces === null) return null;
+  return spaces.some((s) => sameName(s, targetDataspace));
+}
+
+function parseDataSpacesResponse(raw: unknown): DataSpaceInfo[] {
+  const rec = (raw ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rec.dataSpaces)
+      ? rec.dataSpaces
+      : Array.isArray(rec.records)
+        ? rec.records
+        : [];
+
+  const spaces: DataSpaceInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as Record<string, unknown>;
+    const name = String(entry.name ?? entry.apiName ?? entry.developerName ?? '').trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    const prefix = typeof entry.prefix === 'string' && entry.prefix.trim() ? entry.prefix.trim() : undefined;
+    spaces.push({
+      ...(typeof entry.id === 'string' && entry.id.trim() ? { id: entry.id.trim() } : {}),
+      name,
+      label: String(entry.label ?? entry.displayName ?? name),
+      ...(prefix ? { prefix } : {}),
+      ...(typeof entry.status === 'string' && entry.status.trim() ? { status: entry.status.trim() } : {}),
+      ...(typeof entry.description === 'string' && entry.description.trim()
+        ? { description: entry.description.trim() }
+        : {})
+    });
+  }
+  return spaces;
+}
+
+function parseDataSpaceMemberNames(raw: unknown): Set<string> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rec.members)
+      ? rec.members
+      : Array.isArray(rec.dataSpaceMembers)
+        ? rec.dataSpaceMembers
+        : Array.isArray(rec.records)
+          ? rec.records
+          : null;
+  if (!list) return null;
+  const names = new Set<string>();
+  for (const item of list) {
+    if (typeof item === 'string' && item.trim()) {
+      names.add(item.trim().toLowerCase());
+    } else if (item && typeof item === 'object') {
+      const m = item as Record<string, unknown>;
+      const name = String(m.name ?? m.memberName ?? m.developerName ?? m.apiName ?? '').trim();
+      if (name) names.add(name.toLowerCase());
+    }
+  }
+  return names;
+}
+
+function parseMetadataEntities(raw: unknown, dataspace?: string): D360ObjectSummary[] {
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray((raw as Record<string, unknown>)?.metadata)
@@ -115,19 +238,26 @@ function parseMetadataEntities(raw: unknown): D360ObjectSummary[] {
       ...f,
       isPrimaryKey: f.isPrimaryKey || pkNames.has(f.name)
     }));
+    const explicitSpaces = extractRecordDataSpaces(rec);
     objects.push({
       name,
       displayName: String(rec.displayName ?? rec.label ?? name),
       kind: inferObjectKind(name, typeof rec.entityType === 'string' ? rec.entityType : undefined),
       category: typeof rec.category === 'string' ? rec.category : undefined,
       mapped: true,
-      fields
+      fields,
+      dataSpaces: explicitSpaces ?? (dataspace ? [dataspace] : undefined)
     });
   }
   return objects;
 }
 
-function parseDloList(raw: unknown): D360ObjectSummary[] {
+interface ParsedObjectWithSpaces {
+  summary: D360ObjectSummary;
+  declaredSpaces: string[] | null;
+}
+
+function parseDloList(raw: unknown): ParsedObjectWithSpaces[] {
   const rec = (raw ?? {}) as Record<string, unknown>;
   const list = Array.isArray(raw)
     ? raw
@@ -136,37 +266,48 @@ function parseDloList(raw: unknown): D360ObjectSummary[] {
       : Array.isArray(rec.records)
         ? rec.records
         : [];
-  const objects: D360ObjectSummary[] = [];
+  const objects: ParsedObjectWithSpaces[] = [];
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const dlo = item as Record<string, unknown>;
     const name = String(dlo.name ?? dlo.developerName ?? dlo.apiName ?? '').trim();
     if (!name) continue;
+    const declaredSpaces = extractRecordDataSpaces(dlo);
     objects.push({
-      name,
-      displayName: String(dlo.label ?? dlo.displayName ?? name),
-      kind: 'dlo',
-      category: typeof dlo.category === 'string' ? dlo.category : undefined,
-      mapped: true,
-      fields: parseFieldsList(dlo.fields),
-      totalRecords: typeof dlo.totalRecords === 'number' ? dlo.totalRecords : undefined
+      declaredSpaces,
+      summary: {
+        name,
+        displayName: String(dlo.label ?? dlo.displayName ?? name),
+        kind: 'dlo',
+        category: typeof dlo.category === 'string' ? dlo.category : undefined,
+        mapped: true,
+        fields: parseFieldsList(dlo.fields),
+        totalRecords: typeof dlo.totalRecords === 'number' ? dlo.totalRecords : undefined,
+        ...(declaredSpaces ? { dataSpaces: declaredSpaces } : {})
+      }
     });
   }
   return objects;
 }
 
-function parseCalculatedInsights(raw: unknown): D360ObjectSummary[] {
+function parseCalculatedInsights(raw: unknown): ParsedObjectWithSpaces[] {
   const rec = (raw ?? {}) as Record<string, unknown>;
+  const collectionObj =
+    rec.collection && typeof rec.collection === 'object' && !Array.isArray(rec.collection)
+      ? (rec.collection as Record<string, unknown>)
+      : null;
   const list = Array.isArray(raw)
     ? raw
     : Array.isArray(rec.collection)
       ? rec.collection
-      : Array.isArray(rec.calculatedInsights)
-        ? rec.calculatedInsights
-        : Array.isArray(rec.records)
-          ? rec.records
-          : [];
-  const objects: D360ObjectSummary[] = [];
+      : Array.isArray(collectionObj?.items)
+        ? collectionObj.items
+        : Array.isArray(rec.calculatedInsights)
+          ? rec.calculatedInsights
+          : Array.isArray(rec.records)
+            ? rec.records
+            : [];
+  const objects: ParsedObjectWithSpaces[] = [];
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const ci = item as Record<string, unknown>;
@@ -174,19 +315,24 @@ function parseCalculatedInsights(raw: unknown): D360ObjectSummary[] {
     if (!name) continue;
     const dims = parseFieldsList(ci.dimensions).map((f) => ({ ...f, type: `${f.type} (DIM)` }));
     const msrs = parseFieldsList(ci.measures).map((f) => ({ ...f, type: `${f.type} (MSR)` }));
+    const declaredSpaces = extractRecordDataSpaces(ci);
     objects.push({
-      name,
-      displayName: String(ci.displayName ?? ci.label ?? name),
-      kind: 'ci',
-      category: typeof ci.definitionType === 'string' ? ci.definitionType : 'CalculatedInsight',
-      mapped: true,
-      fields: [...dims, ...msrs]
+      declaredSpaces,
+      summary: {
+        name,
+        displayName: String(ci.displayName ?? ci.label ?? name),
+        kind: 'ci',
+        category: typeof ci.definitionType === 'string' ? ci.definitionType : 'CalculatedInsight',
+        mapped: true,
+        fields: [...dims, ...msrs],
+        ...(declaredSpaces ? { dataSpaces: declaredSpaces } : {})
+      }
     });
   }
   return objects;
 }
 
-function parseDmoPage(raw: unknown): D360ObjectSummary[] {
+function parseDmoPage(raw: unknown): ParsedObjectWithSpaces[] {
   const rec = (raw ?? {}) as Record<string, unknown>;
   const list = Array.isArray(raw)
     ? raw
@@ -195,22 +341,86 @@ function parseDmoPage(raw: unknown): D360ObjectSummary[] {
       : Array.isArray(rec.records)
         ? rec.records
         : [];
-  const objects: D360ObjectSummary[] = [];
+  const objects: ParsedObjectWithSpaces[] = [];
   for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const dmo = item as Record<string, unknown>;
     const name = String(dmo.name ?? dmo.apiName ?? dmo.developerName ?? '').trim();
     if (!name) continue;
+    const declaredSpaces = extractRecordDataSpaces(dmo);
     objects.push({
-      name,
-      displayName: String(dmo.label ?? dmo.displayName ?? name),
-      kind: 'dmo',
-      category: typeof dmo.category === 'string' ? dmo.category : undefined,
-      mapped: dmo.isEnabled === true,
-      fields: parseFieldsList(dmo.fields)
+      declaredSpaces,
+      summary: {
+        name,
+        displayName: String(dmo.label ?? dmo.displayName ?? name),
+        kind: 'dmo',
+        category: typeof dmo.category === 'string' ? dmo.category : undefined,
+        mapped: dmo.isEnabled === true,
+        fields: parseFieldsList(dmo.fields),
+        ...(declaredSpaces ? { dataSpaces: declaredSpaces } : {})
+      }
     });
   }
   return objects;
+}
+
+function matchesUnattributedDmoByPrefix(
+  objectName: string,
+  targetDataspace: string,
+  activePrefix: string | undefined,
+  otherPrefixes: readonly string[]
+): boolean {
+  const lower = objectName.toLowerCase();
+  if (sameName(targetDataspace, DEFAULT_DATASPACE)) {
+    // In default, exclude objects that clearly carry another data space's prefix.
+    return !otherPrefixes.some((p) => lower.startsWith(`${p.toLowerCase()}_`));
+  }
+  if (activePrefix) {
+    return lower.startsWith(`${activePrefix.toLowerCase()}_`);
+  }
+  return true;
+}
+
+function filterDmoBatchForDataspace(
+  batch: readonly ParsedObjectWithSpaces[],
+  dataspace: string,
+  activePrefix: string | undefined,
+  otherPrefixes: readonly string[]
+): D360ObjectSummary[] {
+  const out: D360ObjectSummary[] = [];
+  for (const entry of batch) {
+    const directMatch = matchesDataSpaceList(entry.declaredSpaces, dataspace);
+    if (directMatch === true) {
+      out.push(entry.summary);
+    } else if (
+      directMatch === null &&
+      matchesUnattributedDmoByPrefix(entry.summary.name, dataspace, activePrefix, otherPrefixes)
+    ) {
+      out.push({ ...entry.summary, dataSpaces: [dataspace] });
+    }
+  }
+  return out;
+}
+
+function filterDlosForDataspace(
+  parsedDlos: readonly ParsedObjectWithSpaces[],
+  dataspace: string,
+  metadataObjectNames: ReadonlySet<string>,
+  memberNames: ReadonlySet<string> | null
+): D360ObjectSummary[] {
+  const out: D360ObjectSummary[] = [];
+  for (const entry of parsedDlos) {
+    const directMatch = matchesDataSpaceList(entry.declaredSpaces, dataspace);
+    if (directMatch === true) {
+      out.push(entry.summary);
+    } else if (directMatch === null) {
+      const nameLower = entry.summary.name.toLowerCase();
+      if (metadataObjectNames.has(nameLower) || memberNames === null || memberNames.has(nameLower)) {
+        out.push({ ...entry.summary, dataSpaces: [dataspace] });
+      }
+    }
+  }
+  return out;
 }
 
 function parseSqlStatusState(rawStatus: unknown): SqlQueryStatusState {
@@ -253,6 +463,7 @@ function parseSqlResponse(
   pageSize: number,
   latencyMs: number,
   dataspace: string,
+  dataspacePrefix: string | undefined,
   transportMode: TransportMode
 ): SqlExecutionResult {
   const rec = (raw ?? {}) as Record<string, unknown>;
@@ -287,17 +498,73 @@ function parseSqlResponse(
     hasMore,
     latencyMs,
     dataspace,
+    ...(dataspacePrefix ? { dataspacePrefix } : {}),
     transportMode,
     warnings: [],
     error
   };
 }
 
+function parseExtendedProperties(raw: unknown): Record<string, unknown> | null {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  return null;
+}
+
+function hasRealTimeIndicator(bag: Record<string, unknown> | null | undefined): boolean {
+  if (!bag) return false;
+  if (
+    bag.isRealTime === true ||
+    bag.realTime === true ||
+    bag.isNearRealTime === true ||
+    bag.realTimeEnabled === true ||
+    bag.streamingEnabled === true
+  ) {
+    return true;
+  }
+  const cacheDays = typeof bag.cacheDurationInDays === 'number' ? bag.cacheDurationInDays : Number(bag.cacheDurationInDays);
+  if (Number.isFinite(cacheDays) && cacheDays > 0) {
+    return true;
+  }
+  const candidates = [
+    bag.dataGraphType,
+    bag.refreshType,
+    bag.refreshMode,
+    bag.refreshFrequency,
+    bag.graphType,
+    bag.dataGraphCategory,
+    bag.category,
+    bag.type
+  ];
+  for (const val of candidates) {
+    if (typeof val !== 'string') continue;
+    const normalized = val.trim().toLowerCase();
+    if (!normalized) continue;
+    if (normalized === 'rt' || /real[\s_-]?time|streaming/i.test(normalized)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function detectDataGraphType(rec: Record<string, unknown>): DataGraphType {
-  const explicit = String(
-    rec.dataGraphType ?? rec.refreshType ?? rec.graphType ?? rec.type ?? ''
-  ).toLowerCase();
-  if (rec.isRealTime === true || explicit.includes('real') || explicit === 'rt') {
+  if (hasRealTimeIndicator(rec)) return 'real-time';
+  const ext = parseExtendedProperties(rec.extendedProperties);
+  if (hasRealTimeIndicator(ext)) return 'real-time';
+  const primaryObjType = String(rec.primaryObjectType ?? '').toLowerCase();
+  if (primaryObjType.includes('realtime') || primaryObjType.includes('streaming')) {
     return 'real-time';
   }
   return 'standard';
@@ -307,26 +574,69 @@ function parseDataGraphNode(raw: unknown, lookupCandidates: Set<string>): DataGr
   if (!raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
   const objectName = String(
-    rec.developerName ?? rec.objectName ?? rec.apiName ?? rec.name ?? ''
+    rec.developerName ?? rec.objectName ?? rec.objectApiName ?? rec.dmoName ?? rec.apiName ?? rec.name ?? rec.memberDmoName ?? ''
   ).trim();
   if (!objectName) return null;
 
-  const keyFields: string[] = [];
-  const fields: string[] = [];
+  const isFlagTrue = (val: unknown): boolean => val === true || String(val ?? '').trim().toLowerCase() === 'true';
+  const isFlagFalse = (val: unknown): boolean => val === false || String(val ?? '').trim().toLowerCase() === 'false';
+
+  const keyFieldSet = new Set<string>();
+  const fieldSet = new Set<string>();
   const rawFields = Array.isArray(rec.fields) ? rec.fields : [];
   for (const f of rawFields) {
     if (typeof f === 'string') {
-      fields.push(f);
+      const clean = f.trim();
+      if (clean) {
+        fieldSet.add(clean);
+        if (/(id|email|phone|source)/i.test(clean)) {
+          keyFieldSet.add(clean);
+          lookupCandidates.add(`${objectName}.${clean}`);
+        }
+      }
       continue;
     }
     if (f && typeof f === 'object') {
       const fRec = f as Record<string, unknown>;
-      const fName = String(fRec.developerName ?? fRec.name ?? fRec.apiName ?? '').trim();
+      const fName = String(
+        fRec.developerName ?? fRec.fieldName ?? fRec.name ?? fRec.apiName ?? fRec.dataGraphFieldDevName ?? ''
+      ).trim();
       if (!fName) continue;
-      fields.push(fName);
-      if (fRec.isPrimaryKey || fRec.primaryKey || fRec.keyQualifier || /(id|email|phone|source)/i.test(fName)) {
-        keyFields.push(fName);
+      const isKeyOrLookup =
+        isFlagTrue(fRec.isPrimaryKey) ||
+        isFlagTrue(fRec.primaryKey) ||
+        isFlagTrue(fRec.isKeyQualifier) ||
+        Boolean(fRec.keyQualifier) ||
+        isFlagTrue(fRec.keyCol) ||
+        isFlagTrue(fRec.lookupCol) ||
+        String(fRec.usageTag ?? '').trim().toUpperCase() === 'KEY_QUALIFIER';
+      const explicitlyUnselected =
+        isFlagFalse(fRec.isProjected) ||
+        isFlagFalse(fRec.isSelected) ||
+        isFlagFalse(fRec.selected) ||
+        isFlagFalse(fRec.isIncluded);
+      if (explicitlyUnselected && !isKeyOrLookup) {
+        continue;
+      }
+      fieldSet.add(fName);
+      if (isKeyOrLookup || /(id|email|phone|source)/i.test(fName)) {
+        keyFieldSet.add(fName);
         lookupCandidates.add(`${objectName}.${fName}`);
+      }
+    }
+  }
+
+  const rawPaths = Array.isArray(rec.paths) ? rec.paths : [];
+  for (const pItem of rawPaths) {
+    if (pItem && typeof pItem === 'object') {
+      const pField = String((pItem as Record<string, unknown>).fieldName ?? '').trim();
+      if (!pField) continue;
+      // Only treat relationship path fields as graph fields if already selected in fields,
+      // or if the metadata payload did not provide a fields list at all.
+      if (fieldSet.has(pField) || rawFields.length === 0) {
+        fieldSet.add(pField);
+        keyFieldSet.add(pField);
+        lookupCandidates.add(`${objectName}.${pField}`);
       }
     }
   }
@@ -345,13 +655,13 @@ function parseDataGraphNode(raw: unknown, lookupCandidates: Set<string>): DataGr
   return {
     objectName,
     developerName: typeof rec.developerName === 'string' ? rec.developerName : undefined,
-    keyFields,
-    fields,
+    keyFields: Array.from(keyFieldSet),
+    fields: Array.from(fieldSet),
     children
   };
 }
 
-function parseDataGraphsMetadata(raw: unknown, fallbackDataspace: string): DataGraphSummary[] {
+function parseDataGraphsMetadata(raw: unknown, targetDataspace: string): DataGraphSummary[] {
   const rec = (raw ?? {}) as Record<string, unknown>;
   const list = Array.isArray(raw)
     ? raw
@@ -369,9 +679,16 @@ function parseDataGraphsMetadata(raw: unknown, fallbackDataspace: string): DataG
     const g = item as Record<string, unknown>;
     const apiName = String(g.developerName ?? g.apiName ?? g.dataGraphApiName ?? g.name ?? '').trim();
     if (!apiName) continue;
+    const declaredSpace = String(g.dataspaceName ?? g.dataSpaceName ?? g.dataspace ?? g.dataSpace ?? '').trim();
+    if (declaredSpace && !sameName(declaredSpace, targetDataspace)) {
+      continue;
+    }
     const entityName = String(g.dataGraphEntityName ?? g.entityName ?? apiName).trim();
     const lookupCandidates = new Set<string>();
-    const rootNode = parseDataGraphNode(g.primaryObject ?? g.rootObject ?? g.object, lookupCandidates);
+    const rootNode = parseDataGraphNode(
+      g.dgObject ?? g.primaryObject ?? g.rootObject ?? g.object,
+      lookupCandidates
+    );
     const primaryObjectName = String(
       g.primaryObjectName ?? rootNode?.objectName ?? 'Unknown__dlm'
     );
@@ -385,7 +702,7 @@ function parseDataGraphsMetadata(raw: unknown, fallbackDataspace: string): DataG
       label: String(g.label ?? g.displayName ?? apiName),
       type: detectDataGraphType(g),
       primaryObjectName,
-      dataspace: String(g.dataspaceName ?? g.dataspace ?? fallbackDataspace),
+      dataspace: declaredSpace || targetDataspace,
       status: String(g.status ?? 'Ready'),
       lastRefreshedAt: typeof g.lastRefreshDate === 'string' ? g.lastRefreshDate : undefined,
       lookupCandidates: Array.from(lookupCandidates),
@@ -403,6 +720,19 @@ function clampPositiveInt(value: number | undefined, max: number, fallback: numb
   return Math.min(max, Math.max(1, Math.floor(numeric)));
 }
 
+interface CachedDataSpaces {
+  items: DataSpaceInfo[];
+  fetchedAt: number;
+}
+
+interface CatalogScopeInfo {
+  version: string;
+  ds: string;
+  dsParam: string;
+  activePrefix: string | undefined;
+  otherPrefixes: string[];
+}
+
 /**
  * Primary deep domain module for D360 Toolkit.
  * Shared by RPC handlers (UI), Read-Only Agent MCP tools, and the `zcc d360` CLI.
@@ -415,7 +745,9 @@ export class D360Toolkit {
   private readonly resolveProject: (projectId: string) => Promise<ProjectInfo | null>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
+  private readonly dataspaceCacheTtlMs: number;
   private readonly knownOrgKeys = new Map<string, string[]>();
+  private readonly dataSpacesCache = new Map<string, CachedDataSpaces>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
@@ -425,6 +757,7 @@ export class D360Toolkit {
     this.resolveProject = deps.resolveProject ?? (async () => null);
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
+    this.dataspaceCacheTtlMs = deps.dataspaceCacheTtlMs ?? DATASPACE_CACHE_TTL_MS;
   }
 
   private recordOrgAliases(orgs: readonly SfOrgSummary[]): void {
@@ -434,6 +767,12 @@ export class D360Toolkit {
         this.knownOrgKeys.set(key, keys);
       }
     }
+  }
+
+  private getOrgKeyAliases(orgKey: string): string[] {
+    const clean = orgKey.trim();
+    const known = this.knownOrgKeys.get(clean);
+    return known && known.length > 0 ? known : [clean];
   }
 
   private findPrefsInMap(orgKey: string, prefsMap: Map<string, OrgPrefs>): OrgPrefs | undefined {
@@ -453,6 +792,39 @@ export class D360Toolkit {
     if (a === b) return true;
     const aliases = this.knownOrgKeys.get(a);
     return Boolean(aliases?.includes(b));
+  }
+
+  private getCachedDataSpaces(orgKey: string): CachedDataSpaces | null {
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      const hit = this.dataSpacesCache.get(key);
+      if (hit && this.now() - hit.fetchedAt < this.dataspaceCacheTtlMs) {
+        return hit;
+      }
+    }
+    return null;
+  }
+
+  private setCachedDataSpaces(orgKey: string, items: DataSpaceInfo[]): void {
+    const entry: CachedDataSpaces = { items, fetchedAt: this.now() };
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      this.dataSpacesCache.set(key, entry);
+    }
+  }
+
+  private clearDataSpacesCache(orgKeys?: readonly string[]): void {
+    if (!orgKeys) {
+      this.dataSpacesCache.clear();
+      return;
+    }
+    for (const k of orgKeys) {
+      this.dataSpacesCache.delete(k);
+    }
+  }
+
+  private findCachedDataspaceInfo(orgKey: string, dataspace: string): DataSpaceInfo | null {
+    const cached = this.getCachedDataSpaces(orgKey);
+    if (!cached) return null;
+    return cached.items.find((s) => sameName(s.name, dataspace)) ?? null;
   }
 
   private async resolveOrgPrefs(orgKey: string, projectPath?: string | null): Promise<OrgPrefs> {
@@ -476,6 +848,7 @@ export class D360Toolkit {
       orgKey: cleanKey,
       apiVersion: this.defaultApiVersion(),
       defaultDataspace: DEFAULT_DATASPACE,
+      hasExplicitDefaultDataspace: false,
       isProdOverride: null
     };
   }
@@ -489,9 +862,8 @@ export class D360Toolkit {
     return (await this.resolveOrgPrefs(orgKey)).apiVersion;
   }
 
-  async resolveOrgForProject(projectId?: string, explicitOrg?: string): Promise<{
+  async resolveOrgOnly(projectId?: string, explicitOrg?: string): Promise<{
     orgKey: string;
-    dataspace: string;
     projectPath: string | null;
   }> {
     const project = projectId ? await this.resolveProject(projectId) : null;
@@ -510,12 +882,117 @@ export class D360Toolkit {
       );
     }
 
+    return { orgKey, projectPath };
+  }
+
+  async resolveOrgForProject(projectId?: string, explicitOrg?: string): Promise<{
+    orgKey: string;
+    dataspace: string | null;
+    projectPath: string | null;
+  }> {
+    const { orgKey, projectPath } = await this.resolveOrgOnly(projectId, explicitOrg);
+    const binding = projectId ? this.store.getProjectBinding(projectId) : null;
     const prefs = await this.resolveOrgPrefs(orgKey, projectPath);
     const matchesBoundOrg = Boolean(
       binding?.orgKey && (!explicitOrg?.trim() || this.isSameOrg(binding.orgKey, orgKey))
     );
-    const dataspace = (matchesBoundOrg ? binding?.dataspace : undefined) || prefs.defaultDataspace || DEFAULT_DATASPACE;
+    const remembered = projectId
+      ? this.store.getProjectOrgDataspace(projectId, this.getOrgKeyAliases(orgKey))
+      : null;
+    const explicitDefault = prefs.hasExplicitDefaultDataspace ? prefs.defaultDataspace : null;
+    const dataspace = (matchesBoundOrg ? binding?.dataspace : null) || remembered || explicitDefault || null;
     return { orgKey, dataspace, projectPath };
+  }
+
+  /**
+   * Central Data-Space-first context resolver for MCP tools and CLI commands.
+   * Validates explicit or bound Data Spaces against the org's discovered Data Spaces
+   * (with refresh-on-miss caching) and guards unbound multi-space orgs.
+   */
+  async resolveDataspaceContext(params: {
+    projectId?: string;
+    explicitOrg?: string;
+    explicitDataspace?: string;
+  }): Promise<ResolvedDataspaceContext> {
+    const resolved = await this.resolveOrgForProject(params.projectId, params.explicitOrg);
+    const explicitDs = params.explicitDataspace?.trim() || '';
+    const candidateDs = explicitDs || resolved.dataspace || '';
+
+    let spaces: DataSpaceInfo[] | null = null;
+    let discoveryError: unknown = null;
+    try {
+      spaces = await this.listDataSpaces(resolved.orgKey);
+    } catch (err) {
+      discoveryError = err;
+    }
+
+    if (spaces === null) {
+      if (candidateDs) {
+        this.logger?.warn(
+          `Unable to verify Data Space "${candidateDs}" for ${resolved.orgKey} because /ssot/data-spaces failed: ${String(discoveryError)}`
+        );
+        return {
+          orgKey: resolved.orgKey,
+          dataspace: candidateDs,
+          dataspaceInfo: null,
+          projectPath: resolved.projectPath
+        };
+      }
+      const errMsg = discoveryError instanceof Error ? discoveryError.message : String(discoveryError);
+      throw new Error(
+        `Failed to discover Data Spaces for org "${resolved.orgKey}" (${errMsg}). ` +
+          `Pass an explicit "dataspace" parameter (e.g. "default") or retry once permissions are updated.`
+      );
+    }
+
+    if (explicitDs) {
+      let match = spaces.find((s) => sameName(s.name, explicitDs));
+      if (!match) {
+        // Refresh-on-miss so newly created Data Spaces are recognized immediately.
+        const freshSpaces = await this.listDataSpaces(resolved.orgKey, { refresh: true });
+        spaces = freshSpaces;
+        match = freshSpaces.find((s) => sameName(s.name, explicitDs));
+      }
+      if (!match) {
+        const available = spaces.map((s) => s.name).join(', ');
+        throw new Error(
+          `Unknown Data Space "${explicitDs}" for org "${resolved.orgKey}". Available Data Spaces: ${available}.`
+        );
+      }
+      return {
+        orgKey: resolved.orgKey,
+        dataspace: match.name,
+        dataspacePrefix: match.prefix,
+        dataspaceInfo: match,
+        projectPath: resolved.projectPath
+      };
+    }
+
+    if (candidateDs) {
+      const match = spaces.find((s) => sameName(s.name, candidateDs));
+      if (match) {
+        return {
+          orgKey: resolved.orgKey,
+          dataspace: match.name,
+          dataspacePrefix: match.prefix,
+          dataspaceInfo: match,
+          projectPath: resolved.projectPath
+        };
+      }
+    }
+
+    if (spaces.length === 1) {
+      const only = spaces[0];
+      return {
+        orgKey: resolved.orgKey,
+        dataspace: only.name,
+        dataspacePrefix: only.prefix,
+        dataspaceInfo: only,
+        projectPath: resolved.projectPath
+      };
+    }
+
+    throw new DataspaceSelectionRequiredError(resolved.orgKey, spaces);
   }
 
   async getProjectWorkbench(projectId: string): Promise<ProjectWorkbenchState> {
@@ -524,24 +1001,39 @@ export class D360Toolkit {
     const detectedSfDefaultOrg = this.transport.detectProjectDefaultOrg(projectPath);
     const savedBinding = this.store.getProjectBinding(projectId);
     const effectiveOrgKey = savedBinding.orgKey ?? detectedSfDefaultOrg;
-    let effectiveDataspace = savedBinding.dataspace;
-    if (!savedBinding.orgKey && effectiveOrgKey) {
-      const prefs = await this.resolveOrgPrefs(effectiveOrgKey, projectPath);
-      effectiveDataspace = prefs.defaultDataspace || DEFAULT_DATASPACE;
+
+    let effectiveDataspace: string | null = savedBinding.orgKey ? savedBinding.dataspace : null;
+    if (effectiveOrgKey && !effectiveDataspace) {
+      const remembered = this.store.getProjectOrgDataspace(projectId, this.getOrgKeyAliases(effectiveOrgKey));
+      if (remembered) {
+        effectiveDataspace = remembered;
+      } else {
+        const prefs = await this.resolveOrgPrefs(effectiveOrgKey, projectPath);
+        if (prefs.hasExplicitDefaultDataspace && prefs.defaultDataspace) {
+          effectiveDataspace = prefs.defaultDataspace;
+        }
+      }
     }
+
     const binding: ProjectOrgBinding = {
       projectId: savedBinding.projectId,
       orgKey: effectiveOrgKey,
       dataspace: effectiveDataspace,
+      dataspaceSelected: Boolean(effectiveOrgKey && effectiveDataspace),
+      dataspaceByOrg: savedBinding.dataspaceByOrg,
       detectedSfDefaultOrg
     };
+
+    const cachedDsInfo = effectiveOrgKey && effectiveDataspace
+      ? this.findCachedDataspaceInfo(effectiveOrgKey, effectiveDataspace)
+      : null;
 
     return {
       projectId,
       projectName: project?.name ?? projectId,
       projectPath,
       binding,
-      tabs: this.store.listTabs(projectId),
+      tabs: this.store.listTabs(projectId, effectiveDataspace, { prefix: cachedDsInfo?.prefix }),
       savedQueries: this.store.listSavedQueries(projectId),
       history: this.store.listHistory(projectId),
       graphPresets: this.store.listGraphPresets(projectId),
@@ -558,11 +1050,12 @@ export class D360Toolkit {
     return rawOrgs.map((org) => {
       const key = org.alias ?? org.username;
       const prefs = this.findPrefsInMap(key, prefsMap) ?? this.findPrefsInMap(org.username, prefsMap);
-      if (!prefs) return org;
+      if (!prefs) return { ...org, hasExplicitDefaultDataspace: false };
       return {
         ...org,
         apiVersion: prefs.apiVersion,
         defaultDataspace: prefs.defaultDataspace,
+        hasExplicitDefaultDataspace: Boolean(prefs.hasExplicitDefaultDataspace),
         isProd: prefs.isProdOverride !== null ? prefs.isProdOverride : org.isProd
       };
     });
@@ -590,6 +1083,7 @@ export class D360Toolkit {
       cwd: project?.path ?? undefined
     });
     this.store.clearOrgConnectionData(relatedKeys);
+    this.clearDataSpacesCache(relatedKeys);
     for (const k of relatedKeys) {
       this.knownOrgKeys.delete(k);
     }
@@ -599,7 +1093,7 @@ export class D360Toolkit {
   setOrgPrefs(input: {
     orgKey: string;
     apiVersion?: string;
-    defaultDataspace?: string;
+    defaultDataspace?: string | null;
     isProdOverride?: boolean | null;
   }): OrgPrefs {
     const cleanKey = input.orgKey.trim();
@@ -609,55 +1103,219 @@ export class D360Toolkit {
     if (!isValidApiVersion(apiVersion)) {
       throw new Error(`Invalid Salesforce API version "${apiVersion}". Expected format like "v65.0".`);
     }
+    let defaultDataspace = existing.defaultDataspace;
+    let hasExplicitDefaultDataspace = Boolean(existing.hasExplicitDefaultDataspace);
+    if (input.defaultDataspace !== undefined) {
+      const nextDefaultDs = input.defaultDataspace === null ? '' : input.defaultDataspace.trim();
+      if (nextDefaultDs) {
+        defaultDataspace = nextDefaultDs;
+        hasExplicitDefaultDataspace = true;
+      } else {
+        defaultDataspace = DEFAULT_DATASPACE;
+        hasExplicitDefaultDataspace = false;
+      }
+    }
     return this.store.saveOrgPrefs({
       orgKey: existing.orgKey || cleanKey,
       apiVersion,
-      defaultDataspace: input.defaultDataspace?.trim() || existing.defaultDataspace,
+      defaultDataspace,
+      hasExplicitDefaultDataspace,
       isProdOverride: input.isProdOverride !== undefined ? input.isProdOverride : existing.isProdOverride
     });
   }
 
-  bindProjectOrg(input: { projectId: string; orgKey: string | null; dataspace?: string }): ProjectOrgBinding {
+  bindProjectOrg(input: { projectId: string; orgKey: string | null; dataspace?: string | null }): ProjectOrgBinding {
+    const cleanOrg = input.orgKey?.trim() || null;
+    if (!cleanOrg) {
+      return this.store.saveProjectBinding({
+        projectId: input.projectId,
+        orgKey: null,
+        dataspace: null
+      });
+    }
+
+    let resolvedDataspace: string | null = null;
+    if (typeof input.dataspace === 'string' && input.dataspace.trim()) {
+      resolvedDataspace = input.dataspace.trim();
+    } else if (input.dataspace === undefined) {
+      const remembered = this.store.getProjectOrgDataspace(input.projectId, this.getOrgKeyAliases(cleanOrg));
+      if (remembered) {
+        resolvedDataspace = remembered;
+      } else {
+        const prefsMap = this.store.listAllOrgPrefs();
+        const prefs = this.findPrefsInMap(cleanOrg, prefsMap);
+        if (prefs?.hasExplicitDefaultDataspace && prefs.defaultDataspace) {
+          resolvedDataspace = prefs.defaultDataspace;
+        }
+      }
+    }
+
     return this.store.saveProjectBinding({
       projectId: input.projectId,
-      orgKey: input.orgKey?.trim() || null,
-      dataspace: input.dataspace?.trim() || DEFAULT_DATASPACE
+      orgKey: cleanOrg,
+      dataspace: resolvedDataspace
     });
   }
 
-  async listDataSpaces(orgKey: string): Promise<DataSpaceInfo[]> {
-    const version = await this.resolveApiVersion(orgKey);
-    try {
-      const res = await this.transport.request<Record<string, unknown>>(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/data-spaces`
-      });
-      const list = Array.isArray(res.data)
-        ? res.data
-        : Array.isArray(res.data?.dataSpaces)
-          ? res.data.dataSpaces
-          : Array.isArray(res.data?.records)
-            ? res.data.records
-            : [];
-
-      const spaces: DataSpaceInfo[] = [];
-      for (const item of list) {
-        if (!item || typeof item !== 'object') continue;
-        const rec = item as Record<string, unknown>;
-        const name = String(rec.name ?? rec.apiName ?? rec.developerName ?? '').trim();
-        if (!name) continue;
-        spaces.push({
-          name,
-          label: String(rec.label ?? rec.displayName ?? name),
-          prefix: typeof rec.prefix === 'string' ? rec.prefix : undefined,
-          status: typeof rec.status === 'string' ? rec.status : undefined
-        });
-      }
-      return spaces.length > 0 ? spaces : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
-    } catch (err) {
-      this.logger?.warn(`Failed to list data spaces for ${orgKey}; falling back to default: ${String(err)}`);
-      return [{ name: DEFAULT_DATASPACE, label: 'Default' }];
+  async listDataSpaces(orgKey: string, options: { refresh?: boolean } = {}): Promise<DataSpaceInfo[]> {
+    const cleanOrg = orgKey.trim();
+    if (!cleanOrg) {
+      throw new Error('Target Salesforce org is required.');
     }
+
+    if (!options.refresh) {
+      const cached = this.getCachedDataSpaces(cleanOrg);
+      if (cached) return cached.items;
+    }
+
+    const version = await this.resolveApiVersion(cleanOrg);
+    const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
+      method: 'GET',
+      path: `/services/data/${version}/ssot/data-spaces`
+    });
+    const parsed = parseDataSpacesResponse(res.data);
+    const items = parsed.length > 0 ? parsed : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
+    this.setCachedDataSpaces(cleanOrg, items);
+    return items;
+  }
+
+  private async fetchDataSpaceMemberNames(
+    orgKey: string,
+    version: string,
+    dataspace: string
+  ): Promise<Set<string> | null> {
+    try {
+      const res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`
+      });
+      return parseDataSpaceMemberNames(res.data);
+    } catch (err) {
+      this.logger?.debug(`Unable to load data space members for ${orgKey}/${dataspace}: ${String(err)}`);
+      return null;
+    }
+  }
+
+  private async resolveCatalogScope(orgKey: string, dataspace: string): Promise<CatalogScopeInfo> {
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const version = await this.resolveApiVersion(orgKey);
+    let cachedSpaces = this.getCachedDataSpaces(orgKey)?.items ?? null;
+    if (!cachedSpaces) {
+      try {
+        cachedSpaces = await this.listDataSpaces(orgKey);
+      } catch {
+        cachedSpaces = [];
+      }
+    }
+    const activeSpaceInfo = cachedSpaces.find((s) => sameName(s.name, ds)) ?? null;
+    const otherPrefixes = cachedSpaces
+      .filter((s) => !sameName(s.name, ds) && s.prefix)
+      .map((s) => s.prefix as string);
+    return {
+      version,
+      ds,
+      dsParam: encodeURIComponent(ds),
+      activePrefix: activeSpaceInfo?.prefix,
+      otherPrefixes
+    };
+  }
+
+  getCachedCatalog(orgKey: string, dataspace = DEFAULT_DATASPACE): SchemaCatalog | null {
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    return this.store.getCachedCatalog(orgKey, ds);
+  }
+
+  saveCatalogCache(input: {
+    orgKey: string;
+    dataspace?: string;
+    dataspacePrefix?: string;
+    includesUnmappedDmos: boolean;
+    objects: readonly D360ObjectSummary[];
+  }): SchemaCatalog {
+    const ds = input.dataspace?.trim() || DEFAULT_DATASPACE;
+    const cachedSpace = this.findCachedDataspaceInfo(input.orgKey, ds);
+    const prefix = input.dataspacePrefix ?? cachedSpace?.prefix;
+    const catalog: SchemaCatalog = {
+      orgKey: input.orgKey,
+      dataspace: ds,
+      ...(prefix ? { dataspacePrefix: prefix } : {}),
+      cachedAt: this.now(),
+      includesUnmappedDmos: Boolean(input.includesUnmappedDmos),
+      objects: mergeCatalogObjects([], input.objects)
+    };
+    this.store.saveCachedCatalog(catalog);
+    return catalog;
+  }
+
+  async loadCatalogSection(
+    orgKey: string,
+    dataspace = DEFAULT_DATASPACE,
+    options: { section: CatalogSectionKind; offset?: number; limit?: number }
+  ): Promise<CatalogSectionResult> {
+    const scope = await this.resolveCatalogScope(orgKey, dataspace);
+    const base = {
+      section: options.section,
+      orgKey,
+      dataspace: scope.ds,
+      ...(scope.activePrefix ? { dataspacePrefix: scope.activePrefix } : {})
+    };
+
+    if (options.section === 'metadata') {
+      const res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${scope.version}/ssot/metadata?dataspace=${scope.dsParam}`
+      });
+      return { ...base, objects: parseMetadataEntities(res.data, scope.ds) };
+    }
+
+    if (options.section === 'dlo') {
+      const res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`
+      });
+      const parsedDlos = parseDloList(res.data);
+      const hasUnattributed = parsedDlos.some((entry) => entry.declaredSpaces === null);
+      const memberNames = hasUnattributed
+        ? await this.fetchDataSpaceMemberNames(orgKey, scope.version, scope.ds)
+        : null;
+      const unattributedObjects = memberNames
+        ? parsedDlos
+            .filter(
+              (entry) => entry.declaredSpaces === null && !memberNames.has(entry.summary.name.toLowerCase())
+            )
+            .map((entry) => ({ ...entry.summary, dataSpaces: [scope.ds] }))
+        : [];
+      return {
+        ...base,
+        objects: filterDlosForDataspace(parsedDlos, scope.ds, new Set(), memberNames),
+        ...(unattributedObjects.length > 0 ? { unattributedObjects } : {})
+      };
+    }
+
+    if (options.section === 'ci') {
+      const res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`
+      });
+      const objects = parseCalculatedInsights(res.data)
+        .filter((entry) => matchesDataSpaceList(entry.declaredSpaces, scope.ds) !== false)
+        .map((entry) => ({ ...entry.summary, dataSpaces: entry.declaredSpaces ?? [scope.ds] }));
+      return { ...base, objects };
+    }
+
+    const offset = Math.max(0, Math.floor(typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0));
+    const limit = clampPositiveInt(options.limit, DMO_PAGE_SIZE, DMO_PAGE_SIZE);
+    const res = await this.transport.request(orgKey, {
+      method: 'GET',
+      path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`
+    });
+    const batch = parseDmoPage(res.data);
+    return {
+      ...base,
+      objects: filterDmoBatchForDataspace(batch, scope.ds, scope.activePrefix, scope.otherPrefixes),
+      hasMore: batch.length >= limit,
+      nextOffset: offset + limit
+    };
   }
 
   async getCatalog(
@@ -667,87 +1325,93 @@ export class D360Toolkit {
   ): Promise<SchemaCatalog> {
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const includeUnmapped = Boolean(options.includeUnmappedDmos);
+    const cached = !options.refresh ? this.store.getCachedCatalog(orgKey, ds) : null;
 
-    if (!options.refresh) {
-      const cached = this.store.getCachedCatalog(orgKey, ds);
-      if (cached && (!includeUnmapped || cached.includesUnmappedDmos)) {
-        return cached;
-      }
+    if (cached && (!includeUnmapped || cached.includesUnmappedDmos)) {
+      return cached;
     }
 
-    const version = await this.resolveApiVersion(orgKey);
-    const dsParam = encodeURIComponent(ds);
+    const scope = await this.resolveCatalogScope(orgKey, ds);
+    let mergedObjects: D360ObjectSummary[] = [];
 
-    const [metaRes, dloRes, ciRes] = await Promise.allSettled([
-      this.transport.request(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/metadata?dataspace=${dsParam}`
-      }),
-      this.transport.request(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/data-lake-objects?dataspace=${dsParam}`
-      }),
-      this.transport.request(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/calculated-insights?dataspace=${dsParam}&batchSize=300`
-      })
-    ]);
+    if (cached && includeUnmapped && !cached.includesUnmappedDmos) {
+      // Reuse already-cached mapped metadata instead of re-fetching /ssot/metadata, DLOs, and CIs.
+      mergedObjects = [...cached.objects];
+    } else {
+      const [metaRes, dloRes, ciRes] = await Promise.allSettled([
+        this.transport.request(orgKey, {
+          method: 'GET',
+          path: `/services/data/${scope.version}/ssot/metadata?dataspace=${scope.dsParam}`
+        }),
+        this.transport.request(orgKey, {
+          method: 'GET',
+          path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`
+        }),
+        this.transport.request(orgKey, {
+          method: 'GET',
+          path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`
+        })
+      ]);
 
-    const byName = new Map<string, D360ObjectSummary>();
-    const mergeObject = (obj: D360ObjectSummary) => {
-      const existing = byName.get(obj.name);
-      if (!existing) {
-        byName.set(obj.name, obj);
-        return;
+      const metadataObjectNames = new Set<string>();
+      if (metaRes.status === 'fulfilled') {
+        const metaObjects = parseMetadataEntities(metaRes.value.data, ds);
+        for (const obj of metaObjects) metadataObjectNames.add(obj.name.toLowerCase());
+        mergedObjects = mergeCatalogObjects(mergedObjects, metaObjects);
       }
-      byName.set(obj.name, {
-        ...existing,
-        ...obj,
-        mapped: existing.mapped || obj.mapped,
-        fields: obj.fields.length >= existing.fields.length ? obj.fields : existing.fields,
-        totalRecords: obj.totalRecords ?? existing.totalRecords
-      });
-    };
 
-    if (metaRes.status === 'fulfilled') parseMetadataEntities(metaRes.value.data).forEach(mergeObject);
-    if (dloRes.status === 'fulfilled') parseDloList(dloRes.value.data).forEach(mergeObject);
-    if (ciRes.status === 'fulfilled') parseCalculatedInsights(ciRes.value.data).forEach(mergeObject);
+      if (dloRes.status === 'fulfilled') {
+        const parsedDlos = parseDloList(dloRes.value.data);
+        const unattributedDlos = parsedDlos.filter(
+          (entry) => entry.declaredSpaces === null && !metadataObjectNames.has(entry.summary.name.toLowerCase())
+        );
+        const memberNames =
+          unattributedDlos.length > 0 ? await this.fetchDataSpaceMemberNames(orgKey, scope.version, ds) : null;
+        mergedObjects = mergeCatalogObjects(
+          mergedObjects,
+          filterDlosForDataspace(parsedDlos, ds, metadataObjectNames, memberNames)
+        );
+      }
+
+      if (ciRes.status === 'fulfilled') {
+        const ciObjects = parseCalculatedInsights(ciRes.value.data)
+          .filter((entry) => matchesDataSpaceList(entry.declaredSpaces, ds) !== false)
+          .map((entry) => ({ ...entry.summary, dataSpaces: entry.declaredSpaces ?? [ds] }));
+        mergedObjects = mergeCatalogObjects(mergedObjects, ciObjects);
+      }
+
+      if (mergedObjects.length === 0 && metaRes.status === 'rejected') {
+        throw metaRes.reason;
+      }
+    }
 
     if (includeUnmapped) {
-      await this.loadUnmappedDmos(orgKey, version, dsParam, mergeObject);
+      const unmappedObjects = await this.loadUnmappedDmos(orgKey, scope);
+      mergedObjects = mergeCatalogObjects(mergedObjects, unmappedObjects);
     }
 
-    if (byName.size === 0 && metaRes.status === 'rejected') {
-      throw metaRes.reason;
-    }
-
-    const catalog: SchemaCatalog = {
+    return this.saveCatalogCache({
       orgKey,
       dataspace: ds,
-      cachedAt: this.now(),
+      dataspacePrefix: scope.activePrefix ?? cached?.dataspacePrefix,
       includesUnmappedDmos: includeUnmapped,
-      objects: Array.from(byName.values()).sort((a, b) => a.name.localeCompare(b.name))
-    };
-    this.store.saveCachedCatalog(catalog);
-    return catalog;
+      objects: mergedObjects
+    });
   }
 
-  private async loadUnmappedDmos(
-    orgKey: string,
-    version: string,
-    dsParam: string,
-    mergeObject: (obj: D360ObjectSummary) => void
-  ): Promise<void> {
+  private async loadUnmappedDmos(orgKey: string, scope: CatalogScopeInfo): Promise<D360ObjectSummary[]> {
+    const collected: D360ObjectSummary[] = [];
     for (let page = 0; page < MAX_UNMAPPED_DMO_PAGES; page++) {
       const offset = page * DMO_PAGE_SIZE;
       const res = await this.transport.request(orgKey, {
         method: 'GET',
-        path: `/services/data/${version}/ssot/data-model-objects?dataspace=${dsParam}&limit=${DMO_PAGE_SIZE}&offset=${offset}`
+        path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${DMO_PAGE_SIZE}&offset=${offset}`
       });
       const batch = parseDmoPage(res.data);
-      batch.forEach(mergeObject);
+      collected.push(...filterDmoBatchForDataspace(batch, scope.ds, scope.activePrefix, scope.otherPrefixes));
       if (batch.length < DMO_PAGE_SIZE) break;
     }
+    return collected;
   }
 
   async describeObject(
@@ -765,8 +1429,24 @@ export class D360Toolkit {
     }
 
     const version = await this.resolveApiVersion(orgKey);
-    const kind = inferObjectKind(cleanName);
     const encoded = encodeURIComponent(cleanName);
+
+    // Query space-scoped /ssot/metadata first so Salesforce enforces Data Space membership.
+    try {
+      const metaRes = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/ssot/metadata?dataspace=${encodeURIComponent(ds)}&entityName=${encoded}`
+      });
+      const metaEntities = parseMetadataEntities(metaRes.data, ds);
+      const exactMeta = metaEntities.find((o) => o.name.toLowerCase() === cleanName.toLowerCase());
+      if (exactMeta && exactMeta.fields.length > 0) {
+        return exactMeta;
+      }
+    } catch (err) {
+      this.logger?.debug(`Space-scoped metadata describe fallback for ${cleanName} (${ds}): ${String(err)}`);
+    }
+
+    const kind = inferObjectKind(cleanName);
     const endpoint =
       kind === 'dlo'
         ? `/services/data/${version}/ssot/data-lake-objects/${encoded}`
@@ -779,6 +1459,20 @@ export class D360Toolkit {
       path: endpoint
     });
     const rec = (res.data ?? {}) as Record<string, unknown>;
+    const declaredSpaces = extractRecordDataSpaces(rec);
+    const spaceMatch = matchesDataSpaceList(declaredSpaces, ds);
+    if (spaceMatch === false) {
+      throw new Error(
+        `Object "${cleanName}" belongs to Data Space ${declaredSpaces!.join(', ')}, not "${ds}".`
+      );
+    }
+    if (spaceMatch === null && kind === 'dlo' && !fromCache) {
+      const memberNames = await this.fetchDataSpaceMemberNames(orgKey, version, ds);
+      if (memberNames && !memberNames.has(cleanName.toLowerCase())) {
+        throw new Error(`Data Lake Object "${cleanName}" is not a member of Data Space "${ds}".`);
+      }
+    }
+
     const fields =
       kind === 'ci'
         ? [
@@ -793,7 +1487,8 @@ export class D360Toolkit {
       kind,
       category: typeof rec.category === 'string' ? rec.category : fromCache?.category,
       mapped: fromCache?.mapped ?? true,
-      fields
+      fields,
+      dataSpaces: declaredSpaces ?? [ds]
     };
   }
 
@@ -809,6 +1504,7 @@ export class D360Toolkit {
       throw new Error(validation.error);
     }
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
+    const dsPrefix = this.findCachedDataspaceInfo(params.orgKey, ds)?.prefix;
     const version = await this.resolveApiVersion(params.orgKey);
     const pageSize = clampPositiveInt(params.pageSize, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
@@ -826,6 +1522,7 @@ export class D360Toolkit {
         pageSize,
         res.latencyMs,
         ds,
+        dsPrefix,
         res.transportMode
       );
     } catch (err) {
@@ -862,9 +1559,11 @@ export class D360Toolkit {
 
   async getSqlStatus(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const dsPrefix = this.findCachedDataspaceInfo(orgKey, ds)?.prefix;
     const res = await this.transport.request(orgKey, {
       method: 'GET',
-      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
+      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
     });
     const result = parseSqlResponse(
       res.data,
@@ -872,11 +1571,12 @@ export class D360Toolkit {
       0,
       UI_SQL_PAGE_SIZE,
       res.latencyMs,
-      dataspace,
+      ds,
+      dsPrefix,
       res.transportMode
     );
     if (result.status !== 'PENDING' && result.status !== 'RUNNING') {
-      this.store.finishQueryHistory(orgKey, dataspace, queryId, result);
+      this.store.finishQueryHistory(orgKey, ds, queryId, result);
     }
     return result;
   }
@@ -888,6 +1588,7 @@ export class D360Toolkit {
   ): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = options.dataspace?.trim() || DEFAULT_DATASPACE;
+    const dsPrefix = this.findCachedDataspaceInfo(orgKey, ds)?.prefix;
     const rawOffset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0;
     const offset = Math.max(0, Math.floor(rawOffset));
     const limit = clampPositiveInt(options.limit, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
@@ -896,16 +1597,17 @@ export class D360Toolkit {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}`
     });
-    return parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, res.transportMode);
+    return parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, dsPrefix, res.transportMode);
   }
 
   async cancelSql(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<{ cancelled: true }> {
     const version = await this.resolveApiVersion(orgKey);
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const response = await this.transport.request(orgKey, {
       method: 'DELETE',
-      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
+      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
     });
-    this.store.finishQueryHistory(orgKey, dataspace, queryId, {
+    this.store.finishQueryHistory(orgKey, ds, queryId, {
       status: 'CANCELLED',
       totalRowCount: null,
       returnedRowCount: 0,
@@ -1032,6 +1734,7 @@ export class D360Toolkit {
   async queryDataGraph(orgKey: string, input: DataGraphQueryInput): Promise<DataGraphQueryResult> {
     const version = await this.resolveApiVersion(orgKey);
     const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
+    const dsPrefix = this.findCachedDataspaceInfo(orgKey, dataspace)?.prefix;
     const graphType: DataGraphType = input.graphType ?? 'standard';
     const built = buildDataGraphQueryPath(version, { ...input, dataspace, graphType });
 
@@ -1044,6 +1747,7 @@ export class D360Toolkit {
       graphEntityName: input.graphEntityName.trim(),
       graphType,
       dataspace,
+      dataspacePrefix: dsPrefix,
       requestPath: built.path,
       rawResponse: res.data,
       latencyMs: res.latencyMs,

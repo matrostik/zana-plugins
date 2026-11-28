@@ -2,8 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import createPlugin from '../../server.ts';
 import type { ConnectRequest, ConnectResponse, SfTransport } from '../server/sf-transport.ts';
 import type {
+  CatalogSectionResult,
   DataGraphQueryResult,
   DataGraphSummary,
+  DataSpaceInfo,
   ProjectWorkbenchState,
   SchemaCatalog,
   SfOrgSummary,
@@ -103,10 +105,15 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
   it('keeps a single history entry when polling reaches its limit and the query later finishes', async () => {
     const host = createFakeHost({ projects: [{ id: 'proj-sql', name: 'SQL', path: '/repos/sql' }] });
     let finished = false;
-    const transport = createFakeTransport(() => ok({
-      queryId: 'slow-query',
-      status: { completionStatus: finished ? 'FINISHED' : 'RUNNING', rowCount: finished ? 12 : 0 }
-    }));
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
+      return ok({
+        queryId: 'slow-query',
+        status: { completionStatus: finished ? 'FINISHED' : 'RUNNING', rowCount: finished ? 12 : 0 }
+      });
+    });
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
     const tool = host.agentTools.get('d360_query_sql')!;
     await expect(tool.execute({ sql: 'SELECT 1' }, { projectId: 'proj-sql' })).resolves.toMatchObject({ status: 'RUNNING' });
@@ -125,8 +132,27 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
 
     const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces/retail/members')) {
+        return ok({ members: ['Web_Events__dll'] });
+      }
       if (req.path.includes('/ssot/data-spaces')) {
-        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }, { name: 'retail', label: 'Retail' }] });
+        return ok({
+          dataSpaces: [
+            { name: 'default', label: 'Default' },
+            { name: 'retail', label: 'Retail', prefix: 'ret' }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/metadata') && req.path.includes('entityName=Extra__dlm')) {
+        return ok({
+          metadata: [
+            {
+              name: 'Extra__dlm',
+              displayName: 'Extra DMO',
+              fields: [{ name: 'id__c', type: 'TEXT', isPrimaryKey: true }]
+            }
+          ]
+        });
       }
       if (req.path.includes('/ssot/metadata')) {
         return ok({
@@ -149,6 +175,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
             {
               name: 'Web_Events__dll',
               label: 'Web Events',
+              dataSpaceInfo: [{ name: 'retail' }],
               fields: [{ name: 'event_id__c', type: 'TEXT', isPrimaryKey: true }],
               totalRecords: 4200
             }
@@ -157,28 +184,30 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       }
       if (req.path.includes('/ssot/calculated-insights')) {
         return ok({
-          collection: [
-            {
-              apiName: 'Customer_LTV__cio',
-              displayName: 'Customer LTV',
-              dimensions: [{ name: 'individual_id__c', type: 'TEXT' }],
-              measures: [{ name: 'ltv_amount__c', type: 'NUMBER' }]
-            }
-          ]
+          collection: {
+            items: [
+              {
+                apiName: 'Customer_LTV__cio',
+                displayName: 'Customer LTV',
+                dataSpace: 'retail',
+                dimensions: [{ name: 'individual_id__c', type: 'TEXT' }],
+                measures: [{ name: 'ltv_amount__c', type: 'NUMBER' }]
+              }
+            ]
+          }
         });
       }
       if (req.path.includes('/ssot/data-model-objects?')) {
         return ok({
           dataModelObjects: [
-            { name: 'Unused_Custom__dlm', label: 'Unused Custom', isEnabled: false, fields: [] }
+            {
+              name: 'Unused_Custom__dlm',
+              label: 'Unused Custom',
+              dataSpaceName: 'retail',
+              isEnabled: false,
+              fields: []
+            }
           ]
-        });
-      }
-      if (req.path.includes('/ssot/data-model-objects/Extra__dlm')) {
-        return ok({
-          name: 'Extra__dlm',
-          label: 'Extra DMO',
-          fields: [{ name: 'id__c', type: 'TEXT', isPrimaryKey: true }]
         });
       }
       throw new Error(`Unexpected path: ${req.path}`);
@@ -192,6 +221,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(wb.binding.orgKey).toBe('d360-uat');
     expect(wb.binding.detectedSfDefaultOrg).toBe('d360-uat');
     expect(wb.tabs).toHaveLength(1);
+    expect(wb.tabs[0].dataspace).toBe('default');
 
     // Org prefs & project binding
     await host.callRpc('orgs.setPrefs', { orgKey: 'd360-uat', apiVersion: 'v66.0', isProdOverride: true });
@@ -204,11 +234,13 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     ).rejects.toThrow(/Invalid Salesforce API version/);
 
     await host.callRpc('orgs.bindProject', { projectId: 'proj-1', orgKey: 'd360-uat', dataspace: 'retail' });
-    const spaces = await host.callRpc<Array<{ name: string }>>('dataspaces.list', { orgKey: 'd360-uat' });
+    const spaces = await host.callRpc<DataSpaceInfo[]>('dataspaces.list', { orgKey: 'd360-uat' });
     expect(spaces.map((s) => s.name)).toEqual(['default', 'retail']);
+    expect(spaces[1].prefix).toBe('ret');
 
     // Fast-load catalog fetches metadata + DLOs + CIs, caches in SQLite (no DMO pagination yet)
     const cat1 = await host.callRpc<SchemaCatalog>('catalog.get', { orgKey: 'd360-uat', dataspace: 'retail' });
+    expect(cat1.dataspacePrefix).toBe('ret');
     expect(cat1.objects.map((o) => o.name)).toEqual([
       'Customer_LTV__cio',
       'ssot__Individual__dlm',
@@ -220,9 +252,12 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     // Second catalog.get hits SQLite cache — zero additional transport calls
     const cat2 = await host.callRpc<SchemaCatalog>('catalog.get', { orgKey: 'd360-uat', dataspace: 'retail' });
     expect(cat2.objects).toHaveLength(3);
+    expect(cat2.dataspacePrefix).toBe('ret');
     expect(transport.calls.length).toBe(callCountAfterFirst);
 
-    // Enabling includeUnmappedDmos triggers lazy /ssot/data-model-objects pagination
+    // Enabling includeUnmappedDmos reuses cached mapped catalog and only fetches /ssot/data-model-objects
+    const metadataCallsBefore = transport.calls.filter((c) => c.req.path.includes('/ssot/metadata')).length;
+    const dloCallsBefore = transport.calls.filter((c) => c.req.path.includes('/ssot/data-lake-objects')).length;
     const cat3 = await host.callRpc<SchemaCatalog>('catalog.get', {
       orgKey: 'd360-uat',
       dataspace: 'retail',
@@ -230,8 +265,10 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
     expect(cat3.includesUnmappedDmos).toBe(true);
     expect(cat3.objects.some((o) => o.name === 'Unused_Custom__dlm' && !o.mapped)).toBe(true);
+    expect(transport.calls.filter((c) => c.req.path.includes('/ssot/metadata')).length).toBe(metadataCallsBefore);
+    expect(transport.calls.filter((c) => c.req.path.includes('/ssot/data-lake-objects')).length).toBe(dloCallsBefore);
 
-    // describeObject serves cached objects directly and fetches uncached objects from Salesforce
+    // describeObject serves cached objects directly and fetches uncached objects space-scoped from Salesforce
     const cachedDesc = await host.callRpc<{ name: string; fields: unknown[] }>('catalog.describe', {
       orgKey: 'd360-uat',
       dataspace: 'retail',
@@ -250,6 +287,360 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     // Dispose clears in-memory session cache
     await host.dispose();
     expect(transport.cleared).toBe(true);
+  });
+
+  it('supports incremental catalog RPCs (catalog.getCached, catalog.loadSection, catalog.saveCache)', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-inc', name: 'Incremental', path: '/repos/inc' }]
+    });
+
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces/retail/members')) {
+        return ok({ members: ['Web_Events__dll'] });
+      }
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({
+          dataSpaces: [
+            { name: 'default', label: 'Default' },
+            { name: 'retail', label: 'Retail', prefix: 'ret' }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/metadata')) {
+        return ok({
+          metadata: [
+            {
+              name: 'ret_Individual__dlm',
+              displayName: 'Individual',
+              fields: [{ name: 'ssot__Id__c', type: 'TEXT', isPrimaryKey: true }]
+            }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Web_Events__dll', label: 'Web Events', dataSpaceInfo: [{ name: 'retail' }], fields: [] }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/calculated-insights')) {
+        return ok({
+          collection: {
+            items: [{ apiName: 'LTV__cio', displayName: 'LTV', dataSpace: 'retail', dimensions: [], measures: [] }]
+          }
+        });
+      }
+      if (req.path.includes('/ssot/data-model-objects?')) {
+        const offsetMatch = req.path.match(/offset=(\d+)/);
+        const offset = offsetMatch ? Number(offsetMatch[1]) : 0;
+        if (offset === 0) {
+          return ok({
+            dataModelObjects: [
+              { name: 'ret_Dmo1__dlm', label: 'DMO 1', dataSpaceName: 'retail', isEnabled: true, fields: [] },
+              { name: 'ret_Dmo2__dlm', label: 'DMO 2', dataSpaceName: 'retail', isEnabled: false, fields: [] }
+            ]
+          });
+        }
+        return ok({
+          dataModelObjects: [
+            { name: 'ret_Dmo3__dlm', label: 'DMO 3', dataSpaceName: 'retail', isEnabled: false, fields: [] }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    await createPlugin(host.zcc, { transport });
+
+    // Cold cache returns null
+    const miss = await host.callRpc<SchemaCatalog | null>('catalog.getCached', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail'
+    });
+    expect(miss).toBeNull();
+
+    // Load individual sections independently
+    const dloSec = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'dlo'
+    });
+    expect(dloSec.section).toBe('dlo');
+    expect(dloSec.dataspacePrefix).toBe('ret');
+    expect(dloSec.objects.map((o) => o.name)).toEqual(['Web_Events__dll']);
+
+    const ciSec = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'ci'
+    });
+    expect(ciSec.objects.map((o) => o.name)).toEqual(['LTV__cio']);
+
+    const page1 = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'dmo-page',
+      offset: 0,
+      limit: 2
+    });
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextOffset).toBe(2);
+    expect(page1.objects.map((o) => o.name)).toEqual(['ret_Dmo1__dlm', 'ret_Dmo2__dlm']);
+
+    const page2 = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'dmo-page',
+      offset: 2,
+      limit: 2
+    });
+    expect(page2.hasMore).toBe(false);
+    expect(page2.objects.map((o) => o.name)).toEqual(['ret_Dmo3__dlm']);
+
+    const metaSec = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'metadata'
+    });
+    expect(metaSec.objects.map((o) => o.name)).toEqual(['ret_Individual__dlm']);
+
+    // Reject unknown section
+    await expect(
+      host.callRpc('catalog.loadSection', { orgKey: 'd360-uat', dataspace: 'retail', section: 'invalid' })
+    ).rejects.toThrow(/Invalid catalog section/i);
+
+    // Save merged catalog to SQLite cache and verify warm hit
+    const saved = await host.callRpc<SchemaCatalog>('catalog.saveCache', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      dataspacePrefix: 'ret',
+      includesUnmappedDmos: true,
+      objects: [...dloSec.objects, ...ciSec.objects, ...page1.objects, ...page2.objects, ...metaSec.objects]
+    });
+    expect(saved.objects).toHaveLength(6);
+
+    const hit = await host.callRpc<SchemaCatalog | null>('catalog.getCached', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail'
+    });
+    expect(hit).not.toBeNull();
+    expect(hit!.objects).toHaveLength(6);
+    expect(hit!.includesUnmappedDmos).toBe(true);
+    expect(hit!.dataspacePrefix).toBe('ret');
+  });
+
+  it('strictly filters DLOs, unmapped DMOs, CIs, Data Graphs, and describeObject by Data Space with /members fallback', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-filter', name: 'Filter Proj', path: '/repos/filter' }]
+    });
+
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces/sales_emea/members')) {
+        return ok({ members: [{ name: 'Member_Only_DLO__dll' }] });
+      }
+      if (req.path.includes('/ssot/data-spaces/default/members')) {
+        return ok({ members: ['Default_Member_DLO__dll'] });
+      }
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({
+          dataSpaces: [
+            { name: 'default', label: 'Default' },
+            { name: 'sales_emea', label: 'Sales EMEA', prefix: 'emea', status: 'Active' }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/metadata') && req.path.includes('entityName=Other_Space__dlm')) {
+        return ok({ metadata: [] });
+      }
+      if (req.path.includes('/ssot/metadata')) {
+        return ok({
+          metadata: req.path.includes('dataspace=sales_emea')
+            ? [{ name: 'emea_Account__dlm', displayName: 'EMEA Account', fields: [{ name: 'id__c', type: 'TEXT' }] }]
+            : [{ name: 'ssot__Account__dlm', displayName: 'Account', fields: [{ name: 'id__c', type: 'TEXT' }] }]
+        });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            // Has dataSpaceInfo pointing only to default
+            { name: 'Default_Only__dll', label: 'Default Only', dataSpaceInfo: [{ name: 'default' }], fields: [] },
+            // Has dataSpaceInfo pointing to sales_emea
+            { name: 'EMEA_Tagged__dll', label: 'EMEA Tagged', dataSpaceInfo: [{ name: 'sales_emea' }], fields: [] },
+            // Omits dataSpaceInfo -> resolved via /ssot/data-spaces/{ds}/members
+            { name: 'Member_Only_DLO__dll', label: 'Member Only', fields: [] },
+            // Omits dataSpaceInfo and is NOT a member of sales_emea -> excluded
+            { name: 'Default_Member_DLO__dll', label: 'Default Member', fields: [] }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/calculated-insights')) {
+        return ok({
+          collection: {
+            items: [
+              { apiName: 'Default_CI__cio', displayName: 'Default CI', dataSpace: 'default', dimensions: [], measures: [] },
+              { apiName: 'EMEA_CI__cio', displayName: 'EMEA CI', dataSpace: 'sales_emea', dimensions: [], measures: [] }
+            ]
+          }
+        });
+      }
+      if (req.path.includes('/ssot/data-model-objects?')) {
+        return ok({
+          dataModelObjects: [
+            { name: 'Default_Unmapped__dlm', label: 'Default Unmapped', dataSpaceName: 'default', fields: [] },
+            { name: 'EMEA_Unmapped__dlm', label: 'EMEA Unmapped', dataSpaceName: 'sales_emea', fields: [] },
+            // Omits dataSpaceName -> prefix fallback matches 'emea_'
+            { name: 'emea_Prefixed_Unmapped__dlm', label: 'Prefixed Unmapped', fields: [] },
+            { name: 'apac_Other_Unmapped__dlm', label: 'APAC Unmapped', fields: [] }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/data-model-objects/Other_Space__dlm')) {
+        return ok({ name: 'Other_Space__dlm', label: 'Other', dataSpaceName: 'default', fields: [] });
+      }
+      if (req.path.includes('/ssot/data-graphs/metadata')) {
+        return ok({
+          dataGraphMetadata: [
+            { developerName: 'Default_DG', dataGraphEntityName: 'Default_DG', dataspaceName: 'default', dataGraphType: 'RealTime' },
+            { developerName: 'EMEA_DG', dataGraphEntityName: 'EMEA_DG', dataspaceName: 'sales_emea', dataGraphType: 'Standard' }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    await createPlugin(host.zcc, { transport });
+
+    const emeaCatalog = await host.callRpc<SchemaCatalog>('catalog.get', {
+      orgKey: 'd360-uat',
+      dataspace: 'sales_emea',
+      includeUnmappedDmos: true
+    });
+    expect(emeaCatalog.dataspacePrefix).toBe('emea');
+    expect(emeaCatalog.objects.map((o) => o.name)).toEqual([
+      'emea_Account__dlm',
+      'EMEA_CI__cio',
+      'emea_Prefixed_Unmapped__dlm',
+      'EMEA_Tagged__dll',
+      'EMEA_Unmapped__dlm',
+      'Member_Only_DLO__dll'
+    ]);
+
+    const emeaGraphs = await host.callRpc<DataGraphSummary[]>('graphs.list', {
+      orgKey: 'd360-uat',
+      dataspace: 'sales_emea'
+    });
+    expect(emeaGraphs.map((g) => g.entityName)).toEqual(['EMEA_DG']);
+
+    // describeObject rejects objects that belong to a different Data Space
+    await expect(
+      host.callRpc('catalog.describe', {
+        orgKey: 'd360-uat',
+        dataspace: 'sales_emea',
+        objectName: 'Other_Space__dlm'
+      })
+    ).rejects.toThrow(/belongs to Data Space default, not "sales_emea"/i);
+  });
+
+  it('caches Data Spaces for 5m, refreshes on miss, guards unbound multi-space orgs, and exposes d360_list_dataspaces + CLI dataspaces', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-multi', name: 'Multi Space', path: '/repos/multi' }]
+    });
+
+    let spaceCalls = 0;
+    let includeApac = false;
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        spaceCalls++;
+        const spaces: DataSpaceInfo[] = [
+          { name: 'default', label: 'Default', status: 'Active' },
+          { name: 'sales_emea', label: 'Sales EMEA', prefix: 'emea', status: 'Active' }
+        ];
+        if (includeApac) {
+          spaces.push({ name: 'sales_apac', label: 'Sales APAC', prefix: 'apac', status: 'Active' });
+        }
+        return ok({ dataSpaces: spaces });
+      }
+      if (req.method === 'POST' && req.path.includes('/ssot/query-sql')) {
+        return ok({
+          queryId: 'q-1',
+          status: { completionStatus: 'FINISHED', rowCount: 1 },
+          metadata: [{ name: 'c', type: 'NUMBER' }],
+          data: [[1]]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    await createPlugin(host.zcc, { transport, sleep: async () => {} });
+
+    // Unbound multi-space org rejects d360_query_sql with actionable list of Data Spaces
+    await expect(
+      host.agentTools.get('d360_query_sql')!.execute({ sql: 'SELECT 1' }, { projectId: 'proj-multi' })
+    ).rejects.toThrow(/Data Space selection is required.*default.*sales_emea \(prefix: emea\)/i);
+    expect(spaceCalls).toBe(1);
+
+    // d360_list_dataspaces uses cache (still 1 call) and returns selection status
+    const listed = (await host.agentTools
+      .get('d360_list_dataspaces')!
+      .execute({}, { projectId: 'proj-multi' })) as {
+      org: string;
+      activeDataspace: string | null;
+      dataspaces: DataSpaceInfo[];
+    };
+    expect(spaceCalls).toBe(1);
+    expect(listed.activeDataspace).toBeNull();
+    expect(listed.org).toBe('d360-uat');
+    expect(listed.dataspaces.map((d) => d.name)).toEqual(['default', 'sales_emea']);
+
+    // Refresh-on-miss: newly created sales_apac triggers refresh and succeeds
+    includeApac = true;
+    const apacRes = (await host.agentTools
+      .get('d360_query_sql')!
+      .execute({ sql: 'SELECT 1', dataspace: 'sales_apac' }, { projectId: 'proj-multi' })) as SqlExecutionResult;
+    expect(spaceCalls).toBe(2);
+    expect(apacRes.dataspace).toBe('sales_apac');
+    expect(apacRes.dataspacePrefix).toBe('apac');
+
+    // Truly unknown space still fails after refresh-on-miss
+    await expect(
+      host.agentTools.get('d360_query_sql')!.execute({ sql: 'SELECT 1', dataspace: 'nonexistent' }, { projectId: 'proj-multi' })
+    ).rejects.toThrow(/Unknown Data Space "nonexistent"/i);
+
+    // CLI `zcc d360 dataspaces --refresh` lists spaces cleanly
+    const cliDs = await host.runCli('d360', ['dataspaces', '--refresh'], { projectId: 'proj-multi' });
+    expect(cliDs.exitCode).toBe(0);
+    const parsedCli = JSON.parse(cliDs.stdout!);
+    expect(parsedCli.dataspaces.map((d: DataSpaceInfo) => d.name)).toEqual(['default', 'sales_emea', 'sales_apac']);
+  });
+
+  it('remembers selected Data Space independently per (project, org) and isolates SQL tabs by dataspace', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-mem', name: 'Mem Proj', path: '/repos/mem' }]
+    });
+    const transport = createFakeTransport(() => ok({ dataSpaces: [{ name: 'default' }, { name: 'retail' }, { name: 'emea' }] }));
+    await createPlugin(host.zcc, { transport });
+
+    // Bind org 1 -> retail, org 2 -> emea, then switch back to org 1 without specifying dataspace
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-mem', orgKey: 'd360-uat', dataspace: 'retail' });
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-mem', orgKey: 'd360-prod', dataspace: 'emea' });
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-mem', orgKey: 'd360-uat' });
+
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-mem' });
+    expect(wb.binding.orgKey).toBe('d360-uat');
+    expect(wb.binding.dataspace).toBe('retail');
+    expect(wb.binding.dataspaceByOrg).toMatchObject({ 'd360-uat': 'retail', 'd360-prod': 'emea' });
+
+    // SQL tabs store their dataspace
+    const emeaTab = await host.callRpc<{ id: string; dataspace: string }>('workbench.saveTab', {
+      projectId: 'proj-mem',
+      title: 'EMEA.sql',
+      sql: 'SELECT 1',
+      dataspace: 'emea'
+    });
+    expect(emeaTab.dataspace).toBe('emea');
+    const wb2 = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-mem' });
+    expect(wb2.tabs.find((t) => t.id === emeaTab.id)?.dataspace).toBe('emea');
   });
 
   it('updates a pending history entry when the query is cancelled', async () => {
@@ -273,6 +664,9 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
 
     let statusPolls = 0;
     const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
       if (req.method === 'POST' && req.path.includes('/ssot/query-sql?')) {
         return ok({
           queryId: 'qid-100',
@@ -403,9 +797,10 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(String(agentRes.rows[0][1])).toContain('… [truncated]');
     expect(agentRes.warnings.some((w) => w.includes('caller cap: 200'))).toBe(true);
 
-    // Verify strictly 4 read-only MCP agent tools (no refresh, no connect)
+    // Verify strictly 5 read-only MCP agent tools (including d360_list_dataspaces; no refresh, no connect)
     expect(Array.from(host.agentTools.keys()).sort()).toEqual([
       'd360_describe_object',
+      'd360_list_dataspaces',
       'd360_list_objects',
       'd360_query_data_graph',
       'd360_query_sql'
@@ -452,7 +847,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
         return ok({ metadata: [{ name: 'UnifiedIndividual__dlm', fields: [{ name: 'ssot__Id__c', type: 'TEXT' }] }] });
       }
       if (req.path.includes('/ssot/data-lake-objects')) return ok({ dataLakeObjects: [] });
-      if (req.path.includes('/ssot/calculated-insights')) return ok({ collection: [] });
+      if (req.path.includes('/ssot/calculated-insights')) return ok({ collection: { items: [] } });
       if (req.path.includes('/ssot/data-spaces')) return ok({ dataSpaces: [{ name: 'default' }] });
       if (req.method === 'POST' && req.path.includes('/ssot/query-sql')) {
         return ok({
@@ -545,6 +940,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     // CLI: help, orgs, query, graph, error cases
     const helpRes = await host.runCli('d360', ['--help']);
     expect(helpRes.exitCode).toBe(0);
+    expect(helpRes.stdout).toContain('dataspaces');
 
     const orgsRes = await host.runCli('d360', ['orgs'], { projectId: 'proj-dg' });
     expect(orgsRes.exitCode).toBe(0);
@@ -570,11 +966,15 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     const missingSql = await host.runCli('d360', ['query']);
     expect(missingSql.exitCode).toBe(1);
   });
+
   it("resolves org prefs across alias and username mismatches", async () => {
     const host = createFakeHost({
       projects: [{ id: "proj-alias", name: "Alias Proj", path: "/repos/alias" }]
     });
     const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes("/ssot/data-spaces")) {
+        return ok({ dataSpaces: [{ name: "default", label: "Default" }, { name: "retail", label: "Retail" }] });
+      }
       if (req.path.includes("/ssot/query-sql")) {
         return ok({
           queryId: "q-alias",
@@ -603,6 +1003,9 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       projects: [{ id: "proj-val", name: "Val Proj", path: "/repos/val" }]
     });
     const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes("/ssot/data-spaces")) {
+        return ok({ dataSpaces: [{ name: "default", label: "Default" }] });
+      }
       if (req.path.includes("/ssot/data-graphs/data/Unified_Profile_RT/1")) {
         return ok({ data: [{ jsonBlob: "{\"id\":\"1\"}" }] });
       }
@@ -657,7 +1060,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       host.callRpc("graphs.refresh", { orgKey: "d360-uat", graphApiName: "../bad" })
     ).rejects.toThrow(/Invalid Data Graph API name/i);
   });
-  it('disconnects an org via orgs.disconnect and clears matching project binding and org metadata', async () => {
+
+  it('disconnects an org via orgs.disconnect and clears matching project binding, remembered space, and org metadata', async () => {
     const host = createFakeHost({
       projects: [{ id: 'proj-disc', name: 'Disc Proj' }]
     });
@@ -676,6 +1080,101 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
 
     const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-disc' });
     expect(wb.binding.orgKey).toBeNull();
-    expect(wb.binding.dataspace).toBe('default');
+    expect(wb.binding.dataspace).toBeNull();
+    expect(wb.binding.dataspaceByOrg?.['d360-uat']).toBeUndefined();
+  });
+
+  it('preserves an existing tab Data Space when workbench.saveTab omits dataspace', async () => {
+    const host = createFakeHost({ projects: [{ id: 'proj-tabs', name: 'Tabs Proj' }] });
+    await createPlugin(host.zcc, { transport: createFakeTransport(() => ok(null)) });
+
+    const created = await host.callRpc<{ id: string; dataspace: string; title: string }>('workbench.saveTab', {
+      projectId: 'proj-tabs',
+      dataspace: 'retail',
+      title: 'Retail.sql',
+      sql: 'SELECT 1'
+    });
+    expect(created.dataspace).toBe('retail');
+
+    // Legacy caller omits dataspace when renaming or updating SQL
+    const updated = await host.callRpc<{ id: string; dataspace: string; title: string }>('workbench.saveTab', {
+      id: created.id,
+      projectId: 'proj-tabs',
+      title: 'Retail Renamed.sql',
+      sql: 'SELECT 2'
+    });
+    expect(updated.dataspace).toBe('retail');
+    expect(updated.title).toBe('Retail Renamed.sql');
+
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-tabs' });
+    expect(wb.tabs.find((t) => t.id === created.id)?.dataspace).toBe('retail');
+
+    // New tabs without dataspace still default to 'default'
+    const newDefault = await host.callRpc<{ id: string; dataspace: string }>('workbench.saveTab', {
+      projectId: 'proj-tabs',
+      title: 'New.sql',
+      sql: 'SELECT 3'
+    });
+    expect(newDefault.dataspace).toBe('default');
+  });
+
+  it('allows clearing an explicit default Data Space via orgs.setPrefs', async () => {
+    const host = createFakeHost({ projects: [{ id: 'proj-prefs', name: 'Prefs Proj' }] });
+    await createPlugin(host.zcc, { transport: createFakeTransport(() => ok(null)) });
+
+    await host.callRpc('orgs.setPrefs', { orgKey: 'd360-uat', defaultDataspace: 'retail' });
+    let orgs = await host.callRpc<SfOrgSummary[]>('orgs.list', { projectId: 'proj-prefs' });
+    expect(orgs.find((o) => o.alias === 'd360-uat')).toMatchObject({
+      defaultDataspace: 'retail',
+      hasExplicitDefaultDataspace: true
+    });
+
+    // Updating another pref without defaultDataspace keeps the explicit default
+    await host.callRpc('orgs.setPrefs', { orgKey: 'd360-uat', apiVersion: 'v66.0' });
+    orgs = await host.callRpc<SfOrgSummary[]>('orgs.list', { projectId: 'proj-prefs' });
+    expect(orgs.find((o) => o.alias === 'd360-uat')).toMatchObject({
+      apiVersion: 'v66.0',
+      defaultDataspace: 'retail',
+      hasExplicitDefaultDataspace: true
+    });
+
+    // Clearing defaultDataspace with null or empty string resets hasExplicitDefaultDataspace
+    await host.callRpc('orgs.setPrefs', { orgKey: 'd360-uat', defaultDataspace: null });
+    orgs = await host.callRpc<SfOrgSummary[]>('orgs.list', { projectId: 'proj-prefs' });
+    expect(orgs.find((o) => o.alias === 'd360-uat')).toMatchObject({
+      defaultDataspace: 'default',
+      hasExplicitDefaultDataspace: false
+    });
+  });
+
+  it('returns unattributed DLO candidates from loadCatalogSection for metadata reconciliation', async () => {
+    const host = createFakeHost({ projects: [{ id: 'proj-dlo', name: 'DLO Proj' }] });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces/retail/members')) {
+        return ok({ members: ['Member_Events__dll'] });
+      }
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }, { name: 'retail', label: 'Retail' }] });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Member_Events__dll', label: 'Member Events', fields: [] },
+            { name: 'Meta_Only_Dlo__dll', label: 'Meta Only DLO', totalRecords: 99, fields: [] },
+            { name: 'Other_Space_Dlo__dll', label: 'Other Space', dataSpaceName: 'default', fields: [] }
+          ]
+        });
+      }
+      return ok({});
+    });
+    await createPlugin(host.zcc, { transport });
+
+    const dloSection = await host.callRpc<CatalogSectionResult>('catalog.loadSection', {
+      orgKey: 'd360-uat',
+      dataspace: 'retail',
+      section: 'dlo'
+    });
+    expect(dloSection.objects.map((o) => o.name)).toEqual(['Member_Events__dll']);
+    expect(dloSection.unattributedObjects?.map((o) => o.name)).toEqual(['Meta_Only_Dlo__dll']);
   });
 });

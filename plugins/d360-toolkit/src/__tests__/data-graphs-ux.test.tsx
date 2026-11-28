@@ -1,0 +1,713 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import createPlugin from '../../server.ts';
+import { DataGraphView, GRAPH_TYPE_OVERRIDES_STORAGE_KEY } from '../app/DataGraphView.tsx';
+import { GraphPayloadViewer } from '../app/GraphPayloadViewer.tsx';
+import type { ConnectRequest, ConnectResponse, SfTransport } from '../server/sf-transport.ts';
+import { decodeEmbeddedJsonPayload, decodeHtmlEntities, formatJsonPayload } from '../shared/json-payload-utils.ts';
+import {
+  RT_PAYLOAD_LIMIT_BYTES,
+  type DataGraphPresetRecord,
+  type DataGraphQueryResult,
+  type DataGraphSummary,
+  type SchemaCatalog
+} from '../shared/types.ts';
+import { createFakeHost } from './fake-host.ts';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    }
+  };
+}
+
+function makeSampleGraphs(): DataGraphSummary[] {
+  return [
+    {
+      apiName: 'Unified_Profile_RT',
+      entityName: 'Unified_Profile_RT',
+      label: 'Unified Profile RT',
+      type: 'real-time',
+      dataspace: 'default',
+      primaryObjectName: 'UnifiedIndividual__dlm',
+      status: 'READY',
+      lookupCandidates: [
+        'UnifiedIndividual__dlm.ssot__Id__c',
+        'ContactPointEmail__dlm.EmailAddress__c'
+      ],
+      rootNode: {
+        objectName: 'UnifiedIndividual__dlm',
+        keyFields: ['ssot__Id__c'],
+        fields: ['ssot__Id__c', 'FirstName__c', 'LastName__c'],
+        children: [
+          {
+            objectName: 'ContactPointEmail__dlm',
+            keyFields: ['EmailAddress__c'],
+            fields: ['EmailAddress__c', 'PartyId__c'],
+            children: []
+          },
+          {
+            objectName: 'AttachedEmptyChild__dlm',
+            keyFields: [],
+            fields: [],
+            children: []
+          }
+        ]
+      }
+    },
+    {
+      apiName: 'Account_360_Std',
+      entityName: 'Account_360_Std',
+      label: 'Account 360 Std',
+      type: 'standard',
+      dataspace: 'default',
+      primaryObjectName: 'ssot__Account__dlm',
+      status: 'READY',
+      lookupCandidates: ['ssot__Account__dlm.ssot__Id__c'],
+      rootNode: {
+        objectName: 'ssot__Account__dlm',
+        keyFields: ['ssot__Id__c'],
+        fields: ['ssot__Id__c', 'ssot__Name__c'],
+        children: []
+      }
+    }
+  ];
+}
+
+function makeSampleCatalog(): SchemaCatalog {
+  return {
+    orgKey: 'd360-dev',
+    dataspace: 'default',
+    cachedAt: Date.now(),
+    includesUnmappedDmos: false,
+    objects: [
+      {
+        name: 'UnifiedIndividual__dlm',
+        displayName: 'Unified Individual',
+        kind: 'dmo',
+        mapped: true,
+        fields: [
+          { name: 'ssot__Id__c', displayName: 'Individual Id', type: 'TEXT', isPrimaryKey: true },
+          { name: 'LoyaltyTier__c', type: 'TEXT' },
+          { name: 'UnselectedCatalogField__c', type: 'TEXT' }
+        ]
+      },
+      {
+        name: 'SalesOrder__dlm',
+        displayName: 'Sales Order',
+        kind: 'dmo',
+        mapped: true,
+        fields: [
+          { name: 'OrderId__c', type: 'TEXT', isPrimaryKey: true },
+          { name: 'TotalAmount__c', type: 'NUMBER' }
+        ]
+      },
+      {
+        name: 'UnattachedOther__dlm',
+        displayName: 'Unattached Other',
+        kind: 'dmo',
+        mapped: true,
+        fields: [{ name: 'Id__c', type: 'TEXT' }]
+      }
+    ]
+  };
+}
+
+function makeSamplePresets(): DataGraphPresetRecord[] {
+  return [
+    {
+      id: 'preset-1',
+      projectId: 'proj-1',
+      name: 'VIP Lookup',
+      graphEntityName: 'Unified_Profile_RT',
+      dataspace: 'default',
+      mode: 'lookup',
+      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'vip@example.com' }],
+      live: false,
+      noCache: true,
+      createdAt: 1744243200000
+    }
+  ];
+}
+
+function makeQueryResult(
+  overrides: Partial<DataGraphQueryResult> & Pick<DataGraphQueryResult, 'graphEntityName' | 'records'>
+): DataGraphQueryResult {
+  return {
+    graphType: 'real-time',
+    dataspace: 'default',
+    requestPath: `/services/data/v66.0/ssot/data-graphs/data/${overrides.graphEntityName}`,
+    rawResponse: overrides.records,
+    latencyMs: 25,
+    byteLength: 120,
+    rtLimitBytes: RT_PAYLOAD_LIMIT_BYTES,
+    transportMode: 'native-fetch',
+    warnings: [],
+    ...overrides
+  };
+}
+
+describe('json-payload-utils', () => {
+  it('decodes direct, double-encoded, HTML-entity, URL-encoded, and escaped JSON blobs recursively', () => {
+    const rawPayload = {
+      id: 'ui_100',
+      plainText: 'hello world',
+      json_blob__c: '{"tier":"Platinum","nested":"{\\"points\\":420}"}',
+      html_blob__c: '{&quot;channel&quot;:&quot;web&quot;,&quot;active&quot;:true}',
+      url_blob__c: '%7B%22region%22%3A%22EMEA%22%7D',
+      escaped_blob__c: '{\\"flag\\":true}'
+    };
+
+    const decoded = decodeEmbeddedJsonPayload(rawPayload);
+    expect(decoded.decodedCount).toBe(5);
+    expect(decoded.value).toEqual({
+      id: 'ui_100',
+      plainText: 'hello world',
+      json_blob__c: { tier: 'Platinum', nested: { points: 420 } },
+      html_blob__c: { channel: 'web', active: true },
+      url_blob__c: { region: 'EMEA' },
+      escaped_blob__c: { flag: true }
+    });
+  });
+
+  it('decodes HTML entities and formats JSON in beautify (2sp/4sp) and compact modes', () => {
+    expect(decodeHtmlEntities('{&quot;a&quot;:&lt;1&gt;&amp;&#39;x&#39;}')).toBe('{"a":<1>&\'x\'}');
+    const obj = { a: 1, b: [true] };
+    expect(formatJsonPayload(obj, 'compact')).toBe('{"a":1,"b":[true]}');
+    expect(formatJsonPayload(obj, 'beautify', 2)).toContain('\n  "a": 1');
+    expect(formatJsonPayload(obj, 'beautify', 4)).toContain('\n    "a": 1');
+  });
+
+  it('retains an own __proto__ JSON property when sibling embedded JSON is decoded', () => {
+    const parsed = JSON.parse('{"__proto__":{"role":"admin"},"blob":"{\\"ok\\":true}"}');
+    const decoded = decodeEmbeddedJsonPayload(parsed);
+    expect(decoded.decodedCount).toBe(1);
+    const out = decoded.value as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(out, '__proto__')).toBe(true);
+    expect(out.blob).toEqual({ ok: true });
+    expect(formatJsonPayload(out, 'compact')).toBe('{"__proto__":{"role":"admin"},"blob":{"ok":true}}');
+  });
+});
+
+describe('graphs.list metadata parsing (dgObject & extendedProperties)', () => {
+  it('parses Salesforce dgObject hierarchy and detects Real-Time via extendedProperties', async () => {
+    const host = createFakeHost();
+    const transport: SfTransport = {
+      async listOrgs() {
+        return [
+          {
+            alias: 'd360-dev',
+            username: 'dev@example.com',
+            instanceUrl: 'https://dev.my.salesforce.com',
+            isDefaultUsername: true,
+            isScratch: false,
+            isSandbox: true,
+            isDevHub: false,
+            environment: 'sandbox',
+            isProd: false,
+            apiVersion: 'v66.0',
+            defaultDataspace: 'default',
+            transportMode: 'native-fetch'
+          }
+        ];
+      },
+      async loginOrg() {
+        return this.listOrgs();
+      },
+      async logoutOrg() {
+        return [];
+      },
+      async request<T = unknown>(_orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+        if (req.path.includes('/ssot/data-spaces')) {
+          return {
+            status: 200,
+            data: { dataSpaces: [{ name: 'default', label: 'Default', status: 'Active' }] } as T,
+            latencyMs: 10,
+            byteLength: 100,
+            transportMode: 'native-fetch'
+          };
+        }
+        return {
+          status: 200,
+          data: {
+            metadata: [
+              {
+                developerName: 'Customer_RT_Graph',
+                dataGraphEntityName: 'Customer_RT_Graph',
+                dataspaceName: 'default',
+                status: 'READY',
+                extendedProperties: JSON.stringify({ dataGraphType: 'RealTime', cacheDurationInDays: 7 }),
+                dgObject: {
+                  memberDmoName: 'UnifiedIndividual__dlm',
+                  fields: [
+                    { name: 'ssot__Id__c', isKeyQualifier: true, isProjected: 'true' },
+                    { name: 'FirstName__c', isProjected: 'true' },
+                    { name: 'InternalUnprojected__c', isProjected: 'false', keyCol: 'false', lookupCol: 'false' }
+                  ],
+                  paths: [{ fieldName: 'ssot__Id__c' }, { fieldName: 'UnselectedPathJoin__c' }],
+                  relatedObjects: [
+                    {
+                      memberDmoName: 'ContactPointEmail__dlm',
+                      fields: [{ name: 'EmailAddress__c', keyQualifier: 'KQ_Email' }]
+                    }
+                  ]
+                }
+              },
+              {
+                developerName: 'Order_Batch_Graph',
+                dataGraphEntityName: 'Order_Batch_Graph',
+                dataspaceName: 'default',
+                status: 'READY',
+                dgObject: {
+                  memberDmoName: 'SalesOrder__dlm',
+                  fields: [{ name: 'OrderId__c', isPrimaryKey: true }]
+                }
+              }
+            ]
+          } as T,
+          latencyMs: 15,
+          byteLength: 400,
+          transportMode: 'native-fetch'
+        };
+      },
+      detectProjectDefaultOrg() {
+        return 'd360-dev';
+      },
+      clearSessionCache() {}
+    };
+
+    await createPlugin(host.zcc, { transport });
+
+    const graphs = await host.callRpc<DataGraphSummary[]>('graphs.list', {
+      orgKey: 'd360-dev',
+      dataspace: 'default'
+    });
+
+    expect(graphs).toHaveLength(2);
+    const rt = graphs.find((g) => g.entityName === 'Customer_RT_Graph')!;
+    const std = graphs.find((g) => g.entityName === 'Order_Batch_Graph')!;
+
+    expect(rt.type).toBe('real-time');
+    expect(rt.primaryObjectName).toBe('UnifiedIndividual__dlm');
+    expect(rt.rootNode?.objectName).toBe('UnifiedIndividual__dlm');
+    expect(rt.rootNode?.fields).toContain('ssot__Id__c');
+    expect(rt.rootNode?.fields).toContain('FirstName__c');
+    expect(rt.rootNode?.fields).not.toContain('InternalUnprojected__c');
+    expect(rt.rootNode?.fields).not.toContain('UnselectedPathJoin__c');
+    expect(rt.rootNode?.children[0]?.objectName).toBe('ContactPointEmail__dlm');
+    expect(rt.lookupCandidates).toContain('UnifiedIndividual__dlm.ssot__Id__c');
+    expect(rt.lookupCandidates).toContain('ContactPointEmail__dlm.EmailAddress__c');
+
+    expect(std.type).toBe('standard');
+    expect(std.primaryObjectName).toBe('SalesOrder__dlm');
+    expect(std.lookupCandidates).toContain('SalesOrder__dlm.OrderId__c');
+  });
+});
+
+describe('DataGraphView UX improvements', () => {
+  beforeEach(() => {
+    vi.stubGlobal('localStorage', createMemoryStorage());
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('allows marking a Data Graph as Standard or Real-Time and persists the override', async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Account_360_Std',
+        graphType: 'real-time',
+        records: [{ id: 'acc_1' }],
+        latencyMs: 18,
+        byteLength: 42
+      })
+    );
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    // Sidebar displays summary counts and explicit Real-Time / Standard labels
+    expect(screen.getByText('1 Real-Time · 1 Standard')).toBeTruthy();
+
+    // Switch to Standard graph -> live=true is initially enabled
+    fireEvent.click(screen.getByText('Account_360_Std'));
+    const liveCheckbox = screen.getByLabelText(/live=true/i) as HTMLInputElement;
+    expect(liveCheckbox.disabled).toBe(false);
+
+    // Mark Account_360_Std as Real-Time
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as Real-Time' }));
+    expect(screen.getByText('2 Real-Time · 0 Standard')).toBeTruthy();
+    expect(liveCheckbox.disabled).toBe(true);
+    expect(screen.getByText(/Marked "Account_360_Std" as Real-Time/)).toBeTruthy();
+
+    // Persisted to localStorage
+    const savedRaw = window.localStorage.getItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY);
+    expect(savedRaw).toContain('"d360-dev::default::Account_360_Std":"real-time"');
+
+    // Fetch uses overridden graphType='real-time'
+    fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'acc_1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.query',
+        expect.objectContaining({ graphEntityName: 'Account_360_Std', graphType: 'real-time' })
+      )
+    );
+
+    // Mark back as Standard -> live=true re-enabled
+    fireEvent.click(screen.getByRole('button', { name: 'Mark as Standard' }));
+    expect(liveCheckbox.disabled).toBe(false);
+    expect(screen.getByText('1 Real-Time · 1 Standard')).toBeTruthy();
+  });
+
+  it('pre-loads ONLY objects attached to the Data Graph and ONLY fields selected on that Data Graph', async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Unified_Profile_RT',
+        records: [{ id: 'ui_1' }],
+        latencyMs: 22,
+        byteLength: 28
+      })
+    );
+    const onDescribeObject = vi.fn().mockResolvedValue(null);
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        onDescribeObject={onDescribeObject}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const objectCombo = screen.getByRole('combobox', { name: 'Lookup object' }) as HTMLInputElement;
+    const fieldCombo = screen.getByRole('combobox', { name: 'Lookup field' }) as HTMLInputElement;
+
+    // Pre-populated from first lookupCandidate of Unified_Profile_RT
+    expect(objectCombo.value).toBe('UnifiedIndividual__dlm');
+    expect(fieldCombo.value).toBe('ssot__Id__c');
+
+    // Open Object combo -> lists ONLY objects attached to Unified_Profile_RT, NOT unattached catalog objects
+    fireEvent.focus(objectCombo);
+    expect(screen.getByRole('option', { name: /UnifiedIndividual__dlm/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /ContactPointEmail__dlm/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /AttachedEmptyChild__dlm/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /SalesOrder__dlm/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /UnattachedOther__dlm/ })).toBeNull();
+
+    // Open Field combo -> lists ONLY fields selected on UnifiedIndividual__dlm in this Data Graph,
+    // enriched with catalog metadata (Individual Id / TEXT), NEVER unselected catalog fields!
+    fireEvent.focus(fieldCombo);
+    expect(screen.getByRole('option', { name: /ssot__Id__c.*Individual Id.*KEY · TEXT/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /FirstName__c/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /LastName__c/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /LoyaltyTier__c/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /UnselectedCatalogField__c/ })).toBeNull();
+
+    // Select attached ContactPointEmail__dlm -> field resets and Field combo populates with its selected fields
+    fireEvent.focus(objectCombo);
+    fireEvent.mouseDown(screen.getByRole('option', { name: /ContactPointEmail__dlm/ }));
+    expect(objectCombo.value).toBe('ContactPointEmail__dlm');
+    expect(fieldCombo.value).toBe('');
+
+    fireEvent.focus(fieldCombo);
+    expect(screen.getByRole('option', { name: /EmailAddress__c/ })).toBeTruthy();
+    expect(screen.getByRole('option', { name: /PartyId__c/ })).toBeTruthy();
+
+    // Select EmailAddress__c and run Fetch Graph
+    fireEvent.mouseDown(screen.getByRole('option', { name: /EmailAddress__c/ }));
+    expect(fieldCombo.value).toBe('EmailAddress__c');
+
+    fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'maya@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.query',
+        expect.objectContaining({
+          lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }]
+        })
+      )
+    );
+
+    // Selecting an attached object with 0 selected graph fields does NOT pull full DMO schema via describe
+    fireEvent.focus(objectCombo);
+    fireEvent.mouseDown(screen.getByRole('option', { name: /AttachedEmptyChild__dlm/ }));
+    fireEvent.focus(fieldCombo);
+    expect(screen.getByText('No fields selected for this object in the Data Graph')).toBeTruthy();
+    expect(onDescribeObject).not.toHaveBeenCalled();
+
+    // Switching to Account_360_Std resets lookup to its attached object and lists only Account DMO
+    fireEvent.click(screen.getByText('Account_360_Std'));
+    expect(objectCombo.value).toBe('ssot__Account__dlm');
+    expect(fieldCombo.value).toBe('ssot__Id__c');
+    fireEvent.focus(objectCombo);
+    expect(screen.getByRole('option', { name: /ssot__Account__dlm/ })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /UnifiedIndividual__dlm/ })).toBeNull();
+  });
+
+  it('decodes embedded JSON blobs, beautifies with 2sp/4sp indentation, compacts, and copies JSON', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Unified_Profile_RT',
+        records: [
+          {
+            id: 'ui_42',
+            json_blob__c: '{"segment":"VIP","score":98}'
+          }
+        ],
+        latencyMs: 25,
+        byteLength: 140
+      })
+    );
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'ui_42' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() => expect(screen.getByText('25 ms')).toBeTruthy());
+
+    // Decode button detects 1 embedded JSON string
+    const decodeBtn = screen.getByRole('button', { name: 'Decode (1)' });
+    fireEvent.click(decodeBtn);
+    expect(screen.getByRole('button', { name: 'Decoded (1)' })).toBeTruthy();
+    // Nested decoded keys now appear in JSON Tree
+    expect(screen.getByText('segment')).toBeTruthy();
+    expect(screen.getByText('"VIP"')).toBeTruthy();
+
+    // Beautify switches to syntax-highlighted Raw JSON with 2sp/4sp toggle
+    fireEvent.click(screen.getByRole('button', { name: 'Beautify' }));
+    const rawPre = screen.getByTestId('d360-raw-json');
+    expect(rawPre.querySelector('.d360-json-key')).toBeTruthy();
+    expect(rawPre.textContent).toContain('\n  "json_blob__c": {\n    "segment": "VIP"');
+
+    // Toggle indentation to 4sp
+    fireEvent.click(screen.getByRole('button', { name: '2sp' }));
+    expect(screen.getByRole('button', { name: '4sp' })).toBeTruthy();
+    expect(screen.getByTestId('d360-raw-json').textContent).toContain('\n    "json_blob__c": {\n        "segment": "VIP"');
+
+    // Compact renders single-line JSON
+    fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+    expect(screen.getByTestId('d360-raw-json').textContent).toBe(
+      '{"id":"ui_42","json_blob__c":{"segment":"VIP","score":98}}'
+    );
+
+    // Copy JSON copies the active formatted JSON
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON result' }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith('{"id":"ui_42","json_blob__c":{"segment":"VIP","score":98}}')
+    );
+    expect(screen.getByText('Copied')).toBeTruthy();
+  });
+
+  it('supports friendly preset saving (auto-name, Enter, Update, ID mode) and deleting existing presets', async () => {
+    const rpcCall = vi.fn().mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'graphs.presets.save') {
+        return {
+          id: (args?.id as string) || 'preset-new',
+          projectId: 'proj-1',
+          name: String(args?.name ?? ''),
+          graphEntityName: String(args?.graphEntityName ?? ''),
+          dataspace: String(args?.dataspace ?? 'default'),
+          mode: (args?.mode as 'lookup' | 'id') ?? 'lookup',
+          lookupKeys: (args?.lookupKeys as DataGraphPresetRecord['lookupKeys']) ?? [],
+          createdAt: Date.now()
+        };
+      }
+      if (method === 'graphs.presets.delete') {
+        return { deleted: true };
+      }
+      return {};
+    });
+    const onWorkbenchChanged = vi.fn();
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={makeSamplePresets()}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={onWorkbenchChanged}
+        onError={vi.fn()}
+      />
+    );
+
+    // 1. Auto-suggested name when clicking Save Preset with blank input
+    fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'alice@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Preset/ }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.presets.save',
+        expect.objectContaining({
+          projectId: 'proj-1',
+          name: 'Unified_Profile_RT · ssot__Id__c=alice@example.com'
+        })
+      )
+    );
+
+    // 2. Press Enter in Preset name input to save quickly
+    const presetInput = screen.getByLabelText('Preset name') as HTMLInputElement;
+    fireEvent.change(presetInput, { target: { value: 'Quick Enter Preset' } });
+    fireEvent.keyDown(presetInput, { key: 'Enter' });
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.presets.save',
+        expect.objectContaining({ name: 'Quick Enter Preset' })
+      )
+    );
+
+    // 3. Load existing preset chip -> Update button appears and overwrites by id
+    fireEvent.click(screen.getByRole('button', { name: 'VIP Lookup' }));
+    const updateBtn = screen.getByRole('button', { name: 'Update “VIP Lookup”' });
+    fireEvent.click(updateBtn);
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.presets.save',
+        expect.objectContaining({ id: 'preset-1', name: 'VIP Lookup' })
+      )
+    );
+
+    // 4. Presets bar remains available in Primary Key ID mode
+    fireEvent.click(screen.getByRole('button', { name: 'Primary Key ID' }));
+    expect(screen.getByTestId('d360-preset-bar')).toBeTruthy();
+
+    // 5. Delete existing preset via chip delete button
+    fireEvent.click(screen.getByRole('button', { name: 'Delete preset VIP Lookup' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith('graphs.presets.delete', {
+        projectId: 'proj-1',
+        presetId: 'preset-1'
+      })
+    );
+    expect(screen.getByText('Deleted preset "VIP Lookup".')).toBeTruthy();
+    expect(onWorkbenchChanged).toHaveBeenCalled();
+  });
+
+  it('shows Copy failed instead of Copied when clipboard copy fails and filters nested Diff Only ancestors', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: vi.fn(() => false)
+    });
+
+    const queryResult = makeQueryResult({
+      graphEntityName: 'Unified_Profile_RT',
+      records: [
+        {
+          id: 'ui_1',
+          unchanged: { deep: 'same' },
+          profile: {
+            items: [{ score: 25, label: 'same' }]
+          }
+        }
+      ],
+      latencyMs: 12,
+      byteLength: 100
+    });
+
+    render(
+      <GraphPayloadViewer
+        result={queryResult}
+        diffMap={new Map([['profile.items[0].score', 'changed']])}
+        watching={false}
+        watchRemainingSec={0}
+        statusNotice={null}
+      />
+    );
+
+    // Failed clipboard copy must not show Copied
+    fireEvent.click(screen.getByRole('button', { name: 'Copy JSON result' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy JSON result' }).textContent).toBe('Copy failed'));
+    expect(screen.queryByText('Copied')).toBeNull();
+
+    // Diff Only keeps ancestor nodes for profile.items[0].score and hides unrelated branches
+    fireEvent.click(screen.getByRole('button', { name: 'Diff Only' }));
+    expect(screen.getByText('profile')).toBeTruthy();
+    expect(screen.getByText('items')).toBeTruthy();
+    expect(screen.getByText('score')).toBeTruthy();
+    expect(screen.queryByText('unchanged')).toBeNull();
+    expect(screen.queryByText('label')).toBeNull();
+  });
+});

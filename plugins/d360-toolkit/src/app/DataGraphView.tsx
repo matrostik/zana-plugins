@@ -1,97 +1,80 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildDataGraphQueryPath,
   diffJsonSnapshots,
   type DiffKind
 } from '../shared/d360-utils.ts';
 import {
-  RT_PAYLOAD_LIMIT_BYTES,
+  DEFAULT_DATASPACE,
   WATCH_AUTO_PAUSE_MS,
+  type D360ObjectSummary,
   type DataGraphLookupKey,
   type DataGraphNode,
   type DataGraphPresetRecord,
   type DataGraphQueryResult,
-  type DataGraphSummary
+  type DataGraphSummary,
+  type DataGraphType,
+  type SchemaCatalog
 } from '../shared/types.ts';
+import { GraphPayloadViewer } from './GraphPayloadViewer.tsx';
+import { buildSuggestedPresetName, GraphPresetsBar } from './GraphPresetsBar.tsx';
+import { buildGraphLookupCatalog, LookupKeyRow } from './LookupKeyCombo.tsx';
+import { ResizeHandle } from './ResizeHandle.tsx';
+import {
+  clampNumber,
+  DEFAULT_SIDEBAR_WIDTH,
+  MAX_SIDEBAR_WIDTH,
+  MIN_SIDEBAR_WIDTH
+} from './ui-utils.ts';
+
+export const GRAPH_TYPE_OVERRIDES_STORAGE_KEY = 'd360-toolkit:graph-type-overrides';
+
+function readGraphTypeOverrides(): Record<string, DataGraphType> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, DataGraphType> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === 'real-time' || v === 'standard') out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeGraphTypeOverrides(next: Record<string, DataGraphType>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota or restricted-environment errors.
+  }
+}
 
 export interface DataGraphViewProps {
   projectId: string;
   orgKey: string | null;
   isProdOrg: boolean;
   dataspace: string;
+  dataspacePrefix?: string;
   apiVersion: string;
   graphs: DataGraphSummary[];
   graphsLoading: boolean;
+  catalog?: SchemaCatalog | null;
+  onDescribeObject?: (objectName: string) => Promise<D360ObjectSummary | null | void>;
   presets: DataGraphPresetRecord[];
   initialRecordId?: string | null;
+  sidebarWidth?: number;
+  onSidebarWidthChange?: (updater: number | ((prev: number) => number)) => void;
   onRefreshGraphs: () => void;
+  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<void>;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
   onError: (msg: string | null) => void;
-}
-
-interface FlatJsonLine {
-  depth: number;
-  key: string;
-  path: string;
-  value: unknown;
-  isBranch: boolean;
-  diff?: DiffKind;
-}
-
-function flattenPayloadForView(
-  payload: unknown,
-  diffs: Map<string, DiffKind>,
-  diffOnly: boolean,
-  search: string
-): FlatJsonLine[] {
-  const lines: FlatJsonLine[] = [];
-  const q = search.trim().toLowerCase();
-
-  const hasDescendantDiff = (prefix: string): boolean => {
-    for (const k of diffs.keys()) {
-      if (k.startsWith(`${prefix}.`) || k.startsWith(`${prefix}[`)) return true;
-    }
-    return false;
-  };
-
-  function walk(node: unknown, path: string, depth: number): void {
-    if (Array.isArray(node)) {
-      node.forEach((item, idx) => {
-        const p = `${path}[${idx}]`;
-        const diff = diffs.get(p);
-        const isBranch = item !== null && typeof item === 'object';
-        if (!diffOnly || diff || hasDescendantDiff(p)) {
-          if (!q || p.toLowerCase().includes(q) || (!isBranch && String(item).toLowerCase().includes(q)) || isBranch) {
-            lines.push({ depth, key: `[${idx}]`, path: p, value: isBranch ? '{…}' : item, isBranch, diff });
-          }
-        }
-        if (isBranch) walk(item, p, depth + 1);
-      });
-      return;
-    }
-    if (node && typeof node === 'object') {
-      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-        const p = path ? `${path}.${k}` : k;
-        const diff = diffs.get(p);
-        const isBranch = v !== null && typeof v === 'object';
-        if (diffOnly && !diff && !hasDescendantDiff(p)) continue;
-        if (q && !isBranch && !p.toLowerCase().includes(q) && !String(v).toLowerCase().includes(q)) continue;
-        lines.push({
-          depth,
-          key: k,
-          path: p,
-          value: isBranch ? (Array.isArray(v) ? `[${v.length} items]` : '{…}') : v,
-          isBranch,
-          diff
-        });
-        if (isBranch) walk(v, p, depth + 1);
-      }
-    }
-  }
-
-  walk(payload, '', 0);
-  return lines;
 }
 
 function GraphNodeTree({
@@ -111,6 +94,7 @@ function GraphNodeTree({
       {node.keyFields.slice(0, 4).map((kf) => (
         <button
           key={kf}
+          type="button"
           className="d360-link-btn"
           style={{ display: 'block', fontSize: 10.5, paddingLeft: 14, marginBottom: 2 }}
           onClick={() => onPickKey(`${node.objectName}.${kf}`)}
@@ -138,29 +122,38 @@ export function DataGraphView(props: DataGraphViewProps) {
     orgKey,
     isProdOrg,
     dataspace,
+    dataspacePrefix,
     apiVersion,
     graphs,
     graphsLoading,
+    catalog = null,
     presets,
     initialRecordId,
     onRefreshGraphs,
+    onSwitchDataspace,
     rpcCall,
     onWorkbenchChanged,
     onError
   } = props;
 
+  const [localSidebarWidth, setLocalSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const sidebarWidth = props.sidebarWidth ?? localSidebarWidth;
+  const setSidebarWidth = props.onSidebarWidthChange ?? setLocalSidebarWidth;
+  const workspaceRef = useRef<HTMLDivElement | null>(null);
+
+  const [typeOverrides, setTypeOverrides] = useState<Record<string, DataGraphType>>(() => readGraphTypeOverrides());
   const [typeFilter, setTypeFilter] = useState<'all' | 'real-time' | 'standard'>('all');
   const [selectedName, setSelectedName] = useState<string>('');
   const [mode, setMode] = useState<'lookup' | 'id'>('lookup');
   const [recordId, setRecordId] = useState('');
-  const [lookupKeys, setLookupKeys] = useState<DataGraphLookupKey[]>([
-    { fieldPath: '', value: '' }
-  ]);
+  const [lookupKeys, setLookupKeys] = useState<DataGraphLookupKey[]>([{ fieldPath: '', value: '' }]);
   const [fieldsProj, setFieldsProj] = useState('');
   const [filtersProj, setFiltersProj] = useState('');
   const [live, setLive] = useState(false);
   const [noCache, setNoCache] = useState(true);
   const [presetName, setPresetName] = useState('');
+  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [showAllSpacePresets, setShowAllSpacePresets] = useState(false);
 
   const [fetching, setFetching] = useState(false);
   const [result, setResult] = useState<DataGraphQueryResult | null>(null);
@@ -176,15 +169,99 @@ export function DataGraphView(props: DataGraphViewProps) {
   const fetchInFlightRef = useRef(false);
   const executeFetchRef = useRef<((computeDiff: boolean) => Promise<void>) | null>(null);
   const watchDeadlineRef = useRef<number>(0);
+  const pendingPresetRef = useRef<DataGraphPresetRecord | null>(null);
+
+  const contextKey = `${orgKey ?? ''}::${dataspace}`;
+  const activeContextRef = useRef(contextKey);
+  activeContextRef.current = contextKey;
+
+  const stopWatch = () => {
+    if (watchTimerRef.current) {
+      clearInterval(watchTimerRef.current);
+      watchTimerRef.current = null;
+    }
+    setWatching(false);
+  };
+
+  const applyPresetValues = (p: DataGraphPresetRecord) => {
+    setSelectedName(p.graphEntityName);
+    setMode(p.mode);
+    setRecordId(p.recordId ?? '');
+    setLookupKeys(p.lookupKeys.length > 0 ? p.lookupKeys : [{ fieldPath: '', value: '' }]);
+    setFieldsProj(p.fields ?? '');
+    setFiltersProj(p.filters ?? '');
+    setLive(Boolean(p.live));
+    setNoCache(p.noCache !== false);
+    setActivePresetId(p.id);
+    setPresetName(p.name);
+    setStatusNotice(`Loaded preset "${p.name}".`);
+  };
+
+  // Stop Live Watch and reset selected graph / payload when switching org or Data Space.
+  const prevContextRef = useRef(contextKey);
+  useEffect(() => {
+    if (prevContextRef.current !== contextKey) {
+      prevContextRef.current = contextKey;
+      const wasWatching = Boolean(watchTimerRef.current);
+      stopWatch();
+      fetchInFlightRef.current = false;
+      setFetching(false);
+      setResult(null);
+      setDiffMap(new Map());
+      prevRecordsRef.current = undefined;
+      if (wasWatching) {
+        setStatusNotice(`Live Watch stopped after switching to Data Space "${dataspace}".`);
+      } else {
+        setStatusNotice(null);
+      }
+      const pending = pendingPresetRef.current;
+      if (pending && (pending.dataspace || DEFAULT_DATASPACE) === dataspace) {
+        pendingPresetRef.current = null;
+        applyPresetValues(pending);
+      } else {
+        setSelectedName('');
+        setActivePresetId(null);
+        setLookupKeys([{ fieldPath: '', value: '' }]);
+      }
+    }
+  }, [contextKey, dataspace]);
+
+  const resolvedGraphs = useMemo(
+    () =>
+      graphs.map((g) => {
+        const overrideKey = `${contextKey}::${g.apiName}`;
+        const overrideType = typeOverrides[overrideKey];
+        return overrideType ? { ...g, type: overrideType } : g;
+      }),
+    [graphs, contextKey, typeOverrides]
+  );
+
+  const realTimeCount = useMemo(
+    () => resolvedGraphs.filter((g) => g.type === 'real-time').length,
+    [resolvedGraphs]
+  );
+  const standardCount = resolvedGraphs.length - realTimeCount;
+
+  const spacePresets = useMemo(
+    () => presets.filter((p) => (p.dataspace || DEFAULT_DATASPACE) === dataspace),
+    [presets, dataspace]
+  );
+
+  const visiblePresets = showAllSpacePresets ? presets : spacePresets;
 
   const filteredGraphs = useMemo(
-    () => graphs.filter((g) => typeFilter === 'all' || g.type === typeFilter),
-    [graphs, typeFilter]
+    () => resolvedGraphs.filter((g) => typeFilter === 'all' || g.type === typeFilter),
+    [resolvedGraphs, typeFilter]
   );
 
   const selectedGraph = useMemo(
-    () => graphs.find((g) => g.entityName === selectedName) ?? graphs[0] ?? null,
-    [graphs, selectedName]
+    () => resolvedGraphs.find((g) => g.entityName === selectedName) ?? resolvedGraphs[0] ?? null,
+    [resolvedGraphs, selectedName]
+  );
+
+  const lookupCatalog = useMemo(
+    () => buildGraphLookupCatalog(selectedGraph, catalog),
+    [selectedGraph, catalog]
   );
 
   useEffect(() => {
@@ -211,6 +288,28 @@ export function DataGraphView(props: DataGraphViewProps) {
       if (watchTimerRef.current) clearInterval(watchTimerRef.current);
     };
   }, []);
+
+  const handleMarkGraphType = (graph: DataGraphSummary, nextType: DataGraphType) => {
+    const overrideKey = `${contextKey}::${graph.apiName}`;
+    setTypeOverrides((prev) => {
+      const next = { ...prev, [overrideKey]: nextType };
+      writeGraphTypeOverrides(next);
+      return next;
+    });
+    if (nextType === 'real-time' && live) {
+      setLive(false);
+    }
+    setStatusNotice(
+      `Marked "${graph.entityName}" as ${nextType === 'real-time' ? 'Real-Time' : 'Standard'}.`
+    );
+  };
+
+  const handleSidebarDelta = (deltaPx: number) => {
+    const containerWidth = workspaceRef.current?.getBoundingClientRect().width ?? 0;
+    const dynamicMax = containerWidth > 0 ? Math.min(MAX_SIDEBAR_WIDTH, Math.floor(containerWidth * 0.6)) : MAX_SIDEBAR_WIDTH;
+    const upperBound = Math.max(MIN_SIDEBAR_WIDTH, dynamicMax);
+    setSidebarWidth((prev) => clampNumber(prev + deltaPx, MIN_SIDEBAR_WIDTH, upperBound));
+  };
 
   const previewUrl = useMemo(() => {
     if (!selectedGraph) return '';
@@ -251,6 +350,7 @@ export function DataGraphView(props: DataGraphViewProps) {
     ) {
       return;
     }
+    const fetchContext = `${orgKey}::${dataspace}`;
     fetchInFlightRef.current = true;
     setFetching(true);
     onError(null);
@@ -268,6 +368,7 @@ export function DataGraphView(props: DataGraphViewProps) {
         live,
         noCache
       });
+      if (activeContextRef.current !== fetchContext) return;
       const nextPayload = res.records.length === 1 ? res.records[0] : res.records;
       if (computeDiff && prevRecordsRef.current !== undefined) {
         setDiffMap(diffJsonSnapshots(prevRecordsRef.current, nextPayload));
@@ -277,25 +378,20 @@ export function DataGraphView(props: DataGraphViewProps) {
       prevRecordsRef.current = nextPayload;
       setResult(res);
     } catch (err) {
+      if (activeContextRef.current !== fetchContext) return;
       onError(err instanceof Error ? err.message : String(err));
       stopWatch();
     } finally {
-      fetchInFlightRef.current = false;
-      setFetching(false);
+      if (activeContextRef.current === fetchContext) {
+        fetchInFlightRef.current = false;
+        setFetching(false);
+      }
     }
   };
 
   useLayoutEffect(() => {
     executeFetchRef.current = executeFetch;
   });
-
-  const stopWatch = () => {
-    if (watchTimerRef.current) {
-      clearInterval(watchTimerRef.current);
-      watchTimerRef.current = null;
-    }
-    setWatching(false);
-  };
 
   const toggleWatch = () => {
     if (watching) {
@@ -314,7 +410,7 @@ export function DataGraphView(props: DataGraphViewProps) {
     watchDeadlineRef.current = Date.now() + WATCH_AUTO_PAUSE_MS;
     setWatchRemainingSec(Math.round(WATCH_AUTO_PAUSE_MS / 1000));
     setWatching(true);
-    setStatusNotice(`Watching every ${watchIntervalMs / 1000}s (auto-pauses after 5m).`);
+    setStatusNotice(`Watching ${selectedGraph.entityName} in ${dataspace} every ${watchIntervalMs / 1000}s (auto-pauses after 5m).`);
 
     watchTimerRef.current = setInterval(() => {
       const remaining = Math.max(0, Math.round((watchDeadlineRef.current - Date.now()) / 1000));
@@ -360,12 +456,15 @@ export function DataGraphView(props: DataGraphViewProps) {
     }
   };
 
-  const handleSavePreset = async () => {
+  const handleSavePreset = async (options?: { overwriteId?: string }) => {
     if (!selectedGraph) return;
+    const finalName =
+      presetName.trim() || buildSuggestedPresetName(selectedGraph, mode, recordId, lookupKeys);
     try {
-      await rpcCall('graphs.presets.save', {
+      const saved = await rpcCall<DataGraphPresetRecord | null>('graphs.presets.save', {
+        ...(options?.overwriteId ? { id: options.overwriteId } : {}),
         projectId,
-        name: presetName.trim() || `${selectedGraph.entityName} lookup`,
+        name: finalName,
         graphEntityName: selectedGraph.entityName,
         dataspace,
         mode,
@@ -376,40 +475,86 @@ export function DataGraphView(props: DataGraphViewProps) {
         live,
         noCache
       });
-      setPresetName('');
-      setStatusNotice('Saved Data Graph lookup preset.');
+      if (saved?.id) {
+        setActivePresetId(saved.id);
+      }
+      if (!options?.overwriteId) {
+        setPresetName('');
+      }
+      setStatusNotice(
+        options?.overwriteId
+          ? `Updated preset "${finalName}" in "${dataspace}".`
+          : `Saved preset "${finalName}" in "${dataspace}".`
+      );
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const applyPreset = (p: DataGraphPresetRecord) => {
-    setSelectedName(p.graphEntityName);
-    setMode(p.mode);
-    setRecordId(p.recordId ?? '');
-    setLookupKeys(p.lookupKeys.length > 0 ? p.lookupKeys : [{ fieldPath: '', value: '' }]);
-    setFieldsProj(p.fields ?? '');
-    setFiltersProj(p.filters ?? '');
-    setLive(Boolean(p.live));
-    setNoCache(p.noCache !== false);
+  const handleDeletePreset = async (preset: DataGraphPresetRecord) => {
+    try {
+      await rpcCall('graphs.presets.delete', {
+        projectId,
+        presetId: preset.id
+      });
+      if (activePresetId === preset.id) {
+        setActivePresetId(null);
+        setPresetName('');
+      }
+      setStatusNotice(`Deleted preset "${preset.name}".`);
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const applyPreset = async (p: DataGraphPresetRecord) => {
+    const presetSpace = p.dataspace || DEFAULT_DATASPACE;
+    if (presetSpace !== dataspace) {
+      pendingPresetRef.current = p;
+      await onSwitchDataspace(
+        presetSpace,
+        `Switched Data Space to "${presetSpace}" to apply preset "${p.name}".`
+      );
+      return;
+    }
+    applyPresetValues(p);
   };
 
   return (
-    <div className="d360-workspace">
+    <div className="d360-workspace" ref={workspaceRef}>
       {/* Data Graph Catalog Sidebar */}
-      <aside className="d360-sidebar">
+      <aside
+        className="d360-sidebar"
+        style={{ width: `${sidebarWidth}px`, flex: `0 0 ${sidebarWidth}px` }}
+      >
         <div className="d360-sidebar-head">
           <div className="d360-row-between">
-            <span className="d360-section-label">Data Graphs ({graphs.length})</span>
-            <button className="d360-btn d360-btn-sm" onClick={onRefreshGraphs} disabled={!orgKey || graphsLoading}>
+            <span className="d360-section-label">Data Graphs ({resolvedGraphs.length})</span>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm"
+              onClick={onRefreshGraphs}
+              disabled={!orgKey || graphsLoading}
+            >
               {graphsLoading ? 'Loading…' : '↻ Sync'}
             </button>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span className="d360-badge d360-badge-ds">{dataspace}</span>
+            {dataspacePrefix && <span className="d360-badge d360-badge-muted">prefix: {dataspacePrefix}</span>}
+            {resolvedGraphs.length > 0 && (
+              <span style={{ fontSize: 11, color: 'var(--d360-text-muted)' }}>
+                {realTimeCount} Real-Time · {standardCount} Standard
+              </span>
+            )}
           </div>
           <div className="d360-pills">
             {(['all', 'real-time', 'standard'] as const).map((f) => (
               <button
                 key={f}
+                type="button"
                 className={`d360-pill ${typeFilter === f ? 'active' : ''}`}
                 onClick={() => setTypeFilter(f)}
               >
@@ -422,7 +567,9 @@ export function DataGraphView(props: DataGraphViewProps) {
         <div className="d360-scroll">
           {filteredGraphs.length === 0 ? (
             <div className="d360-empty">
-              {!orgKey ? 'Select an org to load Data Graphs.' : 'No Data Graphs found in this dataspace.'}
+              {!orgKey
+                ? 'Select an org to load Data Graphs.'
+                : `No Data Graphs found in Data Space "${dataspace}".`}
             </div>
           ) : (
             filteredGraphs.map((g) => (
@@ -432,20 +579,38 @@ export function DataGraphView(props: DataGraphViewProps) {
                 onClick={() => {
                   stopWatch();
                   setSelectedName(g.entityName);
+                  if (g.entityName !== selectedGraph?.entityName) {
+                    setActivePresetId(null);
+                    setLookupKeys([{ fieldPath: g.lookupCandidates[0] ?? '', value: '' }]);
+                  }
                 }}
               >
-                <div className="d360-row-between">
-                  <strong style={{ fontFamily: 'var(--d360-mono)', fontSize: 12 }}>{g.entityName}</strong>
+                <div className="d360-row-between" style={{ gap: 6 }}>
+                  <strong
+                    style={{
+                      fontFamily: 'var(--d360-mono)',
+                      fontSize: 12,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    {g.entityName}
+                  </strong>
                   {g.type === 'real-time' ? (
-                    <span className="d360-badge d360-badge-rt">
-                      <span className="d360-pulse" /> RT
+                    <span className="d360-badge d360-badge-rt" title="Real-Time Data Graph">
+                      <span className="d360-pulse" /> Real-Time
                     </span>
                   ) : (
-                    <span className="d360-badge d360-badge-std">STD</span>
+                    <span className="d360-badge d360-badge-std" title="Standard Data Graph">
+                      Standard
+                    </span>
                   )}
                 </div>
                 <div className="d360-row-between" style={{ fontSize: 11, opacity: 0.7, marginTop: 4 }}>
-                  <span>{g.primaryObjectName}</span>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {g.primaryObjectName}
+                  </span>
                   <span>{g.dataspace}</span>
                 </div>
               </div>
@@ -469,6 +634,18 @@ export function DataGraphView(props: DataGraphViewProps) {
         )}
       </aside>
 
+      <ResizeHandle
+        orientation="vertical"
+        ariaLabel="Resize Data Graphs sidebar width"
+        valueNow={sidebarWidth}
+        valueMin={MIN_SIDEBAR_WIDTH}
+        valueMax={MAX_SIDEBAR_WIDTH}
+        step={16}
+        onDelta={handleSidebarDelta}
+        onStep={(delta) => handleSidebarDelta(delta)}
+        onReset={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
+      />
+
       {/* Builder + Live Watch Viewer */}
       <div className="d360-main">
         <div className="d360-dg-builder">
@@ -478,25 +655,51 @@ export function DataGraphView(props: DataGraphViewProps) {
                 {selectedGraph?.entityName ?? 'No Data Graph Selected'}
               </strong>
               {selectedGraph && (
-                <span className={`d360-badge ${selectedGraph.type === 'real-time' ? 'd360-badge-rt' : 'd360-badge-std'}`}>
-                  {selectedGraph.type === 'real-time' ? 'REAL-TIME' : 'STANDARD'}
-                </span>
+                <div
+                  className="d360-type-toggle"
+                  role="group"
+                  aria-label="Data Graph type"
+                  title="Mark this Data Graph as Standard or Real-Time"
+                >
+                  <button
+                    type="button"
+                    aria-label="Mark as Standard"
+                    aria-pressed={selectedGraph.type === 'standard'}
+                    className={`d360-type-btn ${selectedGraph.type === 'standard' ? 'active-std' : ''}`}
+                    onClick={() => handleMarkGraphType(selectedGraph, 'standard')}
+                  >
+                    Standard
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Mark as Real-Time"
+                    aria-pressed={selectedGraph.type === 'real-time'}
+                    className={`d360-type-btn ${selectedGraph.type === 'real-time' ? 'active-rt' : ''}`}
+                    onClick={() => handleMarkGraphType(selectedGraph, 'real-time')}
+                  >
+                    <span className="d360-pulse" /> Real-Time
+                  </button>
+                </div>
               )}
+              <span className="d360-badge d360-badge-ds">Space: {dataspace}</span>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
+                type="button"
                 className={`d360-pill ${mode === 'lookup' ? 'active' : ''}`}
                 onClick={() => setMode('lookup')}
               >
                 Lookup Keys
               </button>
               <button
+                type="button"
                 className={`d360-pill ${mode === 'id' ? 'active' : ''}`}
                 onClick={() => setMode('id')}
               >
                 Primary Key ID
               </button>
               <button
+                type="button"
                 className="d360-btn d360-btn-primary"
                 disabled={!selectedGraph || !orgKey || fetching}
                 onClick={() => void executeFetch(false)}
@@ -504,6 +707,7 @@ export function DataGraphView(props: DataGraphViewProps) {
                 {fetching ? 'Fetching…' : 'Fetch Graph'}
               </button>
               <button
+                type="button"
                 className={`d360-btn ${watching ? 'd360-btn-danger' : 'd360-btn-rt'}`}
                 disabled={!selectedGraph || !orgKey}
                 onClick={toggleWatch}
@@ -523,6 +727,7 @@ export function DataGraphView(props: DataGraphViewProps) {
                 <option value={30000}>30s</option>
               </select>
               <button
+                type="button"
                 className="d360-btn"
                 disabled={!selectedGraph || !orgKey}
                 onClick={() => void handleRefreshGraph()}
@@ -543,17 +748,57 @@ export function DataGraphView(props: DataGraphViewProps) {
               />
             </div>
           ) : (
-            <GraphLookupForm
-              lookupKeys={lookupKeys}
-              setLookupKeys={setLookupKeys}
-              selectedGraph={selectedGraph}
-              presetName={presetName}
-              setPresetName={setPresetName}
-              handleSavePreset={handleSavePreset}
-              presets={presets}
-              applyPreset={applyPreset}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {lookupKeys.map((lk, idx) => (
+                <LookupKeyRow
+                  key={idx}
+                  index={idx}
+                  fieldPath={lk.fieldPath}
+                  value={lk.value}
+                  lookupCatalog={lookupCatalog}
+                  canRemove={lookupKeys.length > 1}
+                  onChangeFieldPath={(nextFieldPath) =>
+                    setLookupKeys((prev) =>
+                      prev.map((x, i) => (i === idx ? { ...x, fieldPath: nextFieldPath } : x))
+                    )
+                  }
+                  onChangeValue={(nextValue) =>
+                    setLookupKeys((prev) =>
+                      prev.map((x, i) => (i === idx ? { ...x, value: nextValue } : x))
+                    )
+                  }
+                  onRemove={() => setLookupKeys((prev) => prev.filter((_, i) => i !== idx))}
+                />
+              ))}
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="d360-btn d360-btn-sm"
+                  onClick={() => setLookupKeys((prev) => [...prev, { fieldPath: '', value: '' }])}
+                >
+                  + AND Key
+                </button>
+              </div>
+            </div>
           )}
+
+          <GraphPresetsBar
+            selectedGraph={selectedGraph}
+            dataspace={dataspace}
+            mode={mode}
+            recordId={recordId}
+            lookupKeys={lookupKeys}
+            presetName={presetName}
+            setPresetName={setPresetName}
+            activePresetId={activePresetId}
+            presets={visiblePresets}
+            totalPresetCount={presets.length}
+            showAllSpaces={showAllSpacePresets}
+            onToggleAllSpaces={setShowAllSpacePresets}
+            onSavePreset={handleSavePreset}
+            onApplyPreset={applyPreset}
+            onDeletePreset={handleDeletePreset}
+          />
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 11.5 }}>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, opacity: selectedGraph?.type === 'real-time' ? 0.5 : 1 }}>
@@ -595,7 +840,7 @@ export function DataGraphView(props: DataGraphViewProps) {
           )}
         </div>
 
-        <GraphPayload
+        <GraphPayloadViewer
           result={result}
           diffMap={diffMap}
           watching={watching}
@@ -604,202 +849,5 @@ export function DataGraphView(props: DataGraphViewProps) {
         />
       </div>
     </div>
-  );
-}
-
-function GraphLookupForm({ lookupKeys, setLookupKeys, selectedGraph, presetName, setPresetName, handleSavePreset, presets, applyPreset }: {
-  lookupKeys: DataGraphLookupKey[];
-  setLookupKeys: Dispatch<SetStateAction<DataGraphLookupKey[]>>;
-  selectedGraph: DataGraphSummary | null;
-  presetName: string;
-  setPresetName: (name: string) => void;
-  handleSavePreset: () => Promise<void>;
-  presets: DataGraphPresetRecord[];
-  applyPreset: (preset: DataGraphPresetRecord) => void;
-}) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {lookupKeys.map((lk, idx) => (
-        <div key={idx} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <input
-            className="d360-input"
-            list="d360-lookup-candidates"
-            style={{ width: 320, fontFamily: 'var(--d360-mono)' }}
-            value={lk.fieldPath}
-            onChange={(e) =>
-              setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, fieldPath: e.target.value } : x)))
-            }
-            placeholder="DMO__dlm.field__c"
-          />
-          <span>=</span>
-          <input
-            className="d360-input"
-            style={{ flex: 1, fontFamily: 'var(--d360-mono)' }}
-            value={lk.value}
-            onChange={(e) =>
-              setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))
-            }
-            placeholder="Lookup value..."
-          />
-          {lookupKeys.length > 1 && (
-            <button
-              className="d360-btn d360-btn-sm"
-              onClick={() => setLookupKeys((prev) => prev.filter((_, i) => i !== idx))}
-            >
-              ×
-            </button>
-          )}
-        </div>
-      ))}
-      <datalist id="d360-lookup-candidates">
-        {(selectedGraph?.lookupCandidates ?? []).map((c) => (
-          <option key={c} value={c} />
-        ))}
-      </datalist>
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-        <button
-          className="d360-btn d360-btn-sm"
-          onClick={() => setLookupKeys((prev) => [...prev, { fieldPath: '', value: '' }])}
-        >
-          + AND Key
-        </button>
-        <input
-          className="d360-input"
-          style={{ width: 180 }}
-          value={presetName}
-          onChange={(e) => setPresetName(e.target.value)}
-          placeholder="Preset name..."
-        />
-        <button className="d360-btn d360-btn-sm" onClick={() => void handleSavePreset()} disabled={!selectedGraph}>
-          ★ Save Preset
-        </button>
-        {presets.length > 0 && (
-          <select
-            className="d360-input"
-            defaultValue=""
-            onChange={(e) => {
-              const found = presets.find((p) => p.id === e.target.value);
-              if (found) applyPreset(found);
-            }}
-          >
-            <option value="">Load Preset ({presets.length})…</option>
-            {presets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function GraphPayload({ result, diffMap, watching, watchRemainingSec, statusNotice }: {
-  result: DataGraphQueryResult | null;
-  diffMap: Map<string, DiffKind>;
-  watching: boolean;
-  watchRemainingSec: number;
-  statusNotice: string | null;
-}) {
-  const [payloadView, setPayloadView] = useState<'tree' | 'diff' | 'raw'>('tree');
-  const [jsonSearch, setJsonSearch] = useState('');
-
-  const activePayload = result ? (result.records.length === 1 ? result.records[0] : result.records) : null;
-  const flatLines = useMemo(
-    () => (activePayload !== null ? flattenPayloadForView(activePayload, diffMap, payloadView === 'diff', jsonSearch) : []),
-    [activePayload, diffMap, payloadView, jsonSearch]
-  );
-
-  const sizeKb = result ? (result.byteLength / 1024).toFixed(1) : '0.0';
-  const sizePct = result ? Math.min(100, (result.byteLength / RT_PAYLOAD_LIMIT_BYTES) * 100) : 0;
-
-  return (
-    <>
-      <div className="d360-telemetry">
-        <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-          <span>
-            Latency: <strong>{result ? `${result.latencyMs} ms` : '—'}</strong>
-          </span>
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            Payload: <strong>{sizeKb} KB / 200 KB RT</strong>
-            <span className="d360-meter">
-              <span className="d360-meter-fill" style={{ width: `${sizePct}%` }} />
-            </span>
-          </span>
-          {watching && (
-            <span className="d360-badge d360-badge-rt">
-              WATCHING · auto-pause {Math.floor(watchRemainingSec / 60)}:
-              {String(watchRemainingSec % 60).padStart(2, '0')}
-            </span>
-          )}
-          {diffMap.size > 0 && (
-            <span className="d360-badge d360-badge-prod">{diffMap.size} live changes</span>
-          )}
-          {statusNotice && <span style={{ opacity: 0.8 }}>{statusNotice}</span>}
-        </div>
-
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <input
-            className="d360-input"
-            style={{ width: 170 }}
-            value={jsonSearch}
-            onChange={(e) => setJsonSearch(e.target.value)}
-            placeholder="Search payload..."
-          />
-          {(['tree', 'diff', 'raw'] as const).map((v) => (
-            <button
-              key={v}
-              className={`d360-pill ${payloadView === v ? 'active' : ''}`}
-              onClick={() => setPayloadView(v)}
-            >
-              {v === 'tree' ? 'JSON Tree' : v === 'diff' ? 'Diff Only' : 'Raw JSON'}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {result && result.warnings.length > 0 && (
-        <div className="d360-prod-strip">
-          <span>{result.warnings.join(' · ')}</span>
-        </div>
-      )}
-
-      <div className="d360-payload">
-        {!result ? (
-          <div className="d360-empty">
-            Enter a lookup key or Primary Key ID and click <strong>Fetch Graph</strong> (or{' '}
-            <strong>Live Watch</strong> for Real-Time streaming inspection).
-          </div>
-        ) : payloadView === 'raw' ? (
-          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-            {JSON.stringify(activePayload, null, 2)}
-          </pre>
-        ) : flatLines.length === 0 ? (
-          <div className="d360-empty">
-            {payloadView === 'diff'
-              ? 'No changes detected yet between polls.'
-              : 'No payload fields matched your filter.'}
-          </div>
-        ) : (
-          flatLines.map((line) => (
-            <div
-              key={line.path}
-              className={`d360-json-line ${line.diff ?? ''}`}
-              style={{ paddingLeft: line.depth * 16 + 6 }}
-            >
-              <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
-              <span style={{ opacity: 0.6 }}>:</span>
-              <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
-              {line.diff && (
-                <span className={`d360-badge ${line.diff === 'added' ? 'd360-badge-rt' : 'd360-badge-prod'}`}>
-                  {line.diff}
-                </span>
-              )}
-            </div>
-          ))
-        )}
-      </div>
-    </>
   );
 }

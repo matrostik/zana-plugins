@@ -1,36 +1,47 @@
 import { useState } from 'react';
-import type { ProjectOrgBinding, SfCliStatus, SfOrgSummary } from '../shared/types.ts';
+import type { DataSpaceInfo, ProjectOrgBinding, SfCliStatus, SfOrgSummary } from '../shared/types.ts';
 
 export interface ProjectOrgViewProps {
   projectId: string;
   projectName: string;
   projectPath: string | null;
   binding: ProjectOrgBinding | null;
+  activeOrgKey: string | null;
+  activeDataspace: string | null;
+  activeOrgDataspaces: DataSpaceInfo[];
   cliStatus?: SfCliStatus | null;
   orgs: SfOrgSummary[];
   orgsLoading: boolean;
+  showSystemObjects?: boolean;
+  onToggleSystemObjects?: (next: boolean) => void;
+  showUnmappedDmos?: boolean;
+  onToggleUnmappedDmos?: (next: boolean) => void;
   onRescanOrgs: () => void;
-  onBindOrg: (orgKey: string, dataspace: string) => void;
+  onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onError: (msg: string | null) => void;
 }
 
 const AGENT_TOOLS = [
   {
-    name: 'd360_query_sql',
-    desc: 'Read-only Data 360 SQL query against DLOs, DMOs, CIs, and Unified objects (50 default / 200 max rows).'
-  },
-  {
-    name: 'd360_query_data_graph',
-    desc: 'Read-only Real-Time or Standard Data Graph query by Primary Key ID or lookupKeys with optional projections.'
+    name: 'd360_list_dataspaces',
+    desc: 'Step 1: List available Data Spaces (name, label, prefix, status) and see which space is currently active.'
   },
   {
     name: 'd360_list_objects',
-    desc: 'List cached active DMOs, DLOs, Calculated Insights, Data Graphs, and Data Spaces.'
+    desc: 'List cached active DMOs, DLOs, Calculated Insights, Data Graphs, and Data Spaces scoped to a Data Space.'
   },
   {
     name: 'd360_describe_object',
-    desc: 'Describe object fields/types/keys or nested Data Graph DMO hierarchy.'
+    desc: 'Describe space-scoped object fields/types/keys or nested Data Graph DMO hierarchy.'
+  },
+  {
+    name: 'd360_query_sql',
+    desc: 'Read-only Data 360 SQL query scoped to a validated Data Space (50 default / 200 max rows).'
+  },
+  {
+    name: 'd360_query_data_graph',
+    desc: 'Read-only Real-Time or Standard Data Graph query by Primary Key ID or lookupKeys within a Data Space.'
   }
 ];
 
@@ -79,12 +90,36 @@ function normalizeLoginUrl(rawUrl: string): string {
 }
 
 export function ProjectOrgView(props: ProjectOrgViewProps) {
-  const { projectId, projectName, projectPath, binding, cliStatus, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
+  const {
+    projectId,
+    projectName,
+    projectPath,
+    binding,
+    activeOrgKey,
+    activeDataspace,
+    activeOrgDataspaces,
+    cliStatus,
+    orgs,
+    orgsLoading,
+    showSystemObjects = false,
+    onToggleSystemObjects,
+    showUnmappedDmos = false,
+    onToggleUnmappedDmos,
+    onRescanOrgs,
+    onBindOrg,
+    rpcCall,
+    onError
+  } = props;
   const cliUnavailable = cliStatus?.available === false;
 
   const [removingOrgKey, setRemovingOrgKey] = useState<string | null>(null);
+  const [spacesByOrg, setSpacesByOrg] = useState<Record<string, DataSpaceInfo[]>>({});
+  const [loadingSpacesOrg, setLoadingSpacesOrg] = useState<string | null>(null);
 
-  const updateOrgPref = async (org: SfOrgSummary, patch: { apiVersion?: string; isProdOverride?: boolean }) => {
+  const updateOrgPref = async (
+    org: SfOrgSummary,
+    patch: { apiVersion?: string; isProdOverride?: boolean; defaultDataspace?: string | null }
+  ) => {
     const key = org.alias ?? org.username;
     try {
       await rpcCall('orgs.setPrefs', { orgKey: key, ...patch });
@@ -94,12 +129,31 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
     }
   };
 
+  const loadSpacesForOrg = async (org: SfOrgSummary) => {
+    const key = org.alias ?? org.username;
+    setLoadingSpacesOrg(key);
+    onError(null);
+    try {
+      const list = await rpcCall<DataSpaceInfo[]>('dataspaces.list', { orgKey: key, refresh: true });
+      setSpacesByOrg((prev) => ({ ...prev, [key]: list }));
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoadingSpacesOrg((prev) => (prev === key ? null : prev));
+    }
+  };
+
   const removeOrg = async (org: SfOrgSummary) => {
     const key = org.alias ?? org.username;
     setRemovingOrgKey(key);
     onError(null);
     try {
       await rpcCall('orgs.disconnect', { orgKey: key, projectId });
+      setSpacesByOrg((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
       onRescanOrgs();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -115,6 +169,8 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
         projectName={projectName}
         projectPath={projectPath}
         detectedSfDefaultOrg={binding?.detectedSfDefaultOrg}
+        activeOrgKey={activeOrgKey}
+        activeDataspace={activeDataspace}
       />
 
       <div className="d360-card">
@@ -161,29 +217,93 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
           <ProjectOrgsTable
             orgs={orgs}
             binding={binding}
+            activeOrgKey={activeOrgKey}
+            activeOrgDataspaces={activeOrgDataspaces}
+            spacesByOrg={spacesByOrg}
+            loadingSpacesOrg={loadingSpacesOrg}
             removingOrgKey={removingOrgKey}
             onBindOrg={onBindOrg}
             onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
             onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+            onDefaultDataspaceChange={(org, defaultDataspace) => updateOrgPref(org, { defaultDataspace })}
+            onLoadSpaces={loadSpacesForOrg}
             onRemoveOrg={removeOrg}
           />
         )}
       </div>
+
+      {(onToggleSystemObjects || onToggleUnmappedDmos) && (
+        <div className="d360-card">
+          <div className="d360-row-between" style={{ marginBottom: 10 }}>
+            <div>
+              <strong>Catalog &amp; Display Settings</strong>
+              <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+                Control which Data 360 objects appear in Schema Explorer and SQL autocomplete.
+              </div>
+            </div>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+            {onToggleSystemObjects && (
+              <label style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showSystemObjects}
+                  onChange={(e) => onToggleSystemObjects(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  <strong>Show system objects</strong>
+                  <div style={{ fontSize: 11.5, opacity: 0.75, marginTop: 2 }}>
+                    Include Salesforce Data Cloud system-generated objects (such as <code>dg_*</code>,{' '}
+                    <code>*_FRAGMENT*__dlm</code>, <code>*_DG_VALUE__dlm</code>, and <code>*_DG_ID__dlm</code>) in
+                    Schema Explorer and SQL autocomplete. Hidden by default.
+                  </div>
+                </span>
+              </label>
+            )}
+            {onToggleUnmappedDmos && (
+              <label style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={showUnmappedDmos}
+                  onChange={(e) => onToggleUnmappedDmos(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  <strong>Show unmapped DMOs</strong>
+                  <div style={{ fontSize: 11.5, opacity: 0.75, marginTop: 2 }}>
+                    Include Data Model Objects that are not currently mapped in the active Data Space.
+                  </div>
+                </span>
+              </label>
+            )}
+          </div>
+        </div>
+      )}
 
       <AgentToolsCard />
     </div>
   );
 }
 
-function ProjectScopeSummaryCard({ projectId, projectName, projectPath, detectedSfDefaultOrg }: {
+function ProjectScopeSummaryCard({
+  projectId,
+  projectName,
+  projectPath,
+  detectedSfDefaultOrg,
+  activeOrgKey,
+  activeDataspace
+}: {
   projectId: string;
   projectName: string;
   projectPath: string | null;
   detectedSfDefaultOrg?: string | null;
+  activeOrgKey: string | null;
+  activeDataspace: string | null;
 }) {
   return (
     <div className="d360-card">
-      <div className="d360-row-between" style={{ marginBottom: 8 }}>
+      <div className="d360-row-between" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
         <div>
           <strong>Project Scope: {projectName}</strong>
           <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
@@ -192,6 +312,16 @@ function ProjectScopeSummaryCard({ projectId, projectName, projectPath, detected
               ? `Detected .sf/config.json target-org: ${detectedSfDefaultOrg}`
               : 'No local .sf/config.json target-org detected'}
           </div>
+          {activeOrgKey && (
+            <div style={{ fontSize: 12, marginTop: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span>Active context:</span>
+              <code>{activeOrgKey}</code>
+              <span>›</span>
+              <span className={`d360-badge ${activeDataspace ? 'd360-badge-ds' : 'd360-badge-prod'}`}>
+                {activeDataspace ?? 'Select Data Space'}
+              </span>
+            </div>
+          )}
         </div>
         <span className="d360-badge d360-badge-std">Project-Level Plugin</span>
       </div>
@@ -206,11 +336,11 @@ function AgentToolsCard() {
         <div>
           <strong>Zana Agent MCP Tools &amp; <code>zcc d360</code> CLI</strong>
           <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
-            All agent tools are strictly read-only and automatically resolve this project&apos;s active org &amp;
-            dataspace.
+            All agent tools are strictly read-only, validate Data Space context first, and automatically resolve this
+            project&apos;s active org &amp; Data Space.
           </div>
         </div>
-        <span className="d360-badge d360-badge-rt">Read-Only Guardrails</span>
+        <span className="d360-badge d360-badge-rt">Read-Only · Data-Space-Aware</span>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
         {AGENT_TOOLS.map((t) => (
@@ -271,18 +401,112 @@ function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
   );
 }
 
-function ProjectOrgRow({ org, binding, removing, onBindOrg, onToggleProd, onApiVersionChange, onRemoveOrg }: {
+function DefaultDataspaceCell({
+  org,
+  orgKey,
+  spaces,
+  loading,
+  rememberedSpace,
+  onDefaultDataspaceChange,
+  onLoadSpaces
+}: {
+  org: SfOrgSummary;
+  orgKey: string;
+  spaces: DataSpaceInfo[] | null;
+  loading: boolean;
+  rememberedSpace?: string;
+  onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
+  onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
+}) {
+  const hasSpaces = Boolean(spaces && spaces.length > 0);
+  const currentDefault = org.hasExplicitDefaultDataspace ? org.defaultDataspace : '';
+
+  return (
+    <td>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {hasSpaces ? (
+          <select
+            className="d360-input"
+            aria-label={`Default Data Space for ${orgKey}`}
+            value={currentDefault}
+            onChange={(e) => {
+              void onDefaultDataspaceChange(org, e.target.value || null);
+            }}
+          >
+            <option value="">Ask on multi-space org…</option>
+            {spaces!.map((ds) => (
+              <option key={ds.name} value={ds.name}>
+                {ds.label} ({ds.name})
+              </option>
+            ))}
+            {currentDefault && !spaces!.some((s) => s.name === currentDefault) && (
+              <option value={currentDefault}>{currentDefault}</option>
+            )}
+          </select>
+        ) : (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <span className={`d360-badge ${org.hasExplicitDefaultDataspace ? 'd360-badge-ds' : 'd360-badge-muted'}`}>
+              {org.hasExplicitDefaultDataspace ? org.defaultDataspace : 'auto / ask'}
+            </span>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm"
+              disabled={loading}
+              onClick={() => void onLoadSpaces(org)}
+            >
+              {loading ? 'Loading…' : 'Load spaces…'}
+            </button>
+          </div>
+        )}
+        {rememberedSpace && (
+          <span style={{ fontSize: 10.5, opacity: 0.7 }}>
+            Project remembered: <code>{rememberedSpace}</code>
+          </span>
+        )}
+      </div>
+    </td>
+  );
+}
+
+function ProjectOrgRow({
+  org,
+  binding,
+  activeOrgKey,
+  activeOrgDataspaces,
+  loadedSpaces,
+  loadingSpaces,
+  removing,
+  onBindOrg,
+  onToggleProd,
+  onApiVersionChange,
+  onDefaultDataspaceChange,
+  onLoadSpaces,
+  onRemoveOrg
+}: {
   org: SfOrgSummary;
   binding: ProjectOrgBinding | null;
+  activeOrgKey: string | null;
+  activeOrgDataspaces: DataSpaceInfo[];
+  loadedSpaces: DataSpaceInfo[] | undefined;
+  loadingSpaces: boolean;
   removing: boolean;
-  onBindOrg: (orgKey: string, dataspace: string) => void;
+  onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
+  onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
   const [confirmingRemove, setConfirmingRemove] = useState(false);
   const key = org.alias ?? org.username;
-  const isActive = binding?.orgKey === key || binding?.orgKey === org.username;
+  const isActive =
+    activeOrgKey === key ||
+    activeOrgKey === org.username ||
+    binding?.orgKey === key ||
+    binding?.orgKey === org.username;
+  const availableSpaces = loadedSpaces ?? (isActive && activeOrgDataspaces.length > 0 ? activeOrgDataspaces : null);
+  const rememberedSpace = binding?.dataspaceByOrg?.[key] ?? binding?.dataspaceByOrg?.[org.username];
+
   return (
     <tr>
       <td>
@@ -290,11 +514,20 @@ function ProjectOrgRow({ org, binding, removing, onBindOrg, onToggleProd, onApiV
         {org.alias && <div style={{ fontSize: 11, opacity: 0.7 }}>{org.username}</div>}
       </td>
       <OrgPrefsControls org={org} onToggleProd={onToggleProd} onApiVersionChange={onApiVersionChange} />
+      <DefaultDataspaceCell
+        org={org}
+        orgKey={key}
+        spaces={availableSpaces}
+        loading={loadingSpaces}
+        rememberedSpace={rememberedSpace}
+        onDefaultDataspaceChange={onDefaultDataspaceChange}
+        onLoadSpaces={onLoadSpaces}
+      />
       <td>
         {isActive ? (
           <span className="d360-badge d360-badge-rt">Active for Project</span>
         ) : (
-          <button className="d360-btn d360-btn-sm" disabled={removing} onClick={() => onBindOrg(key, org.defaultDataspace)}>
+          <button className="d360-btn d360-btn-sm" disabled={removing} onClick={() => onBindOrg(key)}>
             Use for Project
           </button>
         )}
@@ -340,13 +573,33 @@ function ProjectOrgRow({ org, binding, removing, onBindOrg, onToggleProd, onApiV
   );
 }
 
-function ProjectOrgsTable({ orgs, binding, removingOrgKey, onBindOrg, onToggleProd, onApiVersionChange, onRemoveOrg }: {
+function ProjectOrgsTable({
+  orgs,
+  binding,
+  activeOrgKey,
+  activeOrgDataspaces,
+  spacesByOrg,
+  loadingSpacesOrg,
+  removingOrgKey,
+  onBindOrg,
+  onToggleProd,
+  onApiVersionChange,
+  onDefaultDataspaceChange,
+  onLoadSpaces,
+  onRemoveOrg
+}: {
   orgs: SfOrgSummary[];
   binding: ProjectOrgBinding | null;
+  activeOrgKey: string | null;
+  activeOrgDataspaces: DataSpaceInfo[];
+  spacesByOrg: Record<string, DataSpaceInfo[]>;
+  loadingSpacesOrg: string | null;
   removingOrgKey: string | null;
-  onBindOrg: (orgKey: string, dataspace: string) => void;
+  onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
+  onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
   if (orgs.length === 0) {
@@ -365,6 +618,7 @@ function ProjectOrgsTable({ orgs, binding, removingOrgKey, onBindOrg, onTogglePr
           <th>Environment</th>
           <th>Transport</th>
           <th>API Version</th>
+          <th>Default Data Space</th>
           <th>Project Default</th>
           <th>Connection</th>
         </tr>
@@ -377,10 +631,16 @@ function ProjectOrgsTable({ orgs, binding, removingOrgKey, onBindOrg, onTogglePr
               key={org.username}
               org={org}
               binding={binding}
+              activeOrgKey={activeOrgKey}
+              activeOrgDataspaces={activeOrgDataspaces}
+              loadedSpaces={spacesByOrg[key]}
+              loadingSpaces={loadingSpacesOrg === key}
               removing={removingOrgKey === key}
               onBindOrg={onBindOrg}
               onToggleProd={onToggleProd}
               onApiVersionChange={onApiVersionChange}
+              onDefaultDataspaceChange={onDefaultDataspaceChange}
+              onLoadSpaces={onLoadSpaces}
               onRemoveOrg={onRemoveOrg}
             />
           );

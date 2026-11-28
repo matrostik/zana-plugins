@@ -1,26 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { mergeCatalogObjects } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
-  DEFAULT_DATASPACE,
+  type CatalogLoadProgress,
+  type D360ObjectKind,
+  type D360ObjectSummary,
   type DataGraphSummary,
   type DataSpaceInfo,
+  type DataspacePhase,
   type ProjectWorkbenchState,
   type SchemaCatalog,
   type SfCliStatus,
   type SfOrgSummary
 } from '../shared/types.ts';
-
-const DEFAULT_DATASPACES: DataSpaceInfo[] = [{ name: DEFAULT_DATASPACE, label: 'Default' }];
+import { loadCatalogIncremental } from './loadCatalogIncremental.ts';
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function pickValidDataspace(spaces: readonly DataSpaceInfo[], preferred?: string): string {
-  if (preferred && spaces.some((s) => s.name === preferred)) return preferred;
-  if (spaces.some((s) => s.name === DEFAULT_DATASPACE)) return DEFAULT_DATASPACE;
-  return spaces[0]?.name ?? DEFAULT_DATASPACE;
+function sameSpace(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
+
+function findMatchingSpace(spaces: readonly DataSpaceInfo[], candidate?: string | null): DataSpaceInfo | null {
+  if (!candidate) return null;
+  return spaces.find((s) => sameSpace(s.name, candidate)) ?? null;
+}
+
+interface DataSpacesLoadState {
+  orgKey: string | null;
+  status: 'idle' | 'loading' | 'loaded' | 'error';
+  items: DataSpaceInfo[];
+  error: string | null;
+}
+
+const IDLE_CATALOG_PROGRESS: CatalogLoadProgress = {
+  loading: false,
+  pendingLabels: [],
+  loadedCount: 0
+};
 
 export function useD360ProjectData(
   projectId: string,
@@ -29,28 +49,38 @@ export function useD360ProjectData(
   const [workbench, setWorkbench] = useState<ProjectWorkbenchState | null>(null);
   const [orgs, setOrgs] = useState<SfOrgSummary[]>([]);
   const [orgsLoading, setOrgsLoading] = useState(false);
-  const [dataspacesState, setDataspacesState] = useState<{ orgKey: string | null; items: DataSpaceInfo[] }>({
+  const [dataspacesState, setDataspacesState] = useState<DataSpacesLoadState>({
     orgKey: null,
-    items: DEFAULT_DATASPACES
+    status: 'idle',
+    items: [],
+    error: null
   });
+  const [unverifiedOverride, setUnverifiedOverride] = useState<{ orgKey: string; dataspace: string } | null>(null);
   const [catalogState, setCatalogState] = useState<{ scopeKey: string; data: SchemaCatalog | null }>({
     scopeKey: '',
     data: null
   });
   const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogProgress, setCatalogProgress] = useState<CatalogLoadProgress>(IDLE_CATALOG_PROGRESS);
   const [showUnmappedDmos, setShowUnmappedDmos] = useState(false);
+  const [schemaSearch, setSchemaSearch] = useState('');
+  const [schemaKindFilter, setSchemaKindFilter] = useState<'all' | D360ObjectKind>('all');
+  const [expandedSchemaObj, setExpandedSchemaObj] = useState<string | null>(null);
   const [graphsState, setGraphsState] = useState<{ scopeKey: string; items: DataGraphSummary[] }>({
     scopeKey: '',
     items: []
   });
   const [graphsLoading, setGraphsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [contextNotice, setContextNotice] = useState<string | null>(null);
 
   const wbSeqRef = useRef(0);
   const orgsSeqRef = useRef(0);
   const dsSeqRef = useRef(0);
   const catalogSeqRef = useRef(0);
   const graphsSeqRef = useRef(0);
+  const lastOrgRef = useRef<string | null>(null);
+  const lastReadyScopeRef = useRef<string>('');
 
   const loadWorkbench = useCallback(async (): Promise<ProjectWorkbenchState | null> => {
     if (!projectId) return null;
@@ -94,6 +124,11 @@ export function useD360ProjectData(
 
   useEffect(() => {
     if (!projectId) return;
+    setSchemaSearch('');
+    setSchemaKindFilter('all');
+    setExpandedSchemaObj(null);
+    lastOrgRef.current = null;
+    lastReadyScopeRef.current = '';
     let cancelled = false;
     void loadWorkbench().then((wb) => {
       if (cancelled) return;
@@ -115,53 +150,239 @@ export function useD360ProjectData(
   const cliStatus: SfCliStatus | null = workbench?.cliStatus ?? null;
   const cliUnavailable = cliStatus?.available === false;
   const activeOrgKey = workbench?.binding.orgKey ?? null;
-  const activeDataspace = workbench?.binding.dataspace || DEFAULT_DATASPACE;
-  const activeOrgInfo = orgs.find((o) => o.alias === activeOrgKey || o.username === activeOrgKey) ?? null;
+  const activeOrgInfo = useMemo(
+    () => orgs.find((o) => o.alias === activeOrgKey || o.username === activeOrgKey) ?? null,
+    [orgs, activeOrgKey]
+  );
   const apiVersion = activeOrgInfo?.apiVersion ?? DEFAULT_API_VERSION;
-  const activeScopeKey = activeOrgKey ? `${activeOrgKey}::${activeDataspace}` : '';
+
+  const dataspaces = useMemo(
+    () => (dataspacesState.orgKey === activeOrgKey && dataspacesState.status === 'loaded' ? dataspacesState.items : []),
+    [dataspacesState, activeOrgKey]
+  );
+
+  const dataspaceUnverified = Boolean(
+    activeOrgKey && unverifiedOverride && unverifiedOverride.orgKey === activeOrgKey
+  );
+
+  const boundDataspace = workbench?.binding.dataspace ?? null;
+
+  const resolvedVerifiedSpace = useMemo(() => {
+    if (!activeOrgKey || dataspacesState.orgKey !== activeOrgKey || dataspacesState.status !== 'loaded') {
+      return null;
+    }
+    return findMatchingSpace(dataspacesState.items, boundDataspace);
+  }, [activeOrgKey, dataspacesState, boundDataspace]);
+
+  const activeDataspace: string | null = dataspaceUnverified
+    ? unverifiedOverride!.dataspace
+    : resolvedVerifiedSpace?.name ?? null;
+
+  const dataspacePhase: DataspacePhase = useMemo(() => {
+    if (!activeOrgKey || cliUnavailable) return 'no-org';
+    if (dataspaceUnverified) return 'ready';
+    if (dataspacesState.orgKey !== activeOrgKey || dataspacesState.status === 'idle' || dataspacesState.status === 'loading') {
+      return 'loading';
+    }
+    if (dataspacesState.status === 'error') return 'error';
+    if (activeDataspace) return 'ready';
+    return 'needs-selection';
+  }, [activeOrgKey, cliUnavailable, dataspaceUnverified, dataspacesState, activeDataspace]);
+
+  const dataspaceError =
+    dataspacesState.orgKey === activeOrgKey && dataspacesState.status === 'error' ? dataspacesState.error : null;
+
+  const activeScopeKey =
+    activeOrgKey && dataspacePhase === 'ready' && activeDataspace ? `${activeOrgKey}::${activeDataspace}` : '';
+
+  // Keep Schema Explorer search/filter across view switches; reset only when org or Data Space changes.
+  useEffect(() => {
+    if (lastOrgRef.current && activeOrgKey !== lastOrgRef.current) {
+      setSchemaSearch('');
+      setSchemaKindFilter('all');
+      setExpandedSchemaObj(null);
+      lastReadyScopeRef.current = '';
+    }
+    lastOrgRef.current = activeOrgKey;
+  }, [activeOrgKey]);
+
+  useEffect(() => {
+    if (!activeScopeKey) return;
+    if (lastReadyScopeRef.current && lastReadyScopeRef.current !== activeScopeKey) {
+      setSchemaSearch('');
+      setSchemaKindFilter('all');
+      setExpandedSchemaObj(null);
+    }
+    lastReadyScopeRef.current = activeScopeKey;
+  }, [activeScopeKey]);
 
   const bindProject = useCallback(
-    async (nextOrg: string | null, nextDs?: string) => {
+    async (nextOrg: string | null, nextDs?: string | null, notice?: string) => {
       if (!projectId) return;
       setError(null);
-      const targetOrg = nextOrg
-        ? orgs.find((o) => o.alias === nextOrg || o.username === nextOrg) ?? null
-        : null;
-      const orgChanged = nextOrg !== activeOrgKey;
-      const resolvedDs =
-        nextDs ?? (orgChanged ? (targetOrg?.defaultDataspace || DEFAULT_DATASPACE) : activeDataspace);
+      if (nextOrg !== activeOrgKey || nextDs) {
+        setUnverifiedOverride((prev) => (prev && prev.orgKey === nextOrg && nextDs === prev.dataspace ? prev : null));
+      }
       try {
-        await rpcCall('orgs.bindProject', { projectId, orgKey: nextOrg, dataspace: resolvedDs });
+        const args: Record<string, unknown> = { projectId, orgKey: nextOrg };
+        if (nextDs !== undefined) {
+          args.dataspace = nextDs;
+        }
+        await rpcCall('orgs.bindProject', args);
         await loadWorkbench();
+        if (notice) setContextNotice(notice);
       } catch (err) {
         setError(toErrorMessage(err));
       }
     },
-    [projectId, orgs, activeOrgKey, activeDataspace, rpcCall, loadWorkbench]
+    [projectId, activeOrgKey, rpcCall, loadWorkbench]
   );
+
+  const continueWithUnverifiedDataspace = useCallback(
+    async (rawName: string) => {
+      if (!projectId || !activeOrgKey) return;
+      const clean = rawName.trim();
+      if (!clean) {
+        setError('Enter a Data Space API name to continue.');
+        return;
+      }
+      setError(null);
+      setUnverifiedOverride({ orgKey: activeOrgKey, dataspace: clean });
+      try {
+        await rpcCall('orgs.bindProject', { projectId, orgKey: activeOrgKey, dataspace: clean });
+        await loadWorkbench();
+        setContextNotice(`Continuing with unverified Data Space "${clean}".`);
+      } catch (err) {
+        setError(toErrorMessage(err));
+      }
+    },
+    [projectId, activeOrgKey, rpcCall, loadWorkbench]
+  );
+
+  const activeOrgInfoRef = useRef(activeOrgInfo);
+  activeOrgInfoRef.current = activeOrgInfo;
+  const activeDataspaceInfoRef = useRef(resolvedVerifiedSpace);
+  activeDataspaceInfoRef.current = resolvedVerifiedSpace;
+  const workbenchRef = useRef(workbench);
+  workbenchRef.current = workbench;
+  const bindProjectRef = useRef(bindProject);
+  bindProjectRef.current = bindProject;
+
+  const loadDataspaces = useCallback(
+    async (orgKey: string, refresh: boolean) => {
+      const seq = ++dsSeqRef.current;
+      setUnverifiedOverride((prev) => (prev && prev.orgKey === orgKey ? null : prev));
+      setDataspacesState({ orgKey, status: 'loading', items: [], error: null });
+      try {
+        const list = await rpcCall<DataSpaceInfo[]>('dataspaces.list', { orgKey, refresh });
+        if (seq !== dsSeqRef.current) return;
+        setDataspacesState({ orgKey, status: 'loaded', items: list, error: null });
+
+        const currentBinding = workbenchRef.current?.binding;
+        const currentBoundDs = currentBinding?.orgKey === orgKey ? currentBinding.dataspace : null;
+        if (findMatchingSpace(list, currentBoundDs)) {
+          return;
+        }
+
+        const rememberedDs = currentBinding?.dataspaceByOrg?.[orgKey] ?? null;
+        const orgInfo = activeOrgInfoRef.current;
+        const explicitOrgDefault = orgInfo?.hasExplicitDefaultDataspace ? orgInfo.defaultDataspace : null;
+
+        const autoPick =
+          findMatchingSpace(list, rememberedDs) ??
+          findMatchingSpace(list, explicitOrgDefault) ??
+          (list.length === 1 ? list[0] : null);
+
+        if (autoPick) {
+          void bindProjectRef.current(orgKey, autoPick.name);
+        }
+      } catch (err) {
+        if (seq !== dsSeqRef.current) return;
+        const msg = toErrorMessage(err);
+        setDataspacesState({ orgKey, status: 'error', items: [], error: msg });
+        setError(msg);
+      }
+    },
+    [rpcCall]
+  );
+
+  // Step 1: Always discover org-level Data Spaces FIRST when the active org changes.
+  useEffect(() => {
+    if (!activeOrgKey || cliUnavailable) {
+      dsSeqRef.current++;
+      setUnverifiedOverride(null);
+      setDataspacesState({ orgKey: null, status: 'idle', items: [], error: null });
+      return () => {
+        dsSeqRef.current++;
+      };
+    }
+    void loadDataspaces(activeOrgKey, false);
+    return () => {
+      dsSeqRef.current++;
+    };
+  }, [activeOrgKey, cliUnavailable, loadDataspaces]);
 
   const loadCatalog = useCallback(
     async (orgKey: string, ds: string, refresh: boolean, includeUnmapped: boolean) => {
       const seq = ++catalogSeqRef.current;
       const scopeKey = `${orgKey}::${ds}`;
       setCatalogLoading(true);
+      setCatalogProgress({ loading: true, pendingLabels: ['objects'], loadedCount: 0 });
       try {
-        const res = await rpcCall<SchemaCatalog>('catalog.get', {
+        await loadCatalogIncremental({
           orgKey,
           dataspace: ds,
+          dataspacePrefix: activeDataspaceInfoRef.current?.prefix,
           refresh,
-          includeUnmappedDmos: includeUnmapped
+          includeUnmappedDmos: includeUnmapped,
+          rpcCall,
+          isCurrent: () => seq === catalogSeqRef.current,
+          onUpdate: (nextCatalog, progress) => {
+            if (seq !== catalogSeqRef.current) return;
+            setCatalogState({ scopeKey, data: nextCatalog });
+            setCatalogProgress(progress);
+          }
         });
-        if (seq === catalogSeqRef.current) {
-          setCatalogState({ scopeKey, data: res });
-        }
       } catch (err) {
         if (seq === catalogSeqRef.current) setError(toErrorMessage(err));
       } finally {
-        if (seq === catalogSeqRef.current) setCatalogLoading(false);
+        if (seq === catalogSeqRef.current) {
+          setCatalogLoading(false);
+          setCatalogProgress((prev) => ({ ...prev, loading: false, pendingLabels: [] }));
+        }
       }
     },
     [rpcCall]
+  );
+
+  const describeCatalogObject = useCallback(
+    async (objectName: string): Promise<D360ObjectSummary | null> => {
+      if (!activeOrgKey || !activeDataspace || dataspacePhase !== 'ready') return null;
+      const scopeKey = `${activeOrgKey}::${activeDataspace}`;
+      try {
+        const described = await rpcCall<D360ObjectSummary>('catalog.describe', {
+          orgKey: activeOrgKey,
+          dataspace: activeDataspace,
+          objectName
+        });
+        if (!described || !described.name) return null;
+        setCatalogState((prev) => {
+          if (prev.scopeKey !== scopeKey || !prev.data) return prev;
+          return {
+            scopeKey,
+            data: {
+              ...prev.data,
+              objects: mergeCatalogObjects(prev.data.objects, [described])
+            }
+          };
+        });
+        return described;
+      } catch {
+        // Non-fatal: full metadata section may still populate fields or object may have none.
+        return null;
+      }
+    },
+    [activeOrgKey, activeDataspace, dataspacePhase, rpcCall]
   );
 
   const loadGraphs = useCallback(
@@ -183,40 +404,9 @@ export function useD360ProjectData(
     [rpcCall]
   );
 
-  // Load org-level Data Spaces only when the active org changes.
+  // Step 2: Only load Data Graphs AFTER Data Space context is ready.
   useEffect(() => {
-    const seq = ++dsSeqRef.current;
-    if (!activeOrgKey || cliUnavailable) {
-      setDataspacesState({ orgKey: null, items: DEFAULT_DATASPACES });
-      return () => {
-        dsSeqRef.current++;
-      };
-    }
-    void rpcCall<DataSpaceInfo[]>('dataspaces.list', { orgKey: activeOrgKey })
-      .then((list) => {
-        if (seq !== dsSeqRef.current) return;
-        const validList = list.length > 0 ? list : DEFAULT_DATASPACES;
-        setDataspacesState({ orgKey: activeOrgKey, items: validList });
-        if (!validList.some((s) => s.name === activeDataspace)) {
-          const fallbackDs = pickValidDataspace(validList, activeOrgInfo?.defaultDataspace);
-          if (fallbackDs !== activeDataspace) {
-            void bindProject(activeOrgKey, fallbackDs);
-          }
-        }
-      })
-      .catch((err) => {
-        if (seq !== dsSeqRef.current) return;
-        setDataspacesState({ orgKey: activeOrgKey, items: DEFAULT_DATASPACES });
-        setError(toErrorMessage(err));
-      });
-    return () => {
-      dsSeqRef.current++;
-    };
-  }, [activeOrgKey, cliUnavailable, rpcCall]);
-
-  // Load Data Graphs when org or dataspace changes.
-  useEffect(() => {
-    if (!activeOrgKey || cliUnavailable) {
+    if (!activeOrgKey || cliUnavailable || dataspacePhase !== 'ready' || !activeDataspace) {
       graphsSeqRef.current++;
       setGraphsState({ scopeKey: '', items: [] });
       setGraphsLoading(false);
@@ -226,21 +416,30 @@ export function useD360ProjectData(
     return () => {
       graphsSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, cliUnavailable, loadGraphs]);
+  }, [activeOrgKey, activeDataspace, dataspacePhase, cliUnavailable, loadGraphs]);
 
-  // Load schema catalog when org, dataspace, or unmapped-DMO visibility changes.
+  // Step 2: Only load Schema Catalog AFTER Data Space context is ready.
   useEffect(() => {
-    if (!activeOrgKey || cliUnavailable) {
+    if (!activeOrgKey || cliUnavailable || dataspacePhase !== 'ready' || !activeDataspace) {
       catalogSeqRef.current++;
       setCatalogState({ scopeKey: '', data: null });
       setCatalogLoading(false);
+      setCatalogProgress(IDLE_CATALOG_PROGRESS);
       return;
     }
     void loadCatalog(activeOrgKey, activeDataspace, false, showUnmappedDmos);
     return () => {
       catalogSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, showUnmappedDmos, cliUnavailable, loadCatalog]);
+  }, [activeOrgKey, activeDataspace, dataspacePhase, showUnmappedDmos, cliUnavailable, loadCatalog]);
+
+  const switchDataspace = useCallback(
+    async (nextDs: string, notice?: string) => {
+      if (!activeOrgKey) return;
+      await bindProject(activeOrgKey, nextDs, notice);
+    },
+    [activeOrgKey, bindProject]
+  );
 
   return {
     workbench,
@@ -250,21 +449,48 @@ export function useD360ProjectData(
     activeOrgKey,
     activeOrgInfo,
     activeDataspace,
+    activeDataspaceInfo: resolvedVerifiedSpace,
+    dataspacePhase,
+    dataspaceError,
+    dataspaceUnverified,
     apiVersion,
-    dataspaces: dataspacesState.orgKey === activeOrgKey ? dataspacesState.items : DEFAULT_DATASPACES,
+    dataspaces,
     catalog: catalogState.scopeKey === activeScopeKey ? catalogState.data : null,
     catalogLoading,
+    catalogProgress: catalogState.scopeKey === activeScopeKey || catalogLoading ? catalogProgress : IDLE_CATALOG_PROGRESS,
     showUnmappedDmos,
     setShowUnmappedDmos,
+    schemaSearch,
+    setSchemaSearch,
+    schemaKindFilter,
+    setSchemaKindFilter,
+    expandedSchemaObj,
+    setExpandedSchemaObj,
+    describeCatalogObject,
     graphs: graphsState.scopeKey === activeScopeKey ? graphsState.items : [],
     graphsLoading,
     error,
     setError,
+    contextNotice,
+    setContextNotice,
     loadWorkbench,
     loadOrgs,
     rescanOrgs,
     bindProject,
-    refreshCatalog: () => activeOrgKey && !cliUnavailable && void loadCatalog(activeOrgKey, activeDataspace, true, showUnmappedDmos),
-    refreshGraphs: () => activeOrgKey && !cliUnavailable && void loadGraphs(activeOrgKey, activeDataspace)
+    switchDataspace,
+    continueWithUnverifiedDataspace,
+    refreshDataspaces: () => {
+      if (activeOrgKey && !cliUnavailable) void loadDataspaces(activeOrgKey, true);
+    },
+    refreshCatalog: () => {
+      if (activeOrgKey && activeDataspace && dataspacePhase === 'ready' && !cliUnavailable) {
+        void loadCatalog(activeOrgKey, activeDataspace, true, showUnmappedDmos);
+      }
+    },
+    refreshGraphs: () => {
+      if (activeOrgKey && activeDataspace && dataspacePhase === 'ready' && !cliUnavailable) {
+        void loadGraphs(activeOrgKey, activeDataspace);
+      }
+    }
   };
 }

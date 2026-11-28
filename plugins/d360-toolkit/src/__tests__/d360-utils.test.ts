@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildDataGraphQueryPath,
+  buildStarterSql,
   diffJsonSnapshots,
   extractDataGraphRecords,
   formatRowsAsCsv,
   isValidApiVersion,
+  mergeCatalogObjects,
   normalizeDataGraphResult,
   stripLeadingSqlComments,
   truncateCellForAgent,
@@ -12,6 +14,75 @@ import {
 } from '../shared/d360-utils.ts';
 
 describe('d360-utils', () => {
+  describe('buildStarterSql', () => {
+    it('builds default, prefixed, unprefixed, and catalog-sampled starter SQL', () => {
+      expect(buildStarterSql('default')).toContain('FROM ssot__Individual__dlm');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea' })).toContain('FROM emea_Individual__dlm');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea_' })).toContain('FROM emea_Individual__dlm');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea', sampleObjectName: 'emea_Order__dlm' })).toContain(
+        'FROM emea_Order__dlm'
+      );
+      expect(buildStarterSql('retail')).toContain('Data Space: retail');
+    });
+  });
+
+  describe('mergeCatalogObjects', () => {
+    it('deduplicates case-insensitively, keeps richer fields and mapped flag, merges dataSpaces, and sorts by name', () => {
+      const merged = mergeCatalogObjects(
+        [
+          {
+            name: 'Web_Events__dll',
+            displayName: 'Web Events',
+            kind: 'dlo',
+            mapped: true,
+            totalRecords: 1200,
+            dataSpaces: ['retail'],
+            fields: [{ name: 'event_id__c', type: 'TEXT' }]
+          },
+          {
+            name: 'ssot__Individual__dlm',
+            displayName: 'ssot__Individual__dlm',
+            kind: 'dmo',
+            mapped: false,
+            dataSpaces: ['default'],
+            fields: []
+          }
+        ],
+        [
+          {
+            name: 'ssot__individual__dlm',
+            displayName: 'Individual',
+            kind: 'dmo',
+            mapped: true,
+            dataSpaces: ['retail'],
+            fields: [
+              { name: 'ssot__Id__c', type: 'TEXT', isPrimaryKey: true },
+              { name: 'ssot__FirstName__c', type: 'TEXT' }
+            ]
+          },
+          {
+            name: 'Customer_LTV__cio',
+            displayName: 'Customer LTV',
+            kind: 'ci',
+            mapped: true,
+            fields: [{ name: 'ltv__c', type: 'NUMBER' }]
+          }
+        ]
+      );
+
+      expect(merged.map((o) => o.name)).toEqual([
+        'Customer_LTV__cio',
+        'ssot__Individual__dlm',
+        'Web_Events__dll'
+      ]);
+      const ind = merged.find((o) => o.name === 'ssot__Individual__dlm')!;
+      expect(ind.mapped).toBe(true);
+      expect(ind.displayName).toBe('Individual');
+      expect(ind.fields).toHaveLength(2);
+      expect(ind.dataSpaces).toEqual(['default', 'retail']);
+    });
+  });
+
   describe('validateReadOnlySql & stripLeadingSqlComments', () => {
     it('strips nested leading line and block comments before checking the verb', () => {
       const sql = `
@@ -156,11 +227,12 @@ describe('d360-utils', () => {
       expect(extractDataGraphRecords('{"scalar":true}')).toEqual([{ scalar: true }]);
     });
 
-    it('adds a warning when a Real-Time Data Graph payload exceeds 200 KB', () => {
+    it('adds a warning when a Real-Time Data Graph payload exceeds 200 KB and propagates dataspacePrefix', () => {
       const res = normalizeDataGraphResult({
         graphEntityName: 'RT_Profile',
         graphType: 'real-time',
-        dataspace: 'default',
+        dataspace: 'sales_emea',
+        dataspacePrefix: 'emea',
         requestPath: '/services/data/v65.0/ssot/data-graphs/data/RT_Profile/1',
         rawResponse: { data: [{ jsonBlob: '{"id":"1"}' }] },
         latencyMs: 42,
@@ -169,6 +241,7 @@ describe('d360-utils', () => {
         warnings: []
       });
       expect(res.records).toEqual([{ id: '1' }]);
+      expect(res.dataspacePrefix).toBe('emea');
       expect(res.warnings.some((w) => w.includes('200 KB'))).toBe(true);
     });
   });
