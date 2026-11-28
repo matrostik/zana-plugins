@@ -56,6 +56,11 @@ function createFakeTransport(
     async loginOrg() {
       return defaultOrgs;
     },
+    async logoutOrg({ orgKey }: { orgKey: string }) {
+      const idx = defaultOrgs.findIndex((o) => o.alias === orgKey || o.username === orgKey);
+      if (idx >= 0) defaultOrgs.splice(idx, 1);
+      return defaultOrgs;
+    },
     async request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
       calls.push({ orgKey, req });
       return (await handler(orgKey, req)) as ConnectResponse<T>;
@@ -651,5 +656,26 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     await expect(
       host.callRpc("graphs.refresh", { orgKey: "d360-uat", graphApiName: "../bad" })
     ).rejects.toThrow(/Invalid Data Graph API name/i);
+  });
+  it('disconnects an org via orgs.disconnect and clears matching project binding and org metadata', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-disc', name: 'Disc Proj' }]
+    });
+    const transport = createFakeTransport(() => ok({ dataSpaces: [{ name: 'default', label: 'Default' }] }));
+    await createPlugin(host.zcc, { transport });
+
+    await host.callRpc('orgs.list', { projectId: 'proj-disc' });
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-disc', orgKey: 'd360-uat', dataspace: 'retail' });
+    await host.callRpc('orgs.setPrefs', { orgKey: 'd360-uat', apiVersion: 'v66.0', defaultDataspace: 'retail' });
+
+    const remaining = await host.callRpc<SfOrgSummary[]>('orgs.disconnect', {
+      orgKey: 'd360-uat',
+      projectId: 'proj-disc'
+    });
+    expect(remaining.map((o) => o.alias)).toEqual(['d360-prod']);
+
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-disc' });
+    expect(wb.binding.orgKey).toBeNull();
+    expect(wb.binding.dataspace).toBe('default');
   });
 });

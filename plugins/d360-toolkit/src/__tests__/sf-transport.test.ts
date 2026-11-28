@@ -367,4 +367,26 @@ describe('SfSessionTransport', () => {
       transport.request('new-org', { method: 'GET', path: '/services/data/v65.0/ssot/metadata' })
     ).rejects.toThrow(/MALFORMED_QUERY: Unexpected token/);
   });
+it('supports logoutOrg and validates orgKey', async () => {
+    let remaining = [{ alias: 'old-uat', username: 'u@uat.example.com', isSandbox: true }];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'logout') {
+        expect(args).toEqual(['org', 'logout', '--target-org', 'old-uat', '--no-prompt', '--json']);
+        remaining = [];
+        return { exitCode: 0, stdout: '{}', stderr: '' };
+      }
+      if (args[0] === 'org' && args[1] === 'list') {
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: { sandboxes: remaining } }) };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'fail' };
+    });
+
+    const transport = new SfSessionTransport({ runner });
+    await expect(transport.logoutOrg({ orgKey: '' })).rejects.toThrow(/required/i);
+    await expect(transport.logoutOrg({ orgKey: '--all' })).rejects.toThrow(/Invalid target/i);
+    await expect(transport.logoutOrg({ orgKey: 'bad key' })).rejects.toThrow(/Invalid target/i);
+
+    const orgsAfter = await transport.logoutOrg({ orgKey: 'old-uat' });
+    expect(orgsAfter).toEqual([]);
+  });
 });

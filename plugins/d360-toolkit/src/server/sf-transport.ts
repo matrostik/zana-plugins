@@ -54,6 +54,7 @@ export interface ConnectResponse<T = unknown> {
 export interface SfTransport {
   listOrgs(cwd?: string): Promise<SfOrgSummary[]>;
   loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]>;
+  logoutOrg(options: { orgKey: string; cwd?: string }): Promise<SfOrgSummary[]>;
   request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>>;
   detectProjectDefaultOrg(projectPath: string | null): string | null;
   clearSessionCache(orgKey?: string): void;
@@ -518,6 +519,26 @@ export class SfSessionTransport implements SfTransport {
     });
     if (res.exitCode !== 0) {
       throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Salesforce CLI web login failed.'));
+    }
+    this.clearSessionCache();
+    return this.listOrgs(options.cwd);
+  }
+
+  async logoutOrg(options: { orgKey: string; cwd?: string }): Promise<SfOrgSummary[]> {
+    const orgKey = options.orgKey.trim();
+    if (!orgKey) {
+      throw new Error('Target Salesforce org is required.');
+    }
+    if (orgKey.startsWith('-') || /[\s\x00-\x1f]/.test(orgKey)) {
+      throw new Error('Invalid target Salesforce org identifier.');
+    }
+    const res = await this.runner(
+      this.sfExecutable(),
+      ['org', 'logout', '--target-org', orgKey, '--no-prompt', '--json'],
+      { cwd: options.cwd }
+    );
+    if (res.exitCode !== 0) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, `Failed to disconnect org "${orgKey}".`));
     }
     this.clearSessionCache();
     return this.listOrgs(options.cwd);

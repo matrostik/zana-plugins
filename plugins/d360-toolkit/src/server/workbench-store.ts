@@ -193,6 +193,17 @@ export class WorkbenchStore {
     return { projectId: binding.projectId, orgKey: binding.orgKey, dataspace };
   }
 
+  clearOrgConnectionData(orgKeys: readonly string[]): void {
+    const keys = Array.from(new Set(orgKeys.map((k) => k.trim()).filter(Boolean)));
+    if (keys.length === 0) return;
+    const placeholders = keys.map(() => '?').join(', ');
+    this.db
+      .prepare(`UPDATE project_bindings SET org_key = NULL, dataspace = ? WHERE org_key IN (${placeholders})`)
+      .run(DEFAULT_DATASPACE, ...keys);
+    this.db.prepare(`DELETE FROM org_prefs WHERE org_key IN (${placeholders})`).run(...keys);
+    this.db.prepare(`DELETE FROM schema_cache WHERE org_key IN (${placeholders})`).run(...keys);
+  }
+
   getCachedCatalog(orgKey: string, dataspace: string): SchemaCatalog | null {
     const row = this.db
       .prepare(

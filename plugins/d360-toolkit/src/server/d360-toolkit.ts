@@ -578,6 +578,24 @@ export class D360Toolkit {
     return this.listOrgs(input.projectId);
   }
 
+  async disconnectOrg(input: { orgKey: string; projectId?: string }): Promise<SfOrgSummary[]> {
+    const orgKey = input.orgKey.trim();
+    if (!orgKey) {
+      throw new Error('Target Salesforce org is required.');
+    }
+    const project = input.projectId ? await this.resolveProject(input.projectId) : null;
+    const relatedKeys = this.knownOrgKeys.get(orgKey) ?? [orgKey];
+    await this.transport.logoutOrg({
+      orgKey,
+      cwd: project?.path ?? undefined
+    });
+    this.store.clearOrgConnectionData(relatedKeys);
+    for (const k of relatedKeys) {
+      this.knownOrgKeys.delete(k);
+    }
+    return this.listOrgs(input.projectId);
+  }
+
   setOrgPrefs(input: {
     orgKey: string;
     apiVersion?: string;

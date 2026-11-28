@@ -82,6 +82,8 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
   const { projectId, projectName, projectPath, binding, cliStatus, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
   const cliUnavailable = cliStatus?.available === false;
 
+  const [removingOrgKey, setRemovingOrgKey] = useState<string | null>(null);
+
   const updateOrgPref = async (org: SfOrgSummary, patch: { apiVersion?: string; isProdOverride?: boolean }) => {
     const key = org.alias ?? org.username;
     try {
@@ -89,6 +91,20 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
       onRescanOrgs();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const removeOrg = async (org: SfOrgSummary) => {
+    const key = org.alias ?? org.username;
+    setRemovingOrgKey(key);
+    onError(null);
+    try {
+      await rpcCall('orgs.disconnect', { orgKey: key, projectId });
+      onRescanOrgs();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemovingOrgKey(null);
     }
   };
 
@@ -145,9 +161,11 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
           <ProjectOrgsTable
             orgs={orgs}
             binding={binding}
+            removingOrgKey={removingOrgKey}
             onBindOrg={onBindOrg}
             onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
             onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+            onRemoveOrg={removeOrg}
           />
         )}
       </div>
@@ -253,13 +271,16 @@ function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
   );
 }
 
-function ProjectOrgRow({ org, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
+function ProjectOrgRow({ org, binding, removing, onBindOrg, onToggleProd, onApiVersionChange, onRemoveOrg }: {
   org: SfOrgSummary;
   binding: ProjectOrgBinding | null;
+  removing: boolean;
   onBindOrg: (orgKey: string, dataspace: string) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const key = org.alias ?? org.username;
   const isActive = binding?.orgKey === key || binding?.orgKey === org.username;
   return (
@@ -273,8 +294,45 @@ function ProjectOrgRow({ org, binding, onBindOrg, onToggleProd, onApiVersionChan
         {isActive ? (
           <span className="d360-badge d360-badge-rt">Active for Project</span>
         ) : (
-          <button className="d360-btn d360-btn-sm" onClick={() => onBindOrg(key, org.defaultDataspace)}>
+          <button className="d360-btn d360-btn-sm" disabled={removing} onClick={() => onBindOrg(key, org.defaultDataspace)}>
             Use for Project
+          </button>
+        )}
+      </td>
+      <td>
+        {confirmingRemove ? (
+          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm d360-btn-danger"
+              aria-label={`Confirm remove ${key}`}
+              disabled={removing}
+              onClick={() => {
+                setConfirmingRemove(false);
+                void onRemoveOrg(org);
+              }}
+            >
+              {removing ? 'Removing…' : 'Confirm'}
+            </button>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm"
+              disabled={removing}
+              onClick={() => setConfirmingRemove(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="d360-btn d360-btn-sm d360-btn-danger"
+            aria-label={`Remove ${key}`}
+            title={`Disconnect ${key} from Salesforce CLI (sf org logout)`}
+            disabled={removing}
+            onClick={() => setConfirmingRemove(true)}
+          >
+            {removing ? 'Removing…' : 'Remove'}
           </button>
         )}
       </td>
@@ -282,12 +340,14 @@ function ProjectOrgRow({ org, binding, onBindOrg, onToggleProd, onApiVersionChan
   );
 }
 
-function ProjectOrgsTable({ orgs, binding, onBindOrg, onToggleProd, onApiVersionChange }: {
+function ProjectOrgsTable({ orgs, binding, removingOrgKey, onBindOrg, onToggleProd, onApiVersionChange, onRemoveOrg }: {
   orgs: SfOrgSummary[];
   binding: ProjectOrgBinding | null;
+  removingOrgKey: string | null;
   onBindOrg: (orgKey: string, dataspace: string) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
   if (orgs.length === 0) {
     return (
@@ -306,19 +366,25 @@ function ProjectOrgsTable({ orgs, binding, onBindOrg, onToggleProd, onApiVersion
           <th>Transport</th>
           <th>API Version</th>
           <th>Project Default</th>
+          <th>Connection</th>
         </tr>
       </thead>
       <tbody>
-        {orgs.map((org) => (
-          <ProjectOrgRow
-            key={org.username}
-            org={org}
-            binding={binding}
-            onBindOrg={onBindOrg}
-            onToggleProd={onToggleProd}
-            onApiVersionChange={onApiVersionChange}
-          />
-        ))}
+        {orgs.map((org) => {
+          const key = org.alias ?? org.username;
+          return (
+            <ProjectOrgRow
+              key={org.username}
+              org={org}
+              binding={binding}
+              removing={removingOrgKey === key}
+              onBindOrg={onBindOrg}
+              onToggleProd={onToggleProd}
+              onApiVersionChange={onApiVersionChange}
+              onRemoveOrg={onRemoveOrg}
+            />
+          );
+        })}
       </tbody>
     </table>
   );

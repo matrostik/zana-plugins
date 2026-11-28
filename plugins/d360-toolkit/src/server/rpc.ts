@@ -57,6 +57,14 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     });
   });
 
+  zcc.rpc.method('orgs.disconnect', async (args) => {
+    const p = asRecord(args);
+    return toolkit.disconnectOrg({
+      orgKey: requireString(p, 'orgKey'),
+      projectId: optionalString(p, 'projectId')
+    });
+  });
+
   zcc.rpc.method('orgs.setPrefs', (args) => {
     const p = asRecord(args);
     return toolkit.setOrgPrefs({

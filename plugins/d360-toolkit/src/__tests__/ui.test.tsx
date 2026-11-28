@@ -260,6 +260,7 @@ describe('D360 Toolkit frontend', () => {
         case 'workbench.deleteSavedQuery':
         case 'orgs.bindProject':
         case 'orgs.connect':
+        case 'orgs.disconnect':
         case 'orgs.setPrefs':
           return { ok: true };
         default:
@@ -718,5 +719,27 @@ describe('D360 Toolkit frontend', () => {
     expect(prodBtn.getAttribute('aria-pressed')).toBe('true');
     fireEvent.change(urlInput, { target: { value: 'https://test.salesforce.com' } });
     expect(sandboxBtn.getAttribute('aria-pressed')).toBe('true');
+  });
+  it('supports inline confirmation before removing an existing org connection', async () => {
+    render(<D360ProjectTab />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Project Org & Tools/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+
+    const removeBtn = await screen.findByRole('button', { name: 'Remove d360-uat' });
+    fireEvent.click(removeBtn);
+
+    // Cancel aborts removal without invoking orgs.disconnect
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mockRpcCall).not.toHaveBeenCalledWith('orgs.disconnect', expect.anything());
+
+    // Confirm triggers orgs.disconnect and rescans orgs
+    fireEvent.click(screen.getByRole('button', { name: 'Remove d360-uat' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm remove d360-uat' }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.disconnect', {
+        orgKey: 'd360-uat',
+        projectId: 'proj-1'
+      })
+    );
   });
 });
