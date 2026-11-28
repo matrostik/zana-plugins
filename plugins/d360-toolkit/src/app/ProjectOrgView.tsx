@@ -34,6 +34,50 @@ const AGENT_TOOLS = [
   }
 ];
 
+type OrgLoginPreset = 'production' | 'sandbox' | 'custom';
+
+const PROD_LOGIN_URL = 'https://login.salesforce.com';
+const SANDBOX_LOGIN_URL = 'https://test.salesforce.com';
+
+const ORG_LOGIN_PRESETS: ReadonlyArray<{
+  id: OrgLoginPreset;
+  label: string;
+  instanceUrl: string | null;
+  title: string;
+}> = [
+  {
+    id: 'production',
+    label: 'Production',
+    instanceUrl: PROD_LOGIN_URL,
+    title: `Production / Developer Edition (${PROD_LOGIN_URL})`
+  },
+  {
+    id: 'sandbox',
+    label: 'Sandbox',
+    instanceUrl: SANDBOX_LOGIN_URL,
+    title: `Sandbox org (${SANDBOX_LOGIN_URL})`
+  },
+  {
+    id: 'custom',
+    label: 'Custom Domain',
+    instanceUrl: null,
+    title: 'My Domain / custom Salesforce login URL (e.g. https://acme.my.salesforce.com)'
+  }
+];
+
+function inferPresetFromUrl(rawUrl: string): OrgLoginPreset | null {
+  const normalized = rawUrl.trim().replace(/\/+$/, '').toLowerCase();
+  if (normalized === PROD_LOGIN_URL) return 'production';
+  if (normalized === SANDBOX_LOGIN_URL) return 'sandbox';
+  return null;
+}
+
+function normalizeLoginUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes('://') || trimmed.startsWith('-')) return trimmed;
+  return `https://${trimmed}`;
+}
+
 export function ProjectOrgView(props: ProjectOrgViewProps) {
   const { projectId, projectName, projectPath, binding, cliStatus, orgs, orgsLoading, onRescanOrgs, onBindOrg, rpcCall, onError } = props;
   const cliUnavailable = cliStatus?.available === false;
@@ -287,21 +331,55 @@ function ConnectOrgForm({ projectId, disabled, rpcCall, onError, onRescanOrgs }:
   onError: ProjectOrgViewProps['onError'];
   onRescanOrgs: () => void;
 }) {
+  const [preset, setPreset] = useState<OrgLoginPreset>('production');
   const [loginAlias, setLoginAlias] = useState('');
-  const [loginUrl, setLoginUrl] = useState('');
+  const [loginUrl, setLoginUrl] = useState(PROD_LOGIN_URL);
   const [connecting, setConnecting] = useState(false);
 
+  const handleSelectPreset = (nextPreset: OrgLoginPreset) => {
+    setPreset(nextPreset);
+    onError(null);
+    if (nextPreset === 'production') {
+      setLoginUrl(PROD_LOGIN_URL);
+      return;
+    }
+    if (nextPreset === 'sandbox') {
+      setLoginUrl(SANDBOX_LOGIN_URL);
+      return;
+    }
+    if (inferPresetFromUrl(loginUrl) !== null) {
+      setLoginUrl('');
+    }
+  };
+
+  const handleUrlChange = (value: string) => {
+    setLoginUrl(value);
+    const matched = inferPresetFromUrl(value);
+    if (matched) {
+      setPreset(matched);
+    } else if (value.trim()) {
+      setPreset('custom');
+    }
+  };
+
   const handleConnect = async () => {
+    const trimmedUrl = loginUrl.trim();
+    if (preset === 'custom' && !trimmedUrl) {
+      onError('Enter a Custom Domain instance URL (e.g. https://your-domain.my.salesforce.com).');
+      return;
+    }
+    const resolvedUrl = trimmedUrl ? normalizeLoginUrl(trimmedUrl) : undefined;
     setConnecting(true);
     onError(null);
     try {
       await rpcCall('orgs.connect', {
         alias: loginAlias.trim() || undefined,
-        instanceUrl: loginUrl.trim() || undefined,
+        instanceUrl: resolvedUrl,
         projectId
       });
       setLoginAlias('');
-      setLoginUrl('');
+      setPreset('production');
+      setLoginUrl(PROD_LOGIN_URL);
       onRescanOrgs();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -311,25 +389,51 @@ function ConnectOrgForm({ projectId, disabled, rpcCall, onError, onRescanOrgs }:
   };
 
   return (
-    <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
-      <input
-        className="d360-input"
-        value={loginAlias}
-        disabled={disabled}
-        onChange={(e) => setLoginAlias(e.target.value)}
-        placeholder="Org alias (optional, e.g. d360-uat)"
-      />
-      <input
-        className="d360-input"
-        style={{ flex: 1, minWidth: 220 }}
-        value={loginUrl}
-        disabled={disabled}
-        onChange={(e) => setLoginUrl(e.target.value)}
-        placeholder="Instance URL (optional, e.g. https://test.salesforce.com)"
-      />
-      <button className="d360-btn d360-btn-primary" onClick={() => void handleConnect()} disabled={disabled || connecting}>
-        {connecting ? 'Waiting for Browser Login…' : '+ Connect Org (sf org login web)'}
-      </button>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <span className="d360-section-label">Org Preset</span>
+        <div className="d360-pills" role="group" aria-label="Org environment presets">
+          {ORG_LOGIN_PRESETS.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              className={`d360-pill ${preset === p.id ? 'active' : ''}`}
+              aria-pressed={preset === p.id}
+              title={p.title}
+              disabled={disabled || connecting}
+              onClick={() => handleSelectPreset(p.id)}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        <input
+          className="d360-input"
+          value={loginAlias}
+          disabled={disabled || connecting}
+          onChange={(e) => setLoginAlias(e.target.value)}
+          placeholder="Org alias (optional, e.g. d360-uat)"
+        />
+        <input
+          className="d360-input"
+          aria-label="Instance URL"
+          style={{ flex: 1, minWidth: 220 }}
+          value={loginUrl}
+          disabled={disabled || connecting}
+          onChange={(e) => handleUrlChange(e.target.value)}
+          placeholder={
+            preset === 'custom'
+              ? 'Custom Domain Instance URL (e.g. https://acme.my.salesforce.com)'
+              : 'Instance URL (e.g. https://login.salesforce.com or https://test.salesforce.com)'
+          }
+        />
+        <button className="d360-btn d360-btn-primary" onClick={() => void handleConnect()} disabled={disabled || connecting}>
+          {connecting ? 'Waiting for Browser Login…' : '+ Connect Org (sf org login web)'}
+        </button>
+      </div>
     </div>
   );
 }

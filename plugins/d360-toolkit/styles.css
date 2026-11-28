@@ -345,6 +345,11 @@
   border-color: var(--d360-accent);
 }
 
+.d360-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .d360-pills {
   display: flex;
   gap: 4px;
@@ -366,6 +371,11 @@
   color: var(--d360-accent);
   border-color: rgba(56, 189, 248, 0.35);
   font-weight: 600;
+}
+
+.d360-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .d360-scroll {

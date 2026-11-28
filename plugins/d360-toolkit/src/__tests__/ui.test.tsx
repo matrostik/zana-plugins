@@ -668,4 +668,55 @@ describe('D360 Toolkit frontend', () => {
       expect(mockRpcCall.mock.calls.filter(([m]) => m === "workbench.load").length).toBeGreaterThanOrEqual(2)
     );
   });
+  it('supports Production, Sandbox, and Custom Domain presets when connecting a new org', async () => {
+    render(<D360ProjectTab />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Project Org & Tools/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+
+    const prodBtn = screen.getByRole('button', { name: 'Production' });
+    const sandboxBtn = screen.getByRole('button', { name: 'Sandbox' });
+    const customBtn = screen.getByRole('button', { name: 'Custom Domain' });
+    const urlInput = screen.getByLabelText('Instance URL') as HTMLInputElement;
+
+    // Defaults to Production
+    expect(prodBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('https://login.salesforce.com');
+
+    // Switch to Sandbox preset
+    fireEvent.click(sandboxBtn);
+    expect(sandboxBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('https://test.salesforce.com');
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        'orgs.connect',
+        expect.objectContaining({ instanceUrl: 'https://test.salesforce.com' })
+      )
+    );
+
+    // Switch to Custom Domain: clears standard URL and validates non-empty URL
+    fireEvent.click(customBtn);
+    expect(customBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('');
+    const callsBefore = mockRpcCall.mock.calls.filter(([m]) => m === 'orgs.connect').length;
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    expect(await screen.findByText(/Enter a Custom Domain instance URL/i)).toBeTruthy();
+    expect(mockRpcCall.mock.calls.filter(([m]) => m === 'orgs.connect').length).toBe(callsBefore);
+
+    // Bare custom domain hostname is normalized to https://
+    fireEvent.change(urlInput, { target: { value: 'acme.my.salesforce.com' } });
+    fireEvent.change(screen.getByPlaceholderText(/Org alias/i), { target: { value: 'acme-custom' } });
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        'orgs.connect',
+        expect.objectContaining({ alias: 'acme-custom', instanceUrl: 'https://acme.my.salesforce.com' })
+      )
+    );
+
+    // Resets back to Production after connecting, and typing sandbox URL syncs Sandbox preset
+    expect(prodBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(urlInput, { target: { value: 'https://test.salesforce.com' } });
+    expect(sandboxBtn.getAttribute('aria-pressed')).toBe('true');
+  });
 });
