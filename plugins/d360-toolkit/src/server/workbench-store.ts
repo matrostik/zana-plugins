@@ -11,6 +11,7 @@ import {
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
+  type SqlExecutionResult,
   type SqlQueryStatusState,
   type SqlTabRecord
 } from '../shared/types.ts';
@@ -81,7 +82,10 @@ const MIGRATIONS: readonly string[] = [
     no_cache INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_graph_presets_project ON graph_presets(project_id, created_at DESC)`
+  `CREATE INDEX IF NOT EXISTS idx_graph_presets_project ON graph_presets(project_id, created_at DESC)`,
+  `ALTER TABLE query_history ADD COLUMN query_id TEXT`,
+  `CREATE INDEX IF NOT EXISTS idx_query_history_pending
+     ON query_history(org_key, dataspace, query_id) WHERE status IN ('PENDING', 'RUNNING')`
 ];
 
 const DEFAULT_STARTER_SQL = `-- Data 360 SQL Workbench
@@ -260,16 +264,18 @@ export class WorkbenchStore {
   saveTab(input: { id?: string; projectId: string; title: string; sql: string }): SqlTabRecord {
     const id = input.id?.trim() || `tab_${randomUUID()}`;
     const updatedAt = this.now();
-    this.db
+    const { changes } = this.db
       .prepare(
         `INSERT INTO sql_tabs (id, project_id, title, sql, updated_at)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            sql = excluded.sql,
-           updated_at = excluded.updated_at`
+           updated_at = excluded.updated_at
+         WHERE sql_tabs.project_id = excluded.project_id`
       )
       .run(id, input.projectId, input.title.trim() || 'Untitled.sql', input.sql, updatedAt);
+    if (changes === 0) throw new Error('This record belongs to another project.');
     return { id, projectId: input.projectId, title: input.title.trim() || 'Untitled.sql', sql: input.sql, updatedAt };
   }
 
@@ -309,7 +315,7 @@ export class WorkbenchStore {
     const now = this.now();
     const dataspace = input.dataspace?.trim() || DEFAULT_DATASPACE;
     const title = input.title.trim() || 'Saved Query';
-    this.db
+    const { changes } = this.db
       .prepare(
         `INSERT INTO saved_queries (id, project_id, title, sql, dataspace, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -317,9 +323,11 @@ export class WorkbenchStore {
            title = excluded.title,
            sql = excluded.sql,
            dataspace = excluded.dataspace,
-           updated_at = excluded.updated_at`
+           updated_at = excluded.updated_at
+         WHERE saved_queries.project_id = excluded.project_id`
       )
       .run(id, input.projectId, title, input.sql, dataspace, now, now);
+    if (changes === 0) throw new Error('This record belongs to another project.');
     return { id, projectId: input.projectId, title, sql: input.sql, dataspace, createdAt: now, updatedAt: now };
   }
 
@@ -336,13 +344,13 @@ export class WorkbenchStore {
     rowCount: number;
     latencyMs: number;
     error?: string;
-  }): QueryHistoryRecord {
+  }, queryId?: string): QueryHistoryRecord {
     const id = `hist_${randomUUID()}`;
     const executedAt = this.now();
     this.db
       .prepare(
-        `INSERT INTO query_history (id, project_id, org_key, dataspace, sql, status, row_count, latency_ms, executed_at, error)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO query_history (id, project_id, org_key, dataspace, sql, status, row_count, latency_ms, executed_at, error, query_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         id,
@@ -354,7 +362,8 @@ export class WorkbenchStore {
         entry.rowCount,
         entry.latencyMs,
         executedAt,
-        entry.error ?? null
+        entry.error ?? null,
+        queryId ?? null
       );
 
     // Keep history bounded per project.
@@ -369,6 +378,30 @@ export class WorkbenchStore {
       .run(entry.projectId, entry.projectId, MAX_HISTORY_ENTRIES);
 
     return { id, ...entry, executedAt };
+  }
+
+  finishQueryHistory(
+    orgKey: string,
+    dataspace: string,
+    queryId: string,
+    result: Pick<SqlExecutionResult, 'status' | 'totalRowCount' | 'returnedRowCount' | 'latencyMs' | 'error'>
+  ): void {
+    this.db
+      .prepare(
+        `UPDATE query_history
+         SET status = ?, row_count = ?, latency_ms = MAX(latency_ms, ?, ? - executed_at), error = ?
+         WHERE org_key = ? AND dataspace = ? AND query_id = ? AND status IN ('PENDING', 'RUNNING')`
+      )
+      .run(
+        result.status,
+        result.totalRowCount ?? result.returnedRowCount,
+        result.latencyMs,
+        this.now(),
+        result.error ?? null,
+        orgKey,
+        dataspace,
+        queryId
+      );
   }
 
   listHistory(projectId: string, limit = 50): QueryHistoryRecord[] {
@@ -471,7 +504,7 @@ export class WorkbenchStore {
     const id = input.id?.trim() || `dgp_${randomUUID()}`;
     const createdAt = this.now();
     const lookupKeys = input.lookupKeys ?? [];
-    this.db
+    const { changes } = this.db
       .prepare(
         `INSERT INTO graph_presets (
            id, project_id, name, graph_entity_name, dataspace, mode, record_id,
@@ -487,7 +520,8 @@ export class WorkbenchStore {
            fields = excluded.fields,
            filters = excluded.filters,
            live = excluded.live,
-           no_cache = excluded.no_cache`
+           no_cache = excluded.no_cache
+         WHERE graph_presets.project_id = excluded.project_id`
       )
       .run(
         id,
@@ -504,6 +538,7 @@ export class WorkbenchStore {
         input.noCache === false ? 0 : 1,
         createdAt
       );
+    if (changes === 0) throw new Error('This record belongs to another project.');
     return {
       id,
       projectId: input.projectId,

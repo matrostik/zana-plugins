@@ -53,13 +53,21 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
-  const registerTool = (def: ToolRegistration) => {
-    zcc.agents.registerTool(def);
-  };
+async function resolveOrgAndDataspace(
+  toolkit: D360Toolkit,
+  projectId: string | undefined,
+  input: { org?: unknown; dataspace?: unknown }
+) {
+  const resolved = await toolkit.resolveOrgForProject(
+    projectId,
+    typeof input.org === 'string' ? input.org : undefined
+  );
+  const dataspace = typeof input.dataspace === 'string' ? input.dataspace.trim() : '';
+  return { orgKey: resolved.orgKey, dataspace: dataspace || resolved.dataspace };
+}
 
-  // 1. Read-only: List active D360 objects, Data Spaces, and Data Graphs
-  registerTool({
+function listObjectsTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
     name: 'd360_list_objects',
     description:
       'List active Salesforce Data 360 objects (DMOs, DLOs, Calculated Insights), Data Graphs, and Data Spaces for the active project org (read-only).',
@@ -83,30 +91,26 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
     },
     async execute(rawInput, ctx) {
       const input = (rawInput ?? {}) as Record<string, unknown>;
-      const resolved = await toolkit.resolveOrgForProject(
-        ctx?.projectId,
-        typeof input.org === 'string' ? input.org : undefined
-      );
-      const ds = typeof input.dataspace === 'string' && input.dataspace.trim() ? input.dataspace.trim() : resolved.dataspace;
+      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
       const kind = typeof input.kind === 'string' ? input.kind : 'all';
       const search = typeof input.search === 'string' ? input.search.trim().toLowerCase() : '';
 
       if (kind === 'dataspaces') {
-        const dataspaces = await toolkit.listDataSpaces(resolved.orgKey);
-        return { org: resolved.orgKey, dataspaces };
+        const dataspaces = await toolkit.listDataSpaces(orgKey);
+        return { org: orgKey, dataspaces };
       }
 
       if (kind === 'graphs') {
-        const graphs = await toolkit.listDataGraphs(resolved.orgKey, ds);
+        const graphs = await toolkit.listDataGraphs(orgKey, ds);
         const filtered = search
           ? graphs.filter((g) => g.apiName.toLowerCase().includes(search) || g.entityName.toLowerCase().includes(search))
           : graphs;
-        return { org: resolved.orgKey, dataspace: ds, graphs: filtered };
+        return { org: orgKey, dataspace: ds, graphs: filtered };
       }
 
       const [catalog, graphs] = await Promise.all([
-        toolkit.getCatalog(resolved.orgKey, ds, { refresh: Boolean(input.refresh) }),
-        kind === 'all' ? toolkit.listDataGraphs(resolved.orgKey, ds).catch(() => []) : Promise.resolve([])
+        toolkit.getCatalog(orgKey, ds, { refresh: Boolean(input.refresh) }),
+        kind === 'all' ? toolkit.listDataGraphs(orgKey, ds).catch(() => []) : Promise.resolve([])
       ]);
 
       const objects = catalog.objects
@@ -122,7 +126,7 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
         }));
 
       return {
-        org: resolved.orgKey,
+        org: orgKey,
         dataspace: ds,
         cachedAt: catalog.cachedAt,
         objects,
@@ -138,10 +142,11 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
           : {})
       };
     }
-  });
+  };
+}
 
-  // 2. Read-only: Describe a DMO, DLO, CI, or Data Graph
-  registerTool({
+function describeObjectTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
     name: 'd360_describe_object',
     description:
       'Describe fields, data types, keys, or nested Data Graph structure for a Salesforce Data 360 DMO, DLO, Calculated Insight, or Data Graph (read-only).',
@@ -163,32 +168,29 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const objectName = typeof input.objectName === 'string' ? input.objectName.trim() : '';
       if (!objectName) throw new Error('objectName is required.');
-      const resolved = await toolkit.resolveOrgForProject(
-        ctx?.projectId,
-        typeof input.org === 'string' ? input.org : undefined
-      );
-      const ds = typeof input.dataspace === 'string' && input.dataspace.trim() ? input.dataspace.trim() : resolved.dataspace;
+      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
 
       if (input.isDataGraph) {
-        const graphs = await toolkit.listDataGraphs(resolved.orgKey, ds);
+        const graphs = await toolkit.listDataGraphs(orgKey, ds);
         const match = graphs.find(
           (g) =>
             g.apiName.toLowerCase() === objectName.toLowerCase() ||
             g.entityName.toLowerCase() === objectName.toLowerCase()
         );
         if (!match) {
-          throw new Error(`Data Graph "${objectName}" was not found in org "${resolved.orgKey}" (${ds}).`);
+          throw new Error(`Data Graph "${objectName}" was not found in org "${orgKey}" (${ds}).`);
         }
-        return { org: resolved.orgKey, dataspace: ds, dataGraph: match };
+        return { org: orgKey, dataspace: ds, dataGraph: match };
       }
 
-      const schema = await toolkit.describeObject(resolved.orgKey, ds, objectName);
-      return { org: resolved.orgKey, dataspace: ds, object: schema };
+      const schema = await toolkit.describeObject(orgKey, ds, objectName);
+      return { org: orgKey, dataspace: ds, object: schema };
     }
-  });
+  };
+}
 
-  // 3. Read-only: Run Data 360 SQL (strictly capped at 50 default / 200 max rows)
-  registerTool({
+function querySqlTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
     name: 'd360_query_sql',
     description:
       `Run a read-only Salesforce Data 360 SQL query against DLOs, DMOs, Calculated Insights, or Unified objects. Capped at ${AGENT_SQL_DEFAULT_ROWS} default / ${AGENT_SQL_MAX_ROWS} max rows.`,
@@ -212,15 +214,11 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
     async execute(rawInput, ctx) {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const sql = typeof input.sql === 'string' ? input.sql : '';
-      const resolved = await toolkit.resolveOrgForProject(
-        ctx?.projectId,
-        typeof input.org === 'string' ? input.org : undefined
-      );
-      const ds = typeof input.dataspace === 'string' && input.dataspace.trim() ? input.dataspace.trim() : resolved.dataspace;
+      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
       const maxRows = typeof input.maxRows === 'number' ? input.maxRows : AGENT_SQL_DEFAULT_ROWS;
 
       return toolkit.executeSqlToCompletion({
-        orgKey: resolved.orgKey,
+        orgKey: orgKey,
         dataspace: ds,
         sql,
         caller: 'agent',
@@ -228,10 +226,11 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
         projectId: ctx?.projectId
       });
     }
-  });
+  };
+}
 
-  // 4. Read-only: Query Real-Time or Standard Data Graph
-  registerTool({
+function queryDataGraphTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
     name: 'd360_query_data_graph',
     description:
       'Query a Salesforce Data 360 Real-Time or Standard Data Graph by Primary Key ID or lookupKeys (read-only).',
@@ -261,18 +260,14 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
     async execute(rawInput, ctx) {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const graphEntityName = typeof input.graphEntityName === 'string' ? input.graphEntityName.trim() : '';
-      const resolved = await toolkit.resolveOrgForProject(
-        ctx?.projectId,
-        typeof input.org === 'string' ? input.org : undefined
-      );
-      const ds = typeof input.dataspace === 'string' && input.dataspace.trim() ? input.dataspace.trim() : resolved.dataspace;
+      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
       const recordId = typeof input.recordId === 'string' && input.recordId.trim() ? input.recordId.trim() : undefined;
       const lookupKeysRaw = Array.isArray(input.lookupKeys) ? input.lookupKeys : [];
       const lookupKeys = lookupKeysRaw
         .filter((k): k is string => typeof k === 'string')
         .map(parseLookupPair);
 
-      return toolkit.queryDataGraph(resolved.orgKey, {
+      return toolkit.queryDataGraph(orgKey, {
         graphEntityName,
         graphType: input.graphType === 'real-time' ? 'real-time' : 'standard',
         dataspace: ds,
@@ -284,9 +279,64 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
         noCache: Boolean(input.noCache)
       });
     }
-  });
+  };
+}
 
-  // CLI: `zcc d360 <orgs|query|graph>`
+async function runOrgsCommand(toolkit: D360Toolkit, projectId: string | undefined): Promise<CliResult> {
+  const orgs = await toolkit.listOrgs(projectId);
+  return { exitCode: 0, stdout: JSON.stringify({ orgs }, null, 2) + '\n' };
+}
+
+async function runQueryCommand(toolkit: D360Toolkit, projectId: string | undefined, rest: readonly string[]): Promise<CliResult> {
+  const sql = parseFlag(rest, '--sql');
+  if (!sql) return { exitCode: 1, stderr: 'Missing required --sql "<SQL>" flag.\n' };
+  const { orgKey, dataspace } = await resolveOrgAndDataspace(toolkit, projectId, {
+    org: parseFlag(rest, '--org'),
+    dataspace: parseFlag(rest, '--dataspace')
+  });
+  const limitStr = parseFlag(rest, '--limit');
+  const maxRows = limitStr ? Number.parseInt(limitStr, 10) : AGENT_SQL_DEFAULT_ROWS;
+  const res = await toolkit.executeSqlToCompletion({
+    orgKey,
+    dataspace,
+    sql,
+    caller: 'cli',
+    maxRows: Number.isFinite(maxRows) ? maxRows : AGENT_SQL_DEFAULT_ROWS,
+    projectId
+  });
+  return { exitCode: 0, stdout: JSON.stringify(res, null, 2) + '\n' };
+}
+
+async function runGraphCommand(toolkit: D360Toolkit, projectId: string | undefined, rest: readonly string[]): Promise<CliResult> {
+  const graphEntityName = rest.find((t) => !t.startsWith('--'));
+  if (!graphEntityName) return { exitCode: 1, stderr: 'Missing <graphEntityName> argument.\n' };
+  const { orgKey, dataspace } = await resolveOrgAndDataspace(toolkit, projectId, {
+    org: parseFlag(rest, '--org'),
+    dataspace: parseFlag(rest, '--dataspace')
+  });
+  const recordId = parseFlag(rest, '--id');
+  const lookups = parseAllFlags(rest, '--lookup').map(parseLookupPair);
+  const isRt = rest.includes('--rt');
+  const res = await toolkit.queryDataGraph(orgKey, {
+    graphEntityName,
+    graphType: isRt ? 'real-time' : 'standard',
+    dataspace,
+    mode: recordId ? 'id' : 'lookup',
+    recordId,
+    lookupKeys: lookups,
+    fields: parseFlag(rest, '--fields'),
+    filters: parseFlag(rest, '--filters'),
+    noCache: rest.includes('--no-cache')
+  });
+  return { exitCode: 0, stdout: JSON.stringify(res, null, 2) + '\n' };
+}
+
+export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
+  zcc.agents.registerTool(listObjectsTool(toolkit));
+  zcc.agents.registerTool(describeObjectTool(toolkit));
+  zcc.agents.registerTool(querySqlTool(toolkit));
+  zcc.agents.registerTool(queryDataGraphTool(toolkit));
+
   zcc.cli.register({
     name: 'd360',
     summary: 'Salesforce Data 360 Toolkit CLI (orgs, SQL queries, and Real-Time Data Graphs)',
@@ -313,48 +363,9 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
             stdout: 'Usage: zcc d360 <orgs|query|graph> [options]\n'
           };
         }
-        if (sub === 'orgs') {
-          const orgs = await toolkit.listOrgs(ctx.projectId);
-          return { exitCode: 0, stdout: JSON.stringify({ orgs }, null, 2) + '\n' };
-        }
-        if (sub === 'query') {
-          const sql = parseFlag(rest, '--sql');
-          if (!sql) return { exitCode: 1, stderr: 'Missing required --sql "<SQL>" flag.\n' };
-          const resolved = await toolkit.resolveOrgForProject(ctx.projectId, parseFlag(rest, '--org'));
-          const ds = parseFlag(rest, '--dataspace') ?? resolved.dataspace;
-          const limitStr = parseFlag(rest, '--limit');
-          const maxRows = limitStr ? Number.parseInt(limitStr, 10) : AGENT_SQL_DEFAULT_ROWS;
-          const res = await toolkit.executeSqlToCompletion({
-            orgKey: resolved.orgKey,
-            dataspace: ds,
-            sql,
-            caller: 'cli',
-            maxRows: Number.isFinite(maxRows) ? maxRows : AGENT_SQL_DEFAULT_ROWS,
-            projectId: ctx.projectId
-          });
-          return { exitCode: 0, stdout: JSON.stringify(res, null, 2) + '\n' };
-        }
-        if (sub === 'graph') {
-          const graphEntityName = rest.find((t) => !t.startsWith('--'));
-          if (!graphEntityName) return { exitCode: 1, stderr: 'Missing <graphEntityName> argument.\n' };
-          const resolved = await toolkit.resolveOrgForProject(ctx.projectId, parseFlag(rest, '--org'));
-          const ds = parseFlag(rest, '--dataspace') ?? resolved.dataspace;
-          const recordId = parseFlag(rest, '--id');
-          const lookups = parseAllFlags(rest, '--lookup').map(parseLookupPair);
-          const isRt = rest.includes('--rt');
-          const res = await toolkit.queryDataGraph(resolved.orgKey, {
-            graphEntityName,
-            graphType: isRt ? 'real-time' : 'standard',
-            dataspace: ds,
-            mode: recordId ? 'id' : 'lookup',
-            recordId,
-            lookupKeys: lookups,
-            fields: parseFlag(rest, '--fields'),
-            filters: parseFlag(rest, '--filters'),
-            noCache: rest.includes('--no-cache')
-          });
-          return { exitCode: 0, stdout: JSON.stringify(res, null, 2) + '\n' };
-        }
+        if (sub === 'orgs') return await runOrgsCommand(toolkit, ctx.projectId);
+        if (sub === 'query') return await runQueryCommand(toolkit, ctx.projectId, rest);
+        if (sub === 'graph') return await runGraphCommand(toolkit, ctx.projectId, rest);
         return { exitCode: 1, stderr: `Unknown subcommand "${sub}". Expected orgs, query, or graph.\n` };
       } catch (err) {
         return { exitCode: 1, stderr: `${formatError(err)}\n` };

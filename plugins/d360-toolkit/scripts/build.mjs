@@ -19,7 +19,17 @@ function resolveEsbuild() {
 
 const esbuild = resolveEsbuild();
 const pkg = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf8'));
-const pluginVersion = pkg.version || '0.1.0';
+const pluginVersion = pkg.version;
+const pluginId = pkg.name.split('/').at(-1);
+const { zcc: zccEngine, zccPluginSdk: sdkEngine } = pkg.engines;
+const zccVersion = minimumEngineVersion(zccEngine);
+const sdkVersion = minimumEngineVersion(sdkEngine);
+
+function minimumEngineVersion(range) {
+  const version = /^(?:>=)?(\d+\.\d+\.\d+)$/.exec(range)?.[1];
+  if (!version) throw new Error('Expected a version or minimum version in package.json engines: ' + range);
+  return version;
+}
 
 const NODE_ESM_REQUIRE_BANNER = [
   'import { createRequire as __createRequire } from "node:module";',
@@ -124,11 +134,11 @@ function normalizeLocalEolPlugin() {
 function writeArtifactMetadata(filePath) {
   const meta = {
     sdkMajor: 1,
-    sdkVersion: '0.1.0',
+    sdkVersion,
     artifactFormatVersion: 1,
-    pluginId: 'd360-toolkit',
+    pluginId,
     pluginVersion,
-    builtWith: { zccVersion: '1.0.0', pluginSdkVersion: '0.1.0' }
+    builtWith: { zccVersion, pluginSdkVersion: sdkVersion }
   };
   writeFileSync(filePath, JSON.stringify(meta, null, 2) + '\n', 'utf8');
 }

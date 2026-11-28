@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, delimiter, dirname, extname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import {
   DEFAULT_API_VERSION,
@@ -76,16 +76,63 @@ const DEFAULT_TOKEN_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_CLI_TIMEOUT_MS = 45_000;
 const LOGIN_CLI_TIMEOUT_MS = 180_000;
 
+function findWindowsExecutable(command: string): string | undefined {
+  const names = extname(command) ? [command] : ['.exe', '.cmd', '.bat', '.com'].map((ext) => command + ext);
+  const directories = basename(command) !== command
+    ? [process.cwd()]
+    : (process.env.PATH ?? '').split(delimiter).map((dir) => dir.replace(/^"|"$/g, '')).filter(isAbsolute);
+
+  for (const directory of directories) {
+    for (const name of names) {
+      const candidate = isAbsolute(name) ? name : resolve(directory, name);
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function resolveWindowsInvocation(command: string): { executable: string; entryPoint?: string } {
+  const launcher = findWindowsExecutable(command);
+  if (!launcher) {
+    throw Object.assign(new Error('Salesforce CLI executable not found.'), { code: 'ENOENT' });
+  }
+  if (!/\.(cmd|bat)$/i.test(launcher)) return { executable: launcher };
+
+  const dir = dirname(launcher);
+  // npm installs its shim alongside node_modules on Windows.
+  const npmEntry = join(dir, 'node_modules', '@salesforce', 'cli', 'bin', 'run.js');
+  if (existsSync(npmEntry)) {
+    const executable = findWindowsExecutable(join(dir, 'node.exe')) ?? findWindowsExecutable('node.exe');
+    if (executable) return { executable, entryPoint: npmEntry };
+  }
+
+  // The Windows installer ships its own Node and can install updates under LOCALAPPDATA.
+  const bundledClient = join(dir, '..', 'client');
+  const installedClients = [bundledClient, join(dir, '..')];
+  const updateRoot = process.env.LOCALAPPDATA;
+  if (updateRoot && statSync(bundledClient, { throwIfNoEntry: false })?.isDirectory()) {
+    installedClients.unshift(join(updateRoot, 'sf', 'client'));
+  }
+  for (const client of installedClients) {
+    const executable = join(client, 'bin', 'node.exe');
+    const entryPoint = join(client, 'bin', 'run');
+    if (existsSync(executable) && existsSync(entryPoint)) return { executable, entryPoint };
+  }
+
+  throw new Error('Unsupported Salesforce CLI batch launcher. Install the Windows or npm Salesforce CLI, or configure an executable path.');
+}
+
 export const defaultCommandRunner: CommandRunner = async (command, args, options) => {
-  const isWin = process.platform === 'win32';
-  const executable = isWin && command === 'sf' ? 'sf.cmd' : command;
   try {
-    const { stdout, stderr } = await execFileAsync(executable, [...args], {
+    const { executable, entryPoint } = process.platform === 'win32'
+      ? resolveWindowsInvocation(command)
+      : { executable: command };
+    const argv = entryPoint ? [entryPoint, ...args] : [...args];
+    const { stdout, stderr } = await execFileAsync(executable, argv, {
       cwd: options?.cwd,
       timeout: options?.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS,
       maxBuffer: 25 * 1024 * 1024,
-      windowsHide: true,
-      shell: isWin && executable.toLowerCase().endsWith('.cmd')
+      windowsHide: true
     });
     return { stdout: String(stdout ?? ''), stderr: String(stderr ?? ''), exitCode: 0 };
   } catch (err) {

@@ -28,6 +28,14 @@ describe('d360-utils', () => {
       }
     });
 
+    it('requires one read-only statement and ignores quoted text and comments', () => {
+      expect(validateReadOnlySql('VALUES (1)').ok).toBe(false);
+      expect(validateReadOnlySql('SELECT 1; SELECT 2').ok).toBe(false);
+      expect(validateReadOnlySql('EXPLAIN CREATE TABLE example (id INT)').ok).toBe(false);
+      expect(validateReadOnlySql("SELECT 'a; UPDATE', \"delete\" /* ; DROP */; -- done").ok).toBe(true);
+      expect(validateReadOnlySql("SELECT 'unterminated").ok).toBe(false);
+    });
+
     it('rejects empty, comment-only, and DML/DDL queries', () => {
       expect(validateReadOnlySql('   ').ok).toBe(false);
       expect(validateReadOnlySql('-- only a comment').ok).toBe(false);
@@ -78,6 +86,14 @@ describe('d360-utils', () => {
       expect(built.warnings.length).toBe(2);
       expect(built.warnings.some((w) => w.includes('contact lookups'))).toBe(true);
       expect(built.warnings.some((w) => w.includes('live=true is not supported'))).toBe(true);
+    });
+
+    it.each(['a,b', 'a]b', 'a=b'])('rejects an ambiguous lookup value %s', (value) => {
+      expect(() => buildDataGraphQueryPath('v65.0', {
+        graphEntityName: 'G1',
+        mode: 'lookup',
+        lookupKeys: [{ fieldPath: 'Object__dlm.Field__c', value }]
+      })).toThrow(/lookup key/i);
     });
 
     it('throws on missing entity name, recordId, or lookupKeys', () => {

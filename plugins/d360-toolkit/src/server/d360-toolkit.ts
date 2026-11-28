@@ -715,13 +715,14 @@ export class D360Toolkit {
     const version = this.getApiVersion(params.orgKey);
     const pageSize = Math.min(UI_SQL_PAGE_SIZE, Math.max(1, params.pageSize ?? UI_SQL_PAGE_SIZE));
 
+    let result: SqlExecutionResult;
     try {
       const res = await this.transport.request(params.orgKey, {
         method: 'POST',
         path: `/services/data/${version}/ssot/query-sql?dataspace=${encodeURIComponent(ds)}`,
         body: { sql: validation.normalizedSql, rowLimit: pageSize }
       });
-      const result = parseSqlResponse(
+      result = parseSqlResponse(
         res.data,
         'sync',
         0,
@@ -730,20 +731,6 @@ export class D360Toolkit {
         ds,
         res.transportMode
       );
-
-      if (params.projectId && (result.status === 'FINISHED' || result.status === 'FAILED')) {
-        this.store.recordHistory({
-          projectId: params.projectId,
-          orgKey: params.orgKey,
-          dataspace: ds,
-          sql: validation.normalizedSql,
-          status: result.status,
-          rowCount: result.totalRowCount ?? result.returnedRowCount,
-          latencyMs: result.latencyMs,
-          error: result.error
-        });
-      }
-      return result;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (params.projectId) {
@@ -760,6 +747,20 @@ export class D360Toolkit {
       }
       throw err;
     }
+
+    if (params.projectId) {
+      this.store.recordHistory({
+        projectId: params.projectId,
+        orgKey: params.orgKey,
+        dataspace: ds,
+        sql: validation.normalizedSql,
+        status: result.status,
+        rowCount: result.totalRowCount ?? result.returnedRowCount,
+        latencyMs: result.latencyMs,
+        error: result.error
+      }, result.queryId === 'sync' ? undefined : result.queryId);
+    }
+    return result;
   }
 
   async getSqlStatus(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<SqlExecutionResult> {
@@ -768,7 +769,7 @@ export class D360Toolkit {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
     });
-    return parseSqlResponse(
+    const result = parseSqlResponse(
       res.data,
       queryId,
       0,
@@ -777,6 +778,10 @@ export class D360Toolkit {
       dataspace,
       res.transportMode
     );
+    if (result.status !== 'PENDING' && result.status !== 'RUNNING') {
+      this.store.finishQueryHistory(orgKey, dataspace, queryId, result);
+    }
+    return result;
   }
 
   async getSqlRows(
@@ -798,9 +803,15 @@ export class D360Toolkit {
 
   async cancelSql(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<{ cancelled: true }> {
     const version = this.getApiVersion(orgKey);
-    await this.transport.request(orgKey, {
+    const response = await this.transport.request(orgKey, {
       method: 'DELETE',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(dataspace)}`
+    });
+    this.store.finishQueryHistory(orgKey, dataspace, queryId, {
+      status: 'CANCELLED',
+      totalRowCount: null,
+      returnedRowCount: 0,
+      latencyMs: response.latencyMs
     });
     return { cancelled: true };
   }

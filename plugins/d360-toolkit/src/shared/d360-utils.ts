@@ -11,7 +11,8 @@ import {
   type TransportMode
 } from './types.ts';
 
-const FORBIDDEN_SQL_PREFIXES = /^\s*(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL)\b/i;
+const READ_ONLY_SQL_VERB = /^(SELECT|WITH|EXPLAIN|DESCRIBE|SHOW)$/i;
+const WRITE_SQL_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL|UPSERT|REPLACE|COPY|INTO|EXECUTE|REFRESH|RENAME|COMMENT|VACUUM|ANALYZE|SET|LOCK|LOAD|UNLOAD)$/i;
 
 /**
  * Strip leading SQL line/block comments so read-only validation inspects the real verb.
@@ -37,17 +38,37 @@ export function validateReadOnlySql(sql: string): { ok: true; normalizedSql: str
   if (!trimmed) {
     return { ok: false, error: 'SQL query cannot be empty.' };
   }
-  const withoutComments = stripLeadingSqlComments(trimmed);
-  if (!withoutComments) {
-    return { ok: false, error: 'SQL query contains only comments.' };
+  // Keep comments and quoted text out of the verb and statement-boundary checks.
+  const tokens = /\s+|--[^\r\n]*|\/\*(?:(?!\/\*|\*\/)[\s\S])*\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|[a-z_][\w$]*|\$[\w]*\$|\/\*|[\s\S]/gi;
+  let foundVerb = false;
+  let terminator = -1;
+  for (const match of trimmed.matchAll(tokens)) {
+    const token = match[0];
+    if (/^\s|^--/.test(token) || (token.startsWith('/*') && token.endsWith('*/'))) continue;
+    if (/^['"]$|^\/\*$|^\$[\w]*\$$/.test(token) || /\\['"]/.test(token)) {
+      return { ok: false, error: 'SQL contains an unsupported or unterminated quote or comment.' };
+    }
+    if (!foundVerb) {
+      if (!READ_ONLY_SQL_VERB.test(token)) return readOnlySqlError();
+      foundVerb = true;
+    } else if (terminator !== -1 || WRITE_SQL_VERB.test(token)) {
+      return readOnlySqlError();
+    } else if (token === ';') {
+      terminator = match.index;
+    }
   }
-  if (FORBIDDEN_SQL_PREFIXES.test(withoutComments)) {
-    return {
-      ok: false,
-      error: 'Only read-only Data 360 SQL statements (SELECT, WITH, EXPLAIN, DESCRIBE, SHOW) are permitted.'
-    };
-  }
-  return { ok: true, normalizedSql: trimmed.replace(/;\s*$/, '') };
+  if (!foundVerb) return { ok: false, error: 'SQL query contains only comments.' };
+  const normalizedSql = terminator === -1
+    ? trimmed
+    : (trimmed.slice(0, terminator) + trimmed.slice(terminator + 1)).trim();
+  return { ok: true, normalizedSql };
+}
+
+function readOnlySqlError(): { ok: false; error: string } {
+  return {
+    ok: false,
+    error: 'Only one read-only Data 360 SQL statement (SELECT, WITH, EXPLAIN, DESCRIBE, SHOW) is permitted.'
+  };
 }
 
 function isContactFieldPath(fieldPath: string): boolean {
@@ -100,6 +121,9 @@ export function buildDataGraphQueryPath(
       warnings.push(
         'Data 360 contact lookups only support a single email or phone key per request; extra contact keys may be rejected.'
       );
+    }
+    if (keys.some(({ fieldPath, value }) => /[,=\[\]]/.test(fieldPath) || /[,=\[\]]/.test(value))) {
+      throw new Error('Lookup keys and values cannot contain commas, brackets, or equal signs.');
     }
     const encodedPairs = keys.map((k) => `${k.fieldPath}=${k.value}`).join(',');
     params.set('lookupKeys', `[${encodedPairs}]`);

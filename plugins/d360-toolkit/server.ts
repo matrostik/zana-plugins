@@ -71,7 +71,8 @@ export default async function createPlugin(
       const found = list.find((p) => p.id === projectId);
       if (!found) return null;
       return { id: found.id, name: found.name, path: found.path ?? null };
-    } catch {
+    } catch (err) {
+      zcc.log.warn('Failed to resolve D360 project ' + projectId + ': ' + String(err));
       return null;
     }
   };

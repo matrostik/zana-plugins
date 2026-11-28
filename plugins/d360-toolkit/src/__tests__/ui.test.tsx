@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   DataGraphQueryResult,
@@ -296,6 +296,74 @@ describe('D360 Toolkit frontend', () => {
     action.run({ projectId: 'proj-1', toProject });
     expect(toProject).toHaveBeenCalledWith('proj-1', { tabId: 'd360-toolkit' });
   });
+
+  it('persists edits independently when switching SQL tabs during the debounce', async () => {
+    render(<D360ProjectTab />);
+    await screen.findByText('Query 2.sql');
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole('textbox', { name: 'SQL Editor' }), { target: { value: 'SELECT 11' } });
+      fireEvent.click(screen.getByText('Query 2.sql'));
+      fireEvent.change(screen.getByRole('textbox', { name: 'SQL Editor' }), { target: { value: 'SELECT 22' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-1', sql: 'SELECT 11' }));
+      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-2', sql: 'SELECT 22' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses edited projections on the next idle Live Watch tick', async () => {
+    render(<D360ProjectTab />);
+    fireEvent.click(await screen.findByRole('button', { name: /Data Graphs/i }));
+    await screen.findByRole('button', { name: /Live Watch/i });
+    const fallback = mockRpcCall.getMockImplementation()!;
+    let release!: (value: unknown) => void;
+    const pending = new Promise((resolve) => { release = resolve; });
+    let graphCalls = 0;
+    mockRpcCall.mockImplementation((method, args) => {
+      if (method === 'graphs.query' && graphCalls++ === 0) return pending;
+      return fallback(method, args);
+    });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: /Live Watch/i }));
+      fireEvent.change(screen.getByPlaceholderText(/fields=\[/), { target: { value: 'Profile.name' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(graphCalls).toBe(1);
+      await act(async () => { release(await fallback('graphs.query', {})); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(graphCalls).toBe(2);
+      expect(mockRpcCall).toHaveBeenLastCalledWith('graphs.query', expect.objectContaining({ fields: 'Profile.name' }));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['workbench.saveTab', 'workbench.deleteTab', 'workbench.saveQuery', 'workbench.deleteSavedQuery', 'graphs.presets.save'])(
+    'shows the error when %s fails',
+    async (target) => {
+      render(<D360ProjectTab />);
+      await screen.findByText('Query 2.sql');
+      const fallback = mockRpcCall.getMockImplementation()!;
+      mockRpcCall.mockImplementation((method, args) => {
+        if (method === target) return Promise.reject(new Error('Write failed'));
+        return fallback(method, args);
+      });
+      if (target === 'workbench.saveTab') {
+        fireEvent.click(screen.getByRole('button', { name: '+ Tab' }));
+      } else if (target === 'workbench.deleteTab') {
+        fireEvent.click(screen.getByRole('button', { name: 'Close Query 2.sql' }));
+      } else if (target === 'graphs.presets.save') {
+        fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
+        fireEvent.click(await screen.findByRole('button', { name: /Save Preset/ }));
+      } else {
+        fireEvent.click(screen.getByText(/★ Saved/));
+        fireEvent.click(screen.getByRole('button', { name: target === 'workbench.saveQuery' ? 'Save' : '×' }));
+      }
+      expect(await screen.findByText('Write failed')).toBeTruthy();
+    }
+  );
 
   it('exercises SQL Workbench schema search, tabs, saved/history drawers, pagination, export, and ID jump', async () => {
     URL.createObjectURL = vi.fn(() => 'blob:mock');

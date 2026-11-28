@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   buildDataGraphQueryPath,
   diffJsonSnapshots,
@@ -158,8 +158,6 @@ export function DataGraphView(props: DataGraphViewProps) {
   const [fetching, setFetching] = useState(false);
   const [result, setResult] = useState<DataGraphQueryResult | null>(null);
   const [diffMap, setDiffMap] = useState<Map<string, DiffKind>>(new Map());
-  const [payloadView, setPayloadView] = useState<'tree' | 'diff' | 'raw'>('tree');
-  const [jsonSearch, setJsonSearch] = useState('');
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const [watching, setWatching] = useState(false);
@@ -168,6 +166,8 @@ export function DataGraphView(props: DataGraphViewProps) {
 
   const prevRecordsRef = useRef<unknown>(undefined);
   const watchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fetchInFlightRef = useRef(false);
+  const executeFetchRef = useRef<((computeDiff: boolean) => Promise<void>) | null>(null);
   const watchDeadlineRef = useRef<number>(0);
 
   const filteredGraphs = useMemo(
@@ -235,11 +235,12 @@ export function DataGraphView(props: DataGraphViewProps) {
   }, [selectedGraph, apiVersion, dataspace, mode, recordId, lookupKeys, fieldsProj, filtersProj, live, noCache]);
 
   const executeFetch = async (computeDiff: boolean) => {
-    if (!orgKey || !selectedGraph) return;
+    if (!orgKey || !selectedGraph || fetchInFlightRef.current) return;
     if (live && isProdOrg && !computeDiff && typeof window !== 'undefined' && typeof window.confirm === 'function') {
       const ok = window.confirm('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on a Prod org. Continue?');
       if (!ok) return;
     }
+    fetchInFlightRef.current = true;
     setFetching(true);
     onError(null);
     try {
@@ -268,9 +269,14 @@ export function DataGraphView(props: DataGraphViewProps) {
       onError(err instanceof Error ? err.message : String(err));
       stopWatch();
     } finally {
+      fetchInFlightRef.current = false;
       setFetching(false);
     }
   };
+
+  useLayoutEffect(() => {
+    executeFetchRef.current = executeFetch;
+  });
 
   const stopWatch = () => {
     if (watchTimerRef.current) {
@@ -291,7 +297,6 @@ export function DataGraphView(props: DataGraphViewProps) {
     setWatchRemainingSec(Math.round(WATCH_AUTO_PAUSE_MS / 1000));
     setWatching(true);
     setStatusNotice(`Watching every ${watchIntervalMs / 1000}s (auto-pauses after 5m).`);
-    void executeFetch(true);
 
     watchTimerRef.current = setInterval(() => {
       const remaining = Math.max(0, Math.round((watchDeadlineRef.current - Date.now()) / 1000));
@@ -301,8 +306,9 @@ export function DataGraphView(props: DataGraphViewProps) {
         setStatusNotice('Live Watch auto-paused after 5 minutes to protect API limits.');
         return;
       }
-      void executeFetch(true);
+      void executeFetchRef.current?.(true);
     }, watchIntervalMs);
+    void executeFetch(true);
   };
 
   const handleRefreshGraph = async () => {
@@ -324,22 +330,26 @@ export function DataGraphView(props: DataGraphViewProps) {
 
   const handleSavePreset = async () => {
     if (!selectedGraph) return;
-    await rpcCall('graphs.presets.save', {
-      projectId,
-      name: presetName.trim() || `${selectedGraph.entityName} lookup`,
-      graphEntityName: selectedGraph.entityName,
-      dataspace,
-      mode,
-      recordId: mode === 'id' ? recordId : undefined,
-      lookupKeys,
-      fields: fieldsProj || undefined,
-      filters: filtersProj || undefined,
-      live,
-      noCache
-    });
-    setPresetName('');
-    setStatusNotice('Saved Data Graph lookup preset.');
-    onWorkbenchChanged();
+    try {
+      await rpcCall('graphs.presets.save', {
+        projectId,
+        name: presetName.trim() || `${selectedGraph.entityName} lookup`,
+        graphEntityName: selectedGraph.entityName,
+        dataspace,
+        mode,
+        recordId: mode === 'id' ? recordId : undefined,
+        lookupKeys,
+        fields: fieldsProj || undefined,
+        filters: filtersProj || undefined,
+        live,
+        noCache
+      });
+      setPresetName('');
+      setStatusNotice('Saved Data Graph lookup preset.');
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const applyPreset = (p: DataGraphPresetRecord) => {
@@ -352,15 +362,6 @@ export function DataGraphView(props: DataGraphViewProps) {
     setLive(Boolean(p.live));
     setNoCache(p.noCache !== false);
   };
-
-  const activePayload = result ? (result.records.length === 1 ? result.records[0] : result.records) : null;
-  const flatLines = useMemo(
-    () => (activePayload !== null ? flattenPayloadForView(activePayload, diffMap, payloadView === 'diff', jsonSearch) : []),
-    [activePayload, diffMap, payloadView, jsonSearch]
-  );
-
-  const sizeKb = result ? (result.byteLength / 1024).toFixed(1) : '0.0';
-  const sizePct = result ? Math.min(100, (result.byteLength / RT_PAYLOAD_LIMIT_BYTES) * 100) : 0;
 
   return (
     <div className="d360-workspace">
@@ -510,80 +511,16 @@ export function DataGraphView(props: DataGraphViewProps) {
               />
             </div>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {lookupKeys.map((lk, idx) => (
-                <div key={idx} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <input
-                    className="d360-input"
-                    list="d360-lookup-candidates"
-                    style={{ width: 320, fontFamily: 'var(--d360-mono)' }}
-                    value={lk.fieldPath}
-                    onChange={(e) =>
-                      setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, fieldPath: e.target.value } : x)))
-                    }
-                    placeholder="DMO__dlm.field__c"
-                  />
-                  <span>=</span>
-                  <input
-                    className="d360-input"
-                    style={{ flex: 1, fontFamily: 'var(--d360-mono)' }}
-                    value={lk.value}
-                    onChange={(e) =>
-                      setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))
-                    }
-                    placeholder="Lookup value..."
-                  />
-                  {lookupKeys.length > 1 && (
-                    <button
-                      className="d360-btn d360-btn-sm"
-                      onClick={() => setLookupKeys((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              ))}
-              <datalist id="d360-lookup-candidates">
-                {(selectedGraph?.lookupCandidates ?? []).map((c) => (
-                  <option key={c} value={c} />
-                ))}
-              </datalist>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-                <button
-                  className="d360-btn d360-btn-sm"
-                  onClick={() => setLookupKeys((prev) => [...prev, { fieldPath: '', value: '' }])}
-                >
-                  + AND Key
-                </button>
-                <input
-                  className="d360-input"
-                  style={{ width: 180 }}
-                  value={presetName}
-                  onChange={(e) => setPresetName(e.target.value)}
-                  placeholder="Preset name..."
-                />
-                <button className="d360-btn d360-btn-sm" onClick={() => void handleSavePreset()} disabled={!selectedGraph}>
-                  ★ Save Preset
-                </button>
-                {presets.length > 0 && (
-                  <select
-                    className="d360-input"
-                    defaultValue=""
-                    onChange={(e) => {
-                      const found = presets.find((p) => p.id === e.target.value);
-                      if (found) applyPreset(found);
-                    }}
-                  >
-                    <option value="">Load Preset ({presets.length})…</option>
-                    {presets.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            </div>
+            <GraphLookupForm
+              lookupKeys={lookupKeys}
+              setLookupKeys={setLookupKeys}
+              selectedGraph={selectedGraph}
+              presetName={presetName}
+              setPresetName={setPresetName}
+              handleSavePreset={handleSavePreset}
+              presets={presets}
+              applyPreset={applyPreset}
+            />
           )}
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 11.5 }}>
@@ -626,92 +563,211 @@ export function DataGraphView(props: DataGraphViewProps) {
           )}
         </div>
 
-        {/* Telemetry + Controls */}
-        <div className="d360-telemetry">
-          <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
-            <span>
-              Latency: <strong>{result ? `${result.latencyMs} ms` : '—'}</strong>
-            </span>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              Payload: <strong>{sizeKb} KB / 200 KB RT</strong>
-              <span className="d360-meter">
-                <span className="d360-meter-fill" style={{ width: `${sizePct}%` }} />
-              </span>
-            </span>
-            {watching && (
-              <span className="d360-badge d360-badge-rt">
-                WATCHING · auto-pause {Math.floor(watchRemainingSec / 60)}:
-                {String(watchRemainingSec % 60).padStart(2, '0')}
-              </span>
-            )}
-            {diffMap.size > 0 && (
-              <span className="d360-badge d360-badge-prod">{diffMap.size} live changes</span>
-            )}
-            {statusNotice && <span style={{ opacity: 0.8 }}>{statusNotice}</span>}
-          </div>
-
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <input
-              className="d360-input"
-              style={{ width: 170 }}
-              value={jsonSearch}
-              onChange={(e) => setJsonSearch(e.target.value)}
-              placeholder="Search payload..."
-            />
-            {(['tree', 'diff', 'raw'] as const).map((v) => (
-              <button
-                key={v}
-                className={`d360-pill ${payloadView === v ? 'active' : ''}`}
-                onClick={() => setPayloadView(v)}
-              >
-                {v === 'tree' ? 'JSON Tree' : v === 'diff' ? 'Diff Only' : 'Raw JSON'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {result && result.warnings.length > 0 && (
-          <div className="d360-prod-strip">
-            <span>{result.warnings.join(' · ')}</span>
-          </div>
-        )}
-
-        <div className="d360-payload">
-          {!result ? (
-            <div className="d360-empty">
-              Enter a lookup key or Primary Key ID and click <strong>Fetch Graph</strong> (or{' '}
-              <strong>Live Watch</strong> for Real-Time streaming inspection).
-            </div>
-          ) : payloadView === 'raw' ? (
-            <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-              {JSON.stringify(activePayload, null, 2)}
-            </pre>
-          ) : flatLines.length === 0 ? (
-            <div className="d360-empty">
-              {payloadView === 'diff'
-                ? 'No changes detected yet between polls.'
-                : 'No payload fields matched your filter.'}
-            </div>
-          ) : (
-            flatLines.map((line) => (
-              <div
-                key={line.path}
-                className={`d360-json-line ${line.diff ?? ''}`}
-                style={{ paddingLeft: line.depth * 16 + 6 }}
-              >
-                <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
-                <span style={{ opacity: 0.6 }}>:</span>
-                <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
-                {line.diff && (
-                  <span className={`d360-badge ${line.diff === 'added' ? 'd360-badge-rt' : 'd360-badge-prod'}`}>
-                    {line.diff}
-                  </span>
-                )}
-              </div>
-            ))
-          )}
-        </div>
+        <GraphPayload
+          result={result}
+          diffMap={diffMap}
+          watching={watching}
+          watchRemainingSec={watchRemainingSec}
+          statusNotice={statusNotice}
+        />
       </div>
     </div>
+  );
+}
+
+function GraphLookupForm({ lookupKeys, setLookupKeys, selectedGraph, presetName, setPresetName, handleSavePreset, presets, applyPreset }: {
+  lookupKeys: DataGraphLookupKey[];
+  setLookupKeys: Dispatch<SetStateAction<DataGraphLookupKey[]>>;
+  selectedGraph: DataGraphSummary | null;
+  presetName: string;
+  setPresetName: (name: string) => void;
+  handleSavePreset: () => Promise<void>;
+  presets: DataGraphPresetRecord[];
+  applyPreset: (preset: DataGraphPresetRecord) => void;
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {lookupKeys.map((lk, idx) => (
+        <div key={idx} style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input
+            className="d360-input"
+            list="d360-lookup-candidates"
+            style={{ width: 320, fontFamily: 'var(--d360-mono)' }}
+            value={lk.fieldPath}
+            onChange={(e) =>
+              setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, fieldPath: e.target.value } : x)))
+            }
+            placeholder="DMO__dlm.field__c"
+          />
+          <span>=</span>
+          <input
+            className="d360-input"
+            style={{ flex: 1, fontFamily: 'var(--d360-mono)' }}
+            value={lk.value}
+            onChange={(e) =>
+              setLookupKeys((prev) => prev.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))
+            }
+            placeholder="Lookup value..."
+          />
+          {lookupKeys.length > 1 && (
+            <button
+              className="d360-btn d360-btn-sm"
+              onClick={() => setLookupKeys((prev) => prev.filter((_, i) => i !== idx))}
+            >
+              ×
+            </button>
+          )}
+        </div>
+      ))}
+      <datalist id="d360-lookup-candidates">
+        {(selectedGraph?.lookupCandidates ?? []).map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <button
+          className="d360-btn d360-btn-sm"
+          onClick={() => setLookupKeys((prev) => [...prev, { fieldPath: '', value: '' }])}
+        >
+          + AND Key
+        </button>
+        <input
+          className="d360-input"
+          style={{ width: 180 }}
+          value={presetName}
+          onChange={(e) => setPresetName(e.target.value)}
+          placeholder="Preset name..."
+        />
+        <button className="d360-btn d360-btn-sm" onClick={() => void handleSavePreset()} disabled={!selectedGraph}>
+          ★ Save Preset
+        </button>
+        {presets.length > 0 && (
+          <select
+            className="d360-input"
+            defaultValue=""
+            onChange={(e) => {
+              const found = presets.find((p) => p.id === e.target.value);
+              if (found) applyPreset(found);
+            }}
+          >
+            <option value="">Load Preset ({presets.length})…</option>
+            {presets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GraphPayload({ result, diffMap, watching, watchRemainingSec, statusNotice }: {
+  result: DataGraphQueryResult | null;
+  diffMap: Map<string, DiffKind>;
+  watching: boolean;
+  watchRemainingSec: number;
+  statusNotice: string | null;
+}) {
+  const [payloadView, setPayloadView] = useState<'tree' | 'diff' | 'raw'>('tree');
+  const [jsonSearch, setJsonSearch] = useState('');
+
+  const activePayload = result ? (result.records.length === 1 ? result.records[0] : result.records) : null;
+  const flatLines = useMemo(
+    () => (activePayload !== null ? flattenPayloadForView(activePayload, diffMap, payloadView === 'diff', jsonSearch) : []),
+    [activePayload, diffMap, payloadView, jsonSearch]
+  );
+
+  const sizeKb = result ? (result.byteLength / 1024).toFixed(1) : '0.0';
+  const sizePct = result ? Math.min(100, (result.byteLength / RT_PAYLOAD_LIMIT_BYTES) * 100) : 0;
+
+  return (
+    <>
+      <div className="d360-telemetry">
+        <div style={{ display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+          <span>
+            Latency: <strong>{result ? `${result.latencyMs} ms` : '—'}</strong>
+          </span>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            Payload: <strong>{sizeKb} KB / 200 KB RT</strong>
+            <span className="d360-meter">
+              <span className="d360-meter-fill" style={{ width: `${sizePct}%` }} />
+            </span>
+          </span>
+          {watching && (
+            <span className="d360-badge d360-badge-rt">
+              WATCHING · auto-pause {Math.floor(watchRemainingSec / 60)}:
+              {String(watchRemainingSec % 60).padStart(2, '0')}
+            </span>
+          )}
+          {diffMap.size > 0 && (
+            <span className="d360-badge d360-badge-prod">{diffMap.size} live changes</span>
+          )}
+          {statusNotice && <span style={{ opacity: 0.8 }}>{statusNotice}</span>}
+        </div>
+
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input
+            className="d360-input"
+            style={{ width: 170 }}
+            value={jsonSearch}
+            onChange={(e) => setJsonSearch(e.target.value)}
+            placeholder="Search payload..."
+          />
+          {(['tree', 'diff', 'raw'] as const).map((v) => (
+            <button
+              key={v}
+              className={`d360-pill ${payloadView === v ? 'active' : ''}`}
+              onClick={() => setPayloadView(v)}
+            >
+              {v === 'tree' ? 'JSON Tree' : v === 'diff' ? 'Diff Only' : 'Raw JSON'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {result && result.warnings.length > 0 && (
+        <div className="d360-prod-strip">
+          <span>{result.warnings.join(' · ')}</span>
+        </div>
+      )}
+
+      <div className="d360-payload">
+        {!result ? (
+          <div className="d360-empty">
+            Enter a lookup key or Primary Key ID and click <strong>Fetch Graph</strong> (or{' '}
+            <strong>Live Watch</strong> for Real-Time streaming inspection).
+          </div>
+        ) : payloadView === 'raw' ? (
+          <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+            {JSON.stringify(activePayload, null, 2)}
+          </pre>
+        ) : flatLines.length === 0 ? (
+          <div className="d360-empty">
+            {payloadView === 'diff'
+              ? 'No changes detected yet between polls.'
+              : 'No payload fields matched your filter.'}
+          </div>
+        ) : (
+          flatLines.map((line) => (
+            <div
+              key={line.path}
+              className={`d360-json-line ${line.diff ?? ''}`}
+              style={{ paddingLeft: line.depth * 16 + 6 }}
+            >
+              <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
+              <span style={{ opacity: 0.6 }}>:</span>
+              <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
+              {line.diff && (
+                <span className={`d360-badge ${line.diff === 'added' ? 'd360-badge-rt' : 'd360-badge-prod'}`}>
+                  {line.diff}
+                </span>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+    </>
   );
 }

@@ -149,86 +149,17 @@ export function D360ProjectTab() {
 
   return (
     <div className="d360-root">
-      {/* Top Bar */}
-      <header className="d360-topbar">
-        <div className="d360-brand">
-          <div className="d360-brand-mark">360</div>
-          <span className="d360-brand-title">D360 Toolkit</span>
-          <nav className="d360-nav" aria-label="D360 Toolkit Views">
-            <button
-              className={`d360-nav-btn ${activeView === 'sql' ? 'active' : ''}`}
-              onClick={() => setActiveView('sql')}
-            >
-              SQL Workbench
-            </button>
-            <button
-              className={`d360-nav-btn ${activeView === 'graphs' ? 'active' : ''}`}
-              onClick={() => setActiveView('graphs')}
-            >
-              Data Graphs <span className="d360-badge d360-badge-rt">RT</span>
-            </button>
-            <button
-              className={`d360-nav-btn ${activeView === 'orgs' ? 'active' : ''}`}
-              onClick={() => setActiveView('orgs')}
-            >
-              Project Org &amp; Tools
-            </button>
-            <button
-              className="d360-nav-btn"
-              disabled
-              title="Planned for v0.2 — Personalization Points, Decisions & Recommenders"
-            >
-              Personalization <span className="d360-badge d360-badge-muted">v0.2</span>
-            </button>
-          </nav>
-        </div>
-
-        <div className="d360-context-bar">
-          <div className="d360-select-pill">
-            <label htmlFor="d360-org-select">Org</label>
-            <select
-              id="d360-org-select"
-              value={activeOrgKey ?? ''}
-              onChange={(e) => void handleBindProject(e.target.value || null, activeDataspace)}
-            >
-              <option value="">Select sf org…</option>
-              {orgs.map((o) => {
-                const key = o.alias ?? o.username;
-                return (
-                  <option key={o.username} value={key}>
-                    {o.alias ? `${o.alias} (${o.username})` : o.username}
-                  </option>
-                );
-              })}
-            </select>
-            {activeOrgInfo && (
-              <span className={`d360-badge ${activeOrgInfo.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}>
-                {activeOrgInfo.isProd ? 'PROD' : activeOrgInfo.environment.toUpperCase()}
-              </span>
-            )}
-          </div>
-
-          <div className="d360-select-pill">
-            <label htmlFor="d360-ds-select">Space</label>
-            <select
-              id="d360-ds-select"
-              value={activeDataspace}
-              disabled={!activeOrgKey}
-              onChange={(e) => void handleBindProject(activeOrgKey, e.target.value)}
-            >
-              {dataspaces.map((ds) => (
-                <option key={ds.name} value={ds.name}>
-                  {ds.label} ({ds.name})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <span className="d360-badge d360-badge-muted">
-            sf · {apiVersion} · {activeOrgInfo?.transportMode === 'sf-cli-rest' ? 'CLI' : 'Fetch'}
-          </span>
-        </div>
-      </header>
+      <ProjectToolbar
+        activeView={activeView}
+        setActiveView={setActiveView}
+        activeOrgKey={activeOrgKey}
+        activeOrgInfo={activeOrgInfo}
+        activeDataspace={activeDataspace}
+        orgs={orgs}
+        dataspaces={dataspaces}
+        apiVersion={apiVersion}
+        handleBindProject={handleBindProject}
+      />
 
       {activeOrgInfo?.isProd && (
         <div className="d360-prod-strip">
@@ -308,6 +239,100 @@ export function D360ProjectTab() {
         />
       )}
     </div>
+  );
+}
+
+function ProjectToolbar({ activeView, setActiveView, activeOrgKey, activeOrgInfo, activeDataspace, orgs, dataspaces, apiVersion, handleBindProject }: {
+  activeView: ActiveView;
+  setActiveView: (view: ActiveView) => void;
+  activeOrgKey: string | null;
+  activeOrgInfo: SfOrgSummary | null;
+  activeDataspace: string;
+  orgs: SfOrgSummary[];
+  dataspaces: DataSpaceInfo[];
+  apiVersion: string;
+  handleBindProject: (orgKey: string | null, dataspace: string) => Promise<void>;
+}) {
+  return (
+    <header className="d360-topbar">
+      <div className="d360-brand">
+        <div className="d360-brand-mark">360</div>
+        <span className="d360-brand-title">D360 Toolkit</span>
+        <nav className="d360-nav" aria-label="D360 Toolkit Views">
+          <button
+            className={`d360-nav-btn ${activeView === 'sql' ? 'active' : ''}`}
+            onClick={() => setActiveView('sql')}
+          >
+            SQL Workbench
+          </button>
+          <button
+            className={`d360-nav-btn ${activeView === 'graphs' ? 'active' : ''}`}
+            onClick={() => setActiveView('graphs')}
+          >
+            Data Graphs <span className="d360-badge d360-badge-rt">RT</span>
+          </button>
+          <button
+            className={`d360-nav-btn ${activeView === 'orgs' ? 'active' : ''}`}
+            onClick={() => setActiveView('orgs')}
+          >
+            Project Org &amp; Tools
+          </button>
+          <button
+            className="d360-nav-btn"
+            disabled
+            title="Planned for v0.2 — Personalization Points, Decisions & Recommenders"
+          >
+            Personalization <span className="d360-badge d360-badge-muted">v0.2</span>
+          </button>
+        </nav>
+      </div>
+
+      <div className="d360-context-bar">
+        <div className="d360-select-pill">
+          <label htmlFor="d360-org-select">Org</label>
+          <select
+            id="d360-org-select"
+            value={activeOrgKey ?? ''}
+            onChange={(e) => void handleBindProject(e.target.value || null, activeDataspace)}
+          >
+            <option value="">Select sf org…</option>
+            {orgs.map((o) => {
+              const key = o.alias ?? o.username;
+              return (
+                <option key={o.username} value={key}>
+                  {o.alias ? `${o.alias} (${o.username})` : o.username}
+                </option>
+              );
+            })}
+          </select>
+          {activeOrgInfo && (
+            <span className={`d360-badge ${activeOrgInfo.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}>
+              {activeOrgInfo.isProd ? 'PROD' : activeOrgInfo.environment.toUpperCase()}
+            </span>
+          )}
+        </div>
+
+        <div className="d360-select-pill">
+          <label htmlFor="d360-ds-select">Space</label>
+          <select
+            id="d360-ds-select"
+            value={activeDataspace}
+            disabled={!activeOrgKey}
+            onChange={(e) => void handleBindProject(activeOrgKey, e.target.value)}
+          >
+            {dataspaces.map((ds) => (
+              <option key={ds.name} value={ds.name}>
+                {ds.label} ({ds.name})
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <span className="d360-badge d360-badge-muted">
+          sf · {apiVersion} · {activeOrgInfo?.transportMode === 'sf-cli-rest' ? 'CLI' : 'Fetch'}
+        </span>
+      </div>
+    </header>
   );
 }
 

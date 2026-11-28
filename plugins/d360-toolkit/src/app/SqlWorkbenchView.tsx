@@ -66,9 +66,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const [activeTabId, setActiveTabId] = useState<string>(tabs[0]?.id ?? '');
   const [draftByTab, setDraftByTab] = useState<Record<string, string>>({});
-  const [schemaSearch, setSchemaSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState<'all' | D360ObjectKind>('all');
-  const [expandedObj, setExpandedObj] = useState<string | null>(null);
   const [insertRequest, setInsertRequest] = useState<{ seq: number; text: string } | null>(null);
   const [drawer, setDrawer] = useState<'none' | 'saved' | 'history'>('none');
   const [saveTitle, setSaveTitle] = useState('');
@@ -79,7 +76,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [exporting, setExporting] = useState(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveTimers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; save: () => void }>()).current;
+  const pendingSaves = useRef(new Map<string, Promise<void>>()).current;
+  const closingTabs = useRef(new Set<string>()).current;
 
   useEffect(() => {
     if (!tabs.some((t) => t.id === activeTabId) && tabs[0]) {
@@ -90,54 +89,32 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   useEffect(() => {
     return () => {
       if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      for (const { timer } of saveTimers.values()) clearTimeout(timer);
+      saveTimers.clear();
     };
-  }, []);
+  }, [saveTimers]);
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
   const currentSql = activeTab ? (draftByTab[activeTab.id] ?? activeTab.sql) : '';
 
-  const filteredObjects = useMemo(() => {
-    const objs = catalog?.objects ?? [];
-    const q = schemaSearch.trim().toLowerCase();
-    return objs.filter((o) => {
-      if (kindFilter !== 'all' && o.kind !== kindFilter) return false;
-      if (!showUnmappedDmos && !o.mapped) return false;
-      if (!q) return true;
-      return (
-        o.name.toLowerCase().includes(q) ||
-        o.displayName.toLowerCase().includes(q) ||
-        o.fields.some((f) => f.name.toLowerCase().includes(q))
-      );
-    });
-  }, [catalog, schemaSearch, kindFilter, showUnmappedDmos]);
-
-  const groupedObjects = useMemo(() => {
-    const groups: Array<{ kind: D360ObjectKind; label: string; items: D360ObjectSummary[] }> = [
-      { kind: 'dmo', label: 'Data Model Objects (DMOs)', items: [] },
-      { kind: 'dlo', label: 'Data Lake Objects (DLOs)', items: [] },
-      { kind: 'ci', label: 'Calculated Insights (CIs)', items: [] },
-      { kind: 'other', label: 'Other Objects', items: [] }
-    ];
-    for (const obj of filteredObjects) {
-      const bucket = groups.find((g) => g.kind === obj.kind) ?? groups[3];
-      bucket.items.push(obj);
-    }
-    return groups.filter((g) => g.items.length > 0);
-  }, [filteredObjects]);
-
   const handleSqlChange = (nextSql: string) => {
-    if (!activeTab) return;
-    setDraftByTab((prev) => ({ ...prev, [activeTab.id]: nextSql }));
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = setTimeout(() => {
-      void rpcCall('workbench.saveTab', {
-        id: activeTab.id,
-        projectId,
-        title: activeTab.title,
-        sql: nextSql
-      });
-    }, 500);
+    if (!activeTab || closingTabs.has(activeTab.id)) return;
+    const { id, title } = activeTab;
+    setDraftByTab((prev) => ({ ...prev, [id]: nextSql }));
+    clearTimeout(saveTimers.get(id)?.timer);
+    const saveDraft = () => {
+      saveTimers.delete(id);
+      // Serialize saves for the same tab so the newest edit is written last.
+      const save = (pendingSaves.get(id) ?? Promise.resolve())
+        .then(() => rpcCall('workbench.saveTab', { id, projectId, title, sql: nextSql }))
+        .then(() => onWorkbenchChanged())
+        .catch((err) => onError(err instanceof Error ? err.message : String(err)))
+        .finally(() => {
+          if (pendingSaves.get(id) === save) pendingSaves.delete(id);
+        });
+      pendingSaves.set(id, save);
+    };
+    saveTimers.set(id, { timer: setTimeout(saveDraft, 500), save: saveDraft });
   };
 
   const insertToken = (text: string) => {
@@ -261,149 +238,75 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   };
 
   const handleNewTab = async () => {
-    const created = await rpcCall<SqlTabRecord>('workbench.saveTab', {
-      projectId,
-      title: `Query ${tabs.length + 1}.sql`,
-      sql: `SELECT * FROM ssot__Individual__dlm LIMIT 50`
-    });
-    setActiveTabId(created.id);
-    onWorkbenchChanged();
+    try {
+      const created = await rpcCall<SqlTabRecord>('workbench.saveTab', {
+        projectId,
+        title: `Query ${tabs.length + 1}.sql`,
+        sql: `SELECT * FROM ssot__Individual__dlm LIMIT 50`
+      });
+      setActiveTabId(created.id);
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleCloseTab = async (tabId: string) => {
-    if (tabs.length <= 1) return;
-    await rpcCall('workbench.deleteTab', { projectId, tabId });
-    onWorkbenchChanged();
+    if (tabs.length <= 1 || closingTabs.has(tabId)) return;
+    closingTabs.add(tabId);
+    const scheduled = saveTimers.get(tabId);
+    if (scheduled) {
+      clearTimeout(scheduled.timer);
+      scheduled.save();
+    }
+    try {
+      await pendingSaves.get(tabId);
+      await rpcCall('workbench.deleteTab', { projectId, tabId });
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      closingTabs.delete(tabId);
+    }
   };
 
   const handleSaveCurrentQuery = async () => {
     const title = saveTitle.trim() || activeTab?.title || 'Saved Query';
-    await rpcCall('workbench.saveQuery', {
-      projectId,
-      title,
-      sql: currentSql,
-      dataspace
-    });
-    setSaveTitle('');
-    onWorkbenchChanged();
+    try {
+      await rpcCall('workbench.saveQuery', {
+        projectId,
+        title,
+        sql: currentSql,
+        dataspace
+      });
+      setSaveTitle('');
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleDeleteSavedQuery = async (queryId: string) => {
+    try {
+      await rpcCall('workbench.deleteSavedQuery', { projectId, queryId });
+      onWorkbenchChanged();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   return (
     <div className="d360-workspace">
-      {/* Schema Explorer Sidebar */}
-      <aside className="d360-sidebar">
-        <div className="d360-sidebar-head">
-          <div className="d360-row-between">
-            <span className="d360-section-label">Schema Explorer</span>
-            <button
-              className="d360-btn d360-btn-sm"
-              onClick={onRefreshCatalog}
-              disabled={!orgKey || catalogLoading}
-            >
-              {catalogLoading ? 'Loading…' : '↻ Refresh'}
-            </button>
-          </div>
-          <input
-            className="d360-input"
-            value={schemaSearch}
-            onChange={(e) => setSchemaSearch(e.target.value)}
-            placeholder="Filter DLOs, DMOs, CIs, fields..."
-          />
-          <div className="d360-pills">
-            {(['all', 'dmo', 'dlo', 'ci'] as const).map((k) => (
-              <button
-                key={k}
-                className={`d360-pill ${kindFilter === k ? 'active' : ''}`}
-                onClick={() => setKindFilter(k)}
-              >
-                {k === 'all' ? 'All' : k.toUpperCase() + 's'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="d360-scroll">
-          {!orgKey ? (
-            <div className="d360-empty">Select an org above to browse Data 360 schemas.</div>
-          ) : groupedObjects.length === 0 ? (
-            <div className="d360-empty">{catalogLoading ? 'Loading metadata…' : 'No matching objects.'}</div>
-          ) : (
-            groupedObjects.map((group) => (
-              <div key={group.kind}>
-                <div className="d360-group-head">
-                  <span>{group.label}</span>
-                  <span>{group.items.length}</span>
-                </div>
-                {group.items.map((obj) => {
-                  const isOpen = expandedObj === obj.name;
-                  return (
-                    <div key={obj.name}>
-                      <div
-                        className={`d360-schema-row ${isOpen ? 'selected' : ''}`}
-                        onClick={() => setExpandedObj(isOpen ? null : obj.name)}
-                        onDoubleClick={() => insertToken(obj.name)}
-                        title="Click to inspect fields · Double-click to insert into SQL"
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {isOpen ? '▾' : '▸'} {obj.name}
-                        </span>
-                        <span className="d360-badge d360-badge-muted">
-                          {obj.mapped ? `${obj.fields.length}f` : 'unmapped'}
-                        </span>
-                      </div>
-                      {isOpen && (
-                        <div className="d360-fields">
-                          <div style={{ marginBottom: 4, display: 'flex', gap: 4 }}>
-                            <button
-                              className="d360-btn d360-btn-sm"
-                              onClick={() => insertToken(obj.name)}
-                            >
-                              + Insert Name
-                            </button>
-                            <button
-                              className="d360-btn d360-btn-sm"
-                              onClick={() => handleSqlChange(`SELECT *\nFROM ${obj.name}\nLIMIT 50`)}
-                            >
-                              Preview 50
-                            </button>
-                          </div>
-                          {obj.fields.map((f) => (
-                            <div
-                              key={f.name}
-                              className="d360-field-row"
-                              onClick={() => insertToken(f.name)}
-                              title="Click to insert field"
-                            >
-                              <span>{f.name}</span>
-                              <span style={{ fontSize: 10, opacity: 0.7 }}>
-                                {f.type}
-                                {f.isPrimaryKey ? ' · PK' : ''}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-
-        <div className="d360-sidebar-foot">
-          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={showUnmappedDmos}
-              onChange={(e) => onToggleUnmappedDmos(e.target.checked)}
-              disabled={!orgKey}
-            />
-            <span>Show unmapped DMOs</span>
-          </label>
-          <span>{catalog ? `${catalog.objects.length} obj` : 'Not cached'}</span>
-        </div>
-      </aside>
+      <SchemaExplorer
+        orgKey={orgKey}
+        catalog={catalog}
+        catalogLoading={catalogLoading}
+        showUnmappedDmos={showUnmappedDmos}
+        onToggleUnmappedDmos={onToggleUnmappedDmos}
+        onRefreshCatalog={onRefreshCatalog}
+        insertToken={insertToken}
+        handleSqlChange={handleSqlChange}
+      />
 
       {/* Main Editor + Results */}
       <div className="d360-main">
@@ -549,137 +452,330 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             </div>
           </div>
 
-          <div className="d360-table-wrap">
-            {!result || result.columns.length === 0 ? (
-              <div className="d360-empty">
-                {result?.error ? `Query error: ${result.error}` : 'No rows to display yet.'}
-              </div>
-            ) : (
-              <table className="d360-table">
-                <thead>
-                  <tr>
-                    {result.columns.map((col) => (
-                      <th key={col.name}>
-                        {col.name}{' '}
-                        <span style={{ fontWeight: 400, opacity: 0.6 }}>{col.type}</span>
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {result.rows.map((row, rowIdx) => (
-                    <tr key={rowIdx}>
-                      {result.columns.map((col, colIdx) => {
-                        const cell = row[colIdx];
-                        if (cell === null || cell === undefined) {
-                          return (
-                            <td key={col.name} style={{ opacity: 0.5, fontStyle: 'italic' }}>
-                              null
-                            </td>
-                          );
-                        }
-                        const text = typeof cell === 'object' ? JSON.stringify(cell) : String(cell);
-                        const isIdCol = ID_COLUMN_HINT.test(col.name) && text.length > 0 && text.length <= 128;
-                        return (
-                          <td key={col.name}>
-                            {isIdCol ? (
-                              <button
-                                className="d360-link-btn"
-                                title="Inspect this ID in Data Graph Explorer"
-                                onClick={() => onInspectIdInGraph(text)}
-                              >
-                                {text}
-                              </button>
-                            ) : (
-                              text
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
+          <SqlResultsTable result={result} onInspectIdInGraph={onInspectIdInGraph} />
         </div>
       </div>
 
-      {/* Saved Queries / History Drawer */}
       {drawer !== 'none' && (
-        <aside className="d360-drawer">
-          <div className="d360-sidebar-head">
-            <div className="d360-row-between">
-              <span className="d360-section-label">
-                {drawer === 'saved' ? 'Saved Queries' : 'Query History'}
-              </span>
-              <button className="d360-btn d360-btn-sm" onClick={() => setDrawer('none')}>
-                Close
-              </button>
-            </div>
-            {drawer === 'saved' && (
-              <div style={{ display: 'flex', gap: 6 }}>
-                <input
-                  className="d360-input"
-                  style={{ flex: 1 }}
-                  value={saveTitle}
-                  onChange={(e) => setSaveTitle(e.target.value)}
-                  placeholder="Save current query as..."
-                />
-                <button className="d360-btn d360-btn-primary d360-btn-sm" onClick={() => void handleSaveCurrentQuery()}>
-                  Save
-                </button>
-              </div>
-            )}
-          </div>
-          <div className="d360-scroll">
-            {drawer === 'saved' ? (
-              savedQueries.length === 0 ? (
-                <div className="d360-empty">No saved queries for this project yet.</div>
-              ) : (
-                savedQueries.map((sq) => (
-                  <div key={sq.id} className="d360-dg-card" onClick={() => handleSqlChange(sq.sql)}>
-                    <div className="d360-row-between">
-                      <strong>{sq.title}</strong>
-                      <button
-                        className="d360-btn d360-btn-sm"
-                        onClick={async (e) => {
-                          e.stopPropagation();
-                          await rpcCall('workbench.deleteSavedQuery', { projectId, queryId: sq.id });
-                          onWorkbenchChanged();
-                        }}
-                      >
-                        ×
-                      </button>
-                    </div>
-                    <div style={{ fontSize: 11, opacity: 0.7, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {sq.sql}
-                    </div>
-                  </div>
-                ))
-              )
-            ) : history.length === 0 ? (
-              <div className="d360-empty">No query runs recorded yet.</div>
-            ) : (
-              history.map((h) => (
-                <div key={h.id} className="d360-dg-card" onClick={() => handleSqlChange(h.sql)}>
-                  <div className="d360-row-between">
-                    <span className={`d360-badge ${h.status === 'FINISHED' ? 'd360-badge-rt' : 'd360-badge-danger'}`}>
-                      {h.status}
-                    </span>
-                    <span style={{ fontSize: 11, opacity: 0.7 }}>
-                      {h.rowCount} rows · {h.latencyMs} ms
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 11, fontFamily: 'var(--d360-mono)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {h.sql}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </aside>
+        <SqlQueryDrawer
+          drawer={drawer}
+          savedQueries={savedQueries}
+          history={history}
+          saveTitle={saveTitle}
+          setSaveTitle={setSaveTitle}
+          onClose={() => setDrawer('none')}
+          handleSaveCurrentQuery={handleSaveCurrentQuery}
+          handleSqlChange={handleSqlChange}
+          onDeleteSavedQuery={handleDeleteSavedQuery}
+        />
       )}
     </div>
+  );
+}
+
+function SchemaExplorer({ orgKey, catalog, catalogLoading, showUnmappedDmos, onToggleUnmappedDmos, onRefreshCatalog, insertToken, handleSqlChange }: {
+  orgKey: string | null;
+  catalog: SchemaCatalog | null;
+  catalogLoading: boolean;
+  showUnmappedDmos: boolean;
+  onToggleUnmappedDmos: (next: boolean) => void;
+  onRefreshCatalog: () => void;
+  insertToken: (text: string) => void;
+  handleSqlChange: (sql: string) => void;
+}) {
+  const [schemaSearch, setSchemaSearch] = useState('');
+  const [kindFilter, setKindFilter] = useState<'all' | D360ObjectKind>('all');
+  const [expandedObj, setExpandedObj] = useState<string | null>(null);
+
+  const filteredObjects = useMemo(() => {
+    const objs = catalog?.objects ?? [];
+    const q = schemaSearch.trim().toLowerCase();
+    return objs.filter((o) => {
+      if (kindFilter !== 'all' && o.kind !== kindFilter) return false;
+      if (!showUnmappedDmos && !o.mapped) return false;
+      if (!q) return true;
+      return (
+        o.name.toLowerCase().includes(q) ||
+        o.displayName.toLowerCase().includes(q) ||
+        o.fields.some((f) => f.name.toLowerCase().includes(q))
+      );
+    });
+  }, [catalog, schemaSearch, kindFilter, showUnmappedDmos]);
+
+  const groupedObjects = useMemo(() => {
+    const groups: Array<{ kind: D360ObjectKind; label: string; items: D360ObjectSummary[] }> = [
+      { kind: 'dmo', label: 'Data Model Objects (DMOs)', items: [] },
+      { kind: 'dlo', label: 'Data Lake Objects (DLOs)', items: [] },
+      { kind: 'ci', label: 'Calculated Insights (CIs)', items: [] },
+      { kind: 'other', label: 'Other Objects', items: [] }
+    ];
+    for (const obj of filteredObjects) {
+      const bucket = groups.find((g) => g.kind === obj.kind) ?? groups[3];
+      bucket.items.push(obj);
+    }
+    return groups.filter((g) => g.items.length > 0);
+  }, [filteredObjects]);
+
+  return (
+    <aside className="d360-sidebar">
+      <div className="d360-sidebar-head">
+        <div className="d360-row-between">
+          <span className="d360-section-label">Schema Explorer</span>
+          <button
+            className="d360-btn d360-btn-sm"
+            onClick={onRefreshCatalog}
+            disabled={!orgKey || catalogLoading}
+          >
+            {catalogLoading ? 'Loading…' : '↻ Refresh'}
+          </button>
+        </div>
+        <input
+          className="d360-input"
+          value={schemaSearch}
+          onChange={(e) => setSchemaSearch(e.target.value)}
+          placeholder="Filter DLOs, DMOs, CIs, fields..."
+        />
+        <div className="d360-pills">
+          {(['all', 'dmo', 'dlo', 'ci'] as const).map((k) => (
+            <button
+              key={k}
+              className={`d360-pill ${kindFilter === k ? 'active' : ''}`}
+              onClick={() => setKindFilter(k)}
+            >
+              {k === 'all' ? 'All' : k.toUpperCase() + 's'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="d360-scroll">
+        {!orgKey ? (
+          <div className="d360-empty">Select an org above to browse Data 360 schemas.</div>
+        ) : groupedObjects.length === 0 ? (
+          <div className="d360-empty">{catalogLoading ? 'Loading metadata…' : 'No matching objects.'}</div>
+        ) : (
+          groupedObjects.map((group) => (
+            <div key={group.kind}>
+              <div className="d360-group-head">
+                <span>{group.label}</span>
+                <span>{group.items.length}</span>
+              </div>
+              {group.items.map((obj) => {
+                const isOpen = expandedObj === obj.name;
+                return (
+                  <div key={obj.name}>
+                    <div
+                      className={`d360-schema-row ${isOpen ? 'selected' : ''}`}
+                      onClick={() => setExpandedObj(isOpen ? null : obj.name)}
+                      onDoubleClick={() => insertToken(obj.name)}
+                      title="Click to inspect fields · Double-click to insert into SQL"
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {isOpen ? '▾' : '▸'} {obj.name}
+                      </span>
+                      <span className="d360-badge d360-badge-muted">
+                        {obj.mapped ? `${obj.fields.length}f` : 'unmapped'}
+                      </span>
+                    </div>
+                    {isOpen && (
+                      <div className="d360-fields">
+                        <div style={{ marginBottom: 4, display: 'flex', gap: 4 }}>
+                          <button
+                            className="d360-btn d360-btn-sm"
+                            onClick={() => insertToken(obj.name)}
+                          >
+                            + Insert Name
+                          </button>
+                          <button
+                            className="d360-btn d360-btn-sm"
+                            onClick={() => handleSqlChange(`SELECT *\nFROM ${obj.name}\nLIMIT 50`)}
+                          >
+                            Preview 50
+                          </button>
+                        </div>
+                        {obj.fields.map((f) => (
+                          <div
+                            key={f.name}
+                            className="d360-field-row"
+                            onClick={() => insertToken(f.name)}
+                            title="Click to insert field"
+                          >
+                            <span>{f.name}</span>
+                            <span style={{ fontSize: 10, opacity: 0.7 }}>
+                              {f.type}
+                              {f.isPrimaryKey ? ' · PK' : ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="d360-sidebar-foot">
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+          <input
+            type="checkbox"
+            checked={showUnmappedDmos}
+            onChange={(e) => onToggleUnmappedDmos(e.target.checked)}
+            disabled={!orgKey}
+          />
+          <span>Show unmapped DMOs</span>
+        </label>
+        <span>{catalog ? `${catalog.objects.length} obj` : 'Not cached'}</span>
+      </div>
+    </aside>
+  );
+}
+
+function SqlResultsTable({ result, onInspectIdInGraph }: {
+  result: SqlExecutionResult | null;
+  onInspectIdInGraph: (id: string) => void;
+}) {
+  return (
+    <div className="d360-table-wrap">
+      {!result || result.columns.length === 0 ? (
+        <div className="d360-empty">
+          {result?.error ? `Query error: ${result.error}` : 'No rows to display yet.'}
+        </div>
+      ) : (
+        <table className="d360-table">
+          <thead>
+            <tr>
+              {result.columns.map((col) => (
+                <th key={col.name}>
+                  {col.name}{' '}
+                  <span style={{ fontWeight: 400, opacity: 0.6 }}>{col.type}</span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {result.rows.map((row, rowIdx) => (
+              <tr key={rowIdx}>
+                {result.columns.map((col, colIdx) => {
+                  const cell = row[colIdx];
+                  if (cell === null || cell === undefined) {
+                    return (
+                      <td key={col.name} style={{ opacity: 0.5, fontStyle: 'italic' }}>
+                        null
+                      </td>
+                    );
+                  }
+                  const text = typeof cell === 'object' ? JSON.stringify(cell) : String(cell);
+                  const isIdCol = ID_COLUMN_HINT.test(col.name) && text.length > 0 && text.length <= 128;
+                  return (
+                    <td key={col.name}>
+                      {isIdCol ? (
+                        <button
+                          className="d360-link-btn"
+                          title="Inspect this ID in Data Graph Explorer"
+                          onClick={() => onInspectIdInGraph(text)}
+                        >
+                          {text}
+                        </button>
+                      ) : (
+                        text
+                      )}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function SqlQueryDrawer({ drawer, savedQueries, history, saveTitle, setSaveTitle, onClose, handleSaveCurrentQuery, handleSqlChange, onDeleteSavedQuery }: {
+  drawer: 'saved' | 'history';
+  savedQueries: SavedQueryRecord[];
+  history: QueryHistoryRecord[];
+  saveTitle: string;
+  setSaveTitle: (title: string) => void;
+  onClose: () => void;
+  handleSaveCurrentQuery: () => Promise<void>;
+  handleSqlChange: (sql: string) => void;
+  onDeleteSavedQuery: (id: string) => Promise<void>;
+}) {
+  return (
+    <aside className="d360-drawer">
+      <div className="d360-sidebar-head">
+        <div className="d360-row-between">
+          <span className="d360-section-label">
+            {drawer === 'saved' ? 'Saved Queries' : 'Query History'}
+          </span>
+          <button className="d360-btn d360-btn-sm" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        {drawer === 'saved' && (
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              className="d360-input"
+              style={{ flex: 1 }}
+              value={saveTitle}
+              onChange={(e) => setSaveTitle(e.target.value)}
+              placeholder="Save current query as..."
+            />
+            <button className="d360-btn d360-btn-primary d360-btn-sm" onClick={() => void handleSaveCurrentQuery()}>
+              Save
+            </button>
+          </div>
+        )}
+      </div>
+      <div className="d360-scroll">
+        {drawer === 'saved' ? (
+          savedQueries.length === 0 ? (
+            <div className="d360-empty">No saved queries for this project yet.</div>
+          ) : (
+            savedQueries.map((sq) => (
+              <div key={sq.id} className="d360-dg-card" onClick={() => handleSqlChange(sq.sql)}>
+                <div className="d360-row-between">
+                  <strong>{sq.title}</strong>
+                  <button
+                    className="d360-btn d360-btn-sm"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void onDeleteSavedQuery(sq.id);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+                <div style={{ fontSize: 11, opacity: 0.7, marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {sq.sql}
+                </div>
+              </div>
+            ))
+          )
+        ) : history.length === 0 ? (
+          <div className="d360-empty">No query runs recorded yet.</div>
+        ) : (
+          history.map((h) => (
+            <div key={h.id} className="d360-dg-card" onClick={() => handleSqlChange(h.sql)}>
+              <div className="d360-row-between">
+                <span className={`d360-badge ${h.status === 'FINISHED' ? 'd360-badge-rt' : 'd360-badge-danger'}`}>
+                  {h.status}
+                </span>
+                <span style={{ fontSize: 11, opacity: 0.7 }}>
+                  {h.rowCount} rows · {h.latencyMs} ms
+                </span>
+              </div>
+              <div style={{ fontSize: 11, fontFamily: 'var(--d360-mono)', marginTop: 4, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {h.sql}
+              </div>
+            </div>
+          ))
+        )}
+      </div>
+    </aside>
   );
 }

@@ -75,6 +75,44 @@ function ok<T>(data: T, byteLength = 512, latencyMs = 25): ConnectResponse<T> {
 }
 
 describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
+  it.each([
+    ['workbench.saveTab', { title: 'Query.sql', sql: 'SELECT 1' }],
+    ['workbench.saveQuery', { title: 'Query', sql: 'SELECT 1' }],
+    ['graphs.presets.save', { name: 'Graph', graphEntityName: 'Graph', mode: 'id' }]
+  ] as const)('scopes %s updates to the owning project', async (method, fields) => {
+    const host = createFakeHost();
+    await createPlugin(host.zcc, { transport: createFakeTransport(() => ok(null)) });
+    const record = await host.callRpc<{ id: string }>(method, { ...fields, projectId: 'owner' });
+    await expect(host.callRpc(method, { ...fields, id: record.id, projectId: 'owner' })).resolves.toMatchObject({ id: record.id });
+    await expect(host.callRpc(method, { ...fields, id: record.id, projectId: 'other' })).rejects.toThrow(/another project/i);
+  });
+
+  it('logs project lookup failures with the project ID', async () => {
+    const host = createFakeHost();
+    vi.spyOn(host.zcc.sdk.projects, 'list').mockRejectedValueOnce(new Error('Host unavailable'));
+    await createPlugin(host.zcc, { transport: createFakeTransport(() => ok(null)) });
+    await host.callRpc('workbench.load', { projectId: 'missing-project' });
+    expect(host.logs).toContainEqual({ level: 'warn', message: expect.stringMatching(/missing-project.*Host unavailable/) });
+  });
+
+  it('keeps a single history entry when polling reaches its limit and the query later finishes', async () => {
+    const host = createFakeHost({ projects: [{ id: 'proj-sql', name: 'SQL', path: '/repos/sql' }] });
+    let finished = false;
+    const transport = createFakeTransport(() => ok({
+      queryId: 'slow-query',
+      status: { completionStatus: finished ? 'FINISHED' : 'RUNNING', rowCount: finished ? 12 : 0 }
+    }));
+    await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    const tool = host.agentTools.get('d360_query_sql')!;
+    await expect(tool.execute({ sql: 'SELECT 1' }, { projectId: 'proj-sql' })).resolves.toMatchObject({ status: 'RUNNING' });
+    const loadHistory = async () => (await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-sql' })).history;
+    expect(await loadHistory()).toMatchObject([{ sql: 'SELECT 1', status: 'RUNNING' }]);
+    finished = true;
+    const poll = () => host.callRpc('sql.status', { orgKey: 'd360-uat', queryId: 'slow-query' });
+    await Promise.all([poll(), poll()]);
+    expect(await loadHistory()).toMatchObject([{ sql: 'SELECT 1', status: 'FINISHED', rowCount: 12 }]);
+  });
+
   it('wires project workbench, org prefs, fast-load catalog cache, and lazy unmapped DMOs', async () => {
     const host = createFakeHost({
       projects: [{ id: 'proj-1', name: 'Retail D360', path: '/repos/retail-d360' }],
@@ -207,6 +245,20 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     // Dispose clears in-memory session cache
     await host.dispose();
     expect(transport.cleared).toBe(true);
+  });
+
+  it('updates a pending history entry when the query is cancelled', async () => {
+    const host = createFakeHost();
+    const transport = createFakeTransport((_org, req) => req.method === 'DELETE'
+      ? ok(null)
+      : ok({ queryId: 'cancel-me', status: { completionStatus: 'RUNNING' } }));
+    await createPlugin(host.zcc, { transport });
+    const projectId = 'proj-sql';
+    const orgKey = 'd360-uat';
+    await host.callRpc('sql.submit', { projectId, orgKey, sql: 'SELECT 1' });
+    await host.callRpc('sql.cancel', { orgKey, queryId: 'cancel-me' });
+    const state = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId });
+    expect(state.history).toMatchObject([{ sql: 'SELECT 1', status: 'CANCELLED' }]);
   });
 
   it('runs async SQL polling, pagination, cancel, export, saved queries, and history', async () => {

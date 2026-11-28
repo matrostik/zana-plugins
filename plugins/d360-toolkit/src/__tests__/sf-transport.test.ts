@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SfSessionTransport, type CommandRunner, type FetchLike } from '../server/sf-transport.ts';
+import { defaultCommandRunner, SfSessionTransport, type CommandRunner, type FetchLike } from '../server/sf-transport.ts';
 
 describe('SfSessionTransport', () => {
   const tempDirs: string[] = [];
@@ -11,6 +11,20 @@ describe('SfSessionTransport', () => {
     for (const dir of tempDirs.splice(0)) {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.skipIf(process.platform !== 'win32')('launches the Salesforce npm CLI directly and preserves literal arguments', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'd360-sf-shim-'));
+    tempDirs.push(dir);
+    const shim = join(dir, 'sf.cmd');
+    const entry = join(dir, 'node_modules', '@salesforce', 'cli', 'bin');
+    mkdirSync(entry, { recursive: true });
+    writeFileSync(shim, '@exit /b 17\r\n');
+    writeFileSync(join(entry, 'run.js'), 'console.log(JSON.stringify(process.argv.slice(2)));');
+    const args = ['org with spaces', 'a & b', '{"sql":"SELECT 1"}'];
+    const result = await defaultCommandRunner(shim, args);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(args);
   });
 
   it('discovers and classifies orgs (prod, sandbox, scratch, devhub) and detects .sf/config.json', async () => {
