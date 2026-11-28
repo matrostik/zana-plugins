@@ -2,6 +2,11 @@
 
 Google Antigravity ACP thread provider for Zana Command Center, powered directly by Google's official **Native ACP Server (`agy_acp_server`)**.
 
+## 0.3.5 — Native skills discovery in Zana UI & composer `/` menu
+
+- Declares `.agents/skills` (project workspace ancestors) via `experimental_nativeSkillRoots` and enables `experimental_resolvesNativeRoots` in `server.ts`.
+- Exports the host `resolveNativeRoots` RPC handler in `host.ts` (`experimental_nativeRootsHostContract`) resolving `<managedGeminiHome>/config/skills` so Zana's Skills UI and composer `/` menu list Antigravity skills automatically.
+
 ## 0.3.4 — Composer icon
 
 - The Antigravity harness tab and model picker button use the Gemini sparkle in Zana versions that display a letter for plugin providers.
@@ -41,11 +46,12 @@ The saved-mode recovery control belongs to Zana itself and is implemented separa
 
 4. **Provider config (`src/provider-config.ts`)**: settings normalization, the launch spec (`_meta.parameterizedModelPicker: true`, `nativeReasoning.configId: 'thinking_level'`), and the projections into thread health, `model/list` replies and the Settings doctor status.
 
-5. **Host Provider Bridge (`host.ts`)**:
+5. **Host Provider Bridge & Native Roots (`host.ts`)**:
    - The manifest declares `host.ts` as its source entry; the build emits `dist/host.js`. Path installs must never use the emitted bundle as the next build's input.
    - Launches `agy_acp_server` as a persistent per-thread ACP server.
    - Intercepts `provider/health`, `model/list`, and `provider/usage`.
    - Transparently upgrades legacy `agy-*` `providerThreadId` resume requests into fresh `thread/start` sessions.
+   - Exports the `resolveNativeRoots` host entry returning `<managedGeminiHome>/config/skills`.
 
 Domain terms are defined in [GLOSSARY.md](GLOSSARY.md).
 

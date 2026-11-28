@@ -54,6 +54,10 @@ function getProviderRegistrationConfig(initialLaunchSpec: ReturnType<typeof buil
     icon: ICON,
     family: 'acp',
     experimental_visibility: 'installed' as const,
+    experimental_nativeSkillRoots: {
+      project: [{ path: '.agents/skills', ancestors: true }]
+    },
+    experimental_resolvesNativeRoots: true,
     experimental_bridgeOptions: {
       acpDialect: 'generic',
       parameterizedModelPicker: true,

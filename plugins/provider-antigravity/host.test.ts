@@ -1,13 +1,15 @@
 import './src/test-environment.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
+import { experimental_nativeRootsHostContract } from '@zana-ai/zcc-plugin-sdk/host';
+import hostEntry, {
   ensureLaunchSpec,
   experimental_providerBridge,
   isLegacyAgyThreadResume,
   realAcpBridge,
+  resolveAntigravityNativeRoots,
   transformLegacyResumeForNative
 } from './host.js';
 import * as nativeAuth from './src/native-auth.js';
@@ -379,6 +381,63 @@ describe('host.ts provider bridge and launch helpers', () => {
     expect(() => experimental_providerBridge.onClose?.()).not.toThrow();
     expect(() => experimental_providerBridge.onSigterm?.()).not.toThrow();
     expect(() => experimental_providerBridge.onSigint?.()).not.toThrow();
+  });
+});
 
+describe('host.ts native roots host entry', () => {
+  it('exports a native-roots host entry satisfying the Zana SDK contract', async () => {
+    expect(hostEntry.experimental_apiVersion).toBe(1);
+    expect(hostEntry.contract).toBe(experimental_nativeRootsHostContract);
+
+    const rawAnswer = await hostEntry.handlers.resolveNativeRoots(
+      { providerId: 'antigravity', cwd: null },
+      {} as any
+    );
+    const parsed = experimental_nativeRootsHostContract.resolveNativeRoots.output.parse(rawAnswer);
+
+    expect(parsed).toEqual({
+      skills: [
+        {
+          path: join(resolve(process.env.ZCC_DATA_DIR!), 'state', 'antigravity-gemini-home', 'config', 'skills'),
+          origin: 'user',
+          recursive: false,
+          ancestors: false,
+          namePrefix: '',
+          shape: 'skills'
+        }
+      ],
+      commands: []
+    });
+  });
+
+  it('resolves managed config/skills for custom ZCC_DATA_DIR, custom GEMINI_HOME, and sanitized GEMINI_HOME', () => {
+    const base = resolve(process.env.USERPROFILE!);
+
+    const fromDataDir = resolveAntigravityNativeRoots({
+      USERPROFILE: base,
+      ZCC_DATA_DIR: join(base, 'custom-zcc')
+    });
+    expect(fromDataDir).toEqual({
+      skills: [{ path: join(base, 'custom-zcc', 'state', 'antigravity-gemini-home', 'config', 'skills'), origin: 'user', shape: 'skills' }],
+      commands: []
+    });
+
+    const fromCustomGemini = resolveAntigravityNativeRoots({
+      USERPROFILE: base,
+      GEMINI_HOME: join(base, 'custom-gemini')
+    });
+    expect(fromCustomGemini).toEqual({
+      skills: [{ path: join(base, 'custom-gemini', 'antigravity-zcc-home', 'config', 'skills'), origin: 'user', shape: 'skills' }],
+      commands: []
+    });
+
+    const fromSanitizedGemini = resolveAntigravityNativeRoots({
+      USERPROFILE: base,
+      GEMINI_HOME: join(base, 'already-sanitized', 'antigravity-gemini-home')
+    });
+    expect(fromSanitizedGemini).toEqual({
+      skills: [{ path: join(base, 'already-sanitized', 'antigravity-gemini-home', 'config', 'skills'), origin: 'user', shape: 'skills' }],
+      commands: []
+    });
   });
 });

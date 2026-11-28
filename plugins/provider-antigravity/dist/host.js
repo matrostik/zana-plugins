@@ -46,7 +46,7 @@ var require_windows = __commonJS({
     module.exports = isexe;
     isexe.sync = sync;
     var fs3 = __require("fs");
-    function checkPathExt(path5, options) {
+    function checkPathExt(path6, options) {
       var pathext = options.pathExt !== void 0 ? options.pathExt : process.env.PATHEXT;
       if (!pathext) {
         return true;
@@ -57,25 +57,25 @@ var require_windows = __commonJS({
       }
       for (var i = 0; i < pathext.length; i++) {
         var p = pathext[i].toLowerCase();
-        if (p && path5.substr(-p.length).toLowerCase() === p) {
+        if (p && path6.substr(-p.length).toLowerCase() === p) {
           return true;
         }
       }
       return false;
     }
-    function checkStat(stat3, path5, options) {
+    function checkStat(stat3, path6, options) {
       if (!stat3.isSymbolicLink() && !stat3.isFile()) {
         return false;
       }
-      return checkPathExt(path5, options);
+      return checkPathExt(path6, options);
     }
-    function isexe(path5, options, cb) {
-      fs3.stat(path5, function(er, stat3) {
-        cb(er, er ? false : checkStat(stat3, path5, options));
+    function isexe(path6, options, cb) {
+      fs3.stat(path6, function(er, stat3) {
+        cb(er, er ? false : checkStat(stat3, path6, options));
       });
     }
-    function sync(path5, options) {
-      return checkStat(fs3.statSync(path5), path5, options);
+    function sync(path6, options) {
+      return checkStat(fs3.statSync(path6), path6, options);
     }
   }
 });
@@ -86,13 +86,13 @@ var require_mode = __commonJS({
     module.exports = isexe;
     isexe.sync = sync;
     var fs3 = __require("fs");
-    function isexe(path5, options, cb) {
-      fs3.stat(path5, function(er, stat3) {
+    function isexe(path6, options, cb) {
+      fs3.stat(path6, function(er, stat3) {
         cb(er, er ? false : checkStat(stat3, options));
       });
     }
-    function sync(path5, options) {
-      return checkStat(fs3.statSync(path5), options);
+    function sync(path6, options) {
+      return checkStat(fs3.statSync(path6), options);
     }
     function checkStat(stat3, options) {
       return stat3.isFile() && checkMode(stat3, options);
@@ -125,7 +125,7 @@ var require_isexe = __commonJS({
     }
     module.exports = isexe;
     isexe.sync = sync;
-    function isexe(path5, options, cb) {
+    function isexe(path6, options, cb) {
       if (typeof options === "function") {
         cb = options;
         options = {};
@@ -135,7 +135,7 @@ var require_isexe = __commonJS({
           throw new TypeError("callback not provided");
         }
         return new Promise(function(resolve6, reject) {
-          isexe(path5, options || {}, function(er, is) {
+          isexe(path6, options || {}, function(er, is) {
             if (er) {
               reject(er);
             } else {
@@ -144,7 +144,7 @@ var require_isexe = __commonJS({
           });
         });
       }
-      core(path5, options || {}, function(er, is) {
+      core(path6, options || {}, function(er, is) {
         if (er) {
           if (er.code === "EACCES" || options && options.ignoreErrors) {
             er = null;
@@ -154,9 +154,9 @@ var require_isexe = __commonJS({
         cb(er, is);
       });
     }
-    function sync(path5, options) {
+    function sync(path6, options) {
       try {
-        return core.sync(path5, options || {});
+        return core.sync(path6, options || {});
       } catch (er) {
         if (options && options.ignoreErrors || er.code === "EACCES") {
           return false;
@@ -172,7 +172,7 @@ var require_isexe = __commonJS({
 var require_which = __commonJS({
   "../../node_modules/which/which.js"(exports, module) {
     var isWindows = process.platform === "win32" || process.env.OSTYPE === "cygwin" || process.env.OSTYPE === "msys";
-    var path5 = __require("path");
+    var path6 = __require("path");
     var COLON = isWindows ? ";" : ":";
     var isexe = require_isexe();
     var getNotFoundError = (cmd) => Object.assign(new Error(`not found: ${cmd}`), { code: "ENOENT" });
@@ -210,7 +210,7 @@ var require_which = __commonJS({
           return opt.all && found.length ? resolve6(found) : reject(getNotFoundError(cmd));
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
-        const pCmd = path5.join(pathPart, cmd);
+        const pCmd = path6.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
         resolve6(subStep(p, i, 0));
       });
@@ -237,7 +237,7 @@ var require_which = __commonJS({
       for (let i = 0; i < pathEnv.length; i++) {
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
-        const pCmd = path5.join(pathPart, cmd);
+        const pCmd = path6.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
         for (let j = 0; j < pathExt.length; j++) {
           const cur = p + pathExt[j];
@@ -285,7 +285,7 @@ var require_path_key = __commonJS({
 var require_resolveCommand = __commonJS({
   "../../node_modules/cross-spawn/lib/util/resolveCommand.js"(exports, module) {
     "use strict";
-    var path5 = __require("path");
+    var path6 = __require("path");
     var which = require_which();
     var getPathKey = require_path_key();
     function resolveCommandAttempt(parsed, withoutPathExt) {
@@ -303,7 +303,7 @@ var require_resolveCommand = __commonJS({
       try {
         resolved = which.sync(parsed.command, {
           path: env[getPathKey({ env })],
-          pathExt: withoutPathExt ? path5.delimiter : void 0
+          pathExt: withoutPathExt ? path6.delimiter : void 0
         });
       } catch (e) {
       } finally {
@@ -312,7 +312,7 @@ var require_resolveCommand = __commonJS({
         }
       }
       if (resolved) {
-        resolved = path5.resolve(hasCustomCwd ? parsed.options.cwd : "", resolved);
+        resolved = path6.resolve(hasCustomCwd ? parsed.options.cwd : "", resolved);
       }
       return resolved;
     }
@@ -366,8 +366,8 @@ var require_shebang_command = __commonJS({
       if (!match) {
         return null;
       }
-      const [path5, argument] = match[0].replace(/#! ?/, "").split(" ");
-      const binary = path5.split("/").pop();
+      const [path6, argument] = match[0].replace(/#! ?/, "").split(" ");
+      const binary = path6.split("/").pop();
       if (binary === "env") {
         return argument;
       }
@@ -402,7 +402,7 @@ var require_readShebang = __commonJS({
 var require_parse = __commonJS({
   "../../node_modules/cross-spawn/lib/parse.js"(exports, module) {
     "use strict";
-    var path5 = __require("path");
+    var path6 = __require("path");
     var resolveCommand = require_resolveCommand();
     var escape = require_escape();
     var readShebang = require_readShebang();
@@ -427,7 +427,7 @@ var require_parse = __commonJS({
       const needsShell = !isExecutableRegExp.test(commandFile);
       if (parsed.options.forceShell || needsShell) {
         const needsDoubleEscapeMetaChars = isCmdShimRegExp.test(commandFile);
-        parsed.command = path5.normalize(parsed.command);
+        parsed.command = path6.normalize(parsed.command);
         parsed.command = escape.command(parsed.command);
         parsed.args = parsed.args.map((arg) => escape.argument(arg, needsDoubleEscapeMetaChars));
         const shellCommand = [parsed.command].concat(parsed.args).join(" ");
@@ -536,6 +536,9 @@ var require_cross_spawn = __commonJS({
     module.exports._enoent = enoent;
   }
 });
+
+// host.ts
+import { join as join6 } from "node:path";
 
 // ../../node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -1354,10 +1357,10 @@ function mergeDefs(...defs) {
 function cloneDef(schema) {
   return mergeDefs(schema._zod.def);
 }
-function getElementAtPath(obj, path5) {
-  if (!path5)
+function getElementAtPath(obj, path6) {
+  if (!path6)
     return obj;
-  return path5.reduce((acc, key) => acc?.[key], obj);
+  return path6.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -1697,11 +1700,11 @@ function explicitlyAborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path5, issues) {
+function prefixIssues(path6, issues) {
   return issues.map((iss) => {
     var _a3;
     (_a3 = iss).path ?? (_a3.path = []);
-    iss.path.unshift(path5);
+    iss.path.unshift(path6);
     return iss;
   });
 }
@@ -2163,16 +2166,16 @@ function flattenError(error62, mapper = (issue2) => issue2.message) {
 }
 function formatError(error62, mapper = (issue2) => issue2.message) {
   const fieldErrors = { _errors: [] };
-  const processError = (error63, path5 = []) => {
+  const processError = (error63, path6 = []) => {
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else {
-        const fullpath = [...path5, ...issue2.path];
+        const fullpath = [...path6, ...issue2.path];
         if (fullpath.length === 0) {
           fieldErrors._errors.push(mapper(issue2));
         } else {
@@ -2211,17 +2214,17 @@ function formatError(error62, mapper = (issue2) => issue2.message) {
 }
 function treeifyError(error62, mapper = (issue2) => issue2.message) {
   const result = { errors: [] };
-  const processError = (error63, path5 = []) => {
+  const processError = (error63, path6 = []) => {
     var _a3;
     for (const issue2 of error63.issues) {
       if (issue2.code === "invalid_union" && issue2.errors.length) {
-        issue2.errors.map((issues) => processError({ issues }, [...path5, ...issue2.path]));
+        issue2.errors.map((issues) => processError({ issues }, [...path6, ...issue2.path]));
       } else if (issue2.code === "invalid_key") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else if (issue2.code === "invalid_element") {
-        processError({ issues: issue2.issues }, [...path5, ...issue2.path]);
+        processError({ issues: issue2.issues }, [...path6, ...issue2.path]);
       } else {
-        const fullpath = [...path5, ...issue2.path];
+        const fullpath = [...path6, ...issue2.path];
         if (fullpath.length === 0) {
           result.errors.push(mapper(issue2));
           continue;
@@ -2260,8 +2263,8 @@ function treeifyError(error62, mapper = (issue2) => issue2.message) {
 }
 function toDotPath(_path) {
   const segs = [];
-  const path5 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
-  for (const seg of path5) {
+  const path6 = _path.map((seg) => typeof seg === "object" ? seg.key : seg);
+  for (const seg of path6) {
     if (typeof seg === "number")
       segs.push(`[${seg}]`);
     else if (typeof seg === "symbol")
@@ -19399,13 +19402,13 @@ function resolveRef(ref, ctx) {
   if (!ref.startsWith("#")) {
     throw new Error("External $ref is not supported, only local refs (#/...) are allowed");
   }
-  const path5 = ref.slice(1).split("/").filter(Boolean);
-  if (path5.length === 0) {
+  const path6 = ref.slice(1).split("/").filter(Boolean);
+  if (path6.length === 0) {
     return ctx.rootSchema;
   }
   const defsKey = ctx.version === "draft-2020-12" ? "$defs" : "definitions";
-  if (path5[0] === defsKey) {
-    const key = path5[1] === void 0 ? void 0 : decodeJSONPointerSegment(path5[1]);
+  if (path6[0] === defsKey) {
+    const key = path6[1] === void 0 ? void 0 : decodeJSONPointerSegment(path6[1]);
     if (!key || !ctx.defs[key]) {
       throw new Error(`Reference not found: ${ref}`);
     }
@@ -20254,15 +20257,26 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
-// ../../.zana-sdk/packages/domain/src/bb-thread/active-thinking.ts
+// ../../.zana-sdk/packages/plugin-sdk/dist/host.js
+import path from "node:path";
+function defineRpcContract(contract) {
+  return contract;
+}
+function experimental_defineHostEntry(args) {
+  return {
+    experimental_apiVersion: 1,
+    contract: args.contract,
+    handlers: args.handlers,
+    ...args.experimental_signals === void 0 ? {} : { experimental_signals: args.experimental_signals },
+    ...args.dispose === void 0 ? {} : { dispose: args.dispose }
+  };
+}
 var activeThinkingSchema = external_exports.object({
   id: external_exports.string(),
   text: external_exports.string(),
   startedAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/shared-types.ts
 var reasoningLevelValues = [
   "none",
   "low",
@@ -20463,78 +20477,6 @@ var promptInputSchema = external_exports.discriminatedUnion("type", [
     ...promptInputVisibilityFields
   })
 ]);
-function isSelectedPromptCommandMention(mention, selector) {
-  return mention.resource.kind === "command" && mention.resource.trigger === selector.trigger && mention.resource.name === selector.name;
-}
-var BUILTIN_COMPACT_COMMAND = { trigger: "/", name: "compact" };
-function isStandaloneBuiltinCompactCommand(input2) {
-  const selected = input2.flatMap(
-    (item) => item.type === "text" ? item.mentions.filter(
-      (mention2) => isSelectedPromptCommandMention(mention2, BUILTIN_COMPACT_COMMAND)
-    ).map((mention2) => ({ mention: mention2, text: item.text })) : []
-  );
-  const standalone = selected[0];
-  if (selected.length !== 1 || !standalone || input2.some((item) => item.type !== "text")) {
-    return false;
-  }
-  const { mention, text } = standalone;
-  if (mention.resource.kind !== "command" || mention.resource.source !== "command" || mention.resource.origin !== "builtin" || text.slice(mention.start, mention.end) !== "/compact") {
-    return false;
-  }
-  return removeCommandMentionsFromPromptInput(
-    input2,
-    BUILTIN_COMPACT_COMMAND
-  ).every((item) => item.type === "text" && item.text.trim() === "");
-}
-function commandRemovalRanges(input2, selector) {
-  return input2.mentions.filter((mention) => isSelectedPromptCommandMention(mention, selector)).map((mention) => ({
-    start: mention.start,
-    end: input2.text[mention.end] === " " && mention.end < input2.text.length ? mention.end + 1 : mention.end
-  })).sort((left, right) => left.start - right.start || left.end - right.end);
-}
-function removedBefore(ranges, position) {
-  let removed = 0;
-  for (const range of ranges) {
-    if (range.end <= position) {
-      removed += range.end - range.start;
-    }
-  }
-  return removed;
-}
-function isInsideRemovalRange(ranges, mention) {
-  return ranges.some(
-    (range) => mention.start < range.end && mention.end > range.start
-  );
-}
-function removeCommandMentionsFromTextInput(input2, selector) {
-  const ranges = commandRemovalRanges(input2, selector);
-  if (ranges.length === 0) {
-    return input2;
-  }
-  let text = "";
-  let cursor = 0;
-  for (const range of ranges) {
-    text += input2.text.slice(cursor, range.start);
-    cursor = range.end;
-  }
-  text += input2.text.slice(cursor);
-  return {
-    ...input2,
-    text,
-    mentions: input2.mentions.filter(
-      (mention) => !isSelectedPromptCommandMention(mention, selector) && !isInsideRemovalRange(ranges, mention)
-    ).map((mention) => {
-      const start = mention.start - removedBefore(ranges, mention.start);
-      const end = mention.end - removedBefore(ranges, mention.end);
-      return { ...mention, start, end };
-    })
-  };
-}
-function removeCommandMentionsFromPromptInput(input2, selector) {
-  return input2.map(
-    (item) => item.type === "text" ? removeCommandMentionsFromTextInput(item, selector) : item
-  );
-}
 var threadExecutionSourceSchema = external_exports.enum([
   "client/thread/start",
   "client/turn/requested",
@@ -20631,9 +20573,6 @@ var projectExecutionDefaultsSchema = external_exports.object({
   reasoningLevel: reasoningLevelSchema,
   permissionMode: permissionModeSchema
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/acp-cli.ts
-var ACP_DEFAULT_MODEL_ID = "acp-default";
 var providerSkillRootPathSchema = external_exports.string().min(1).refine((value) => {
   const normalized = value.replaceAll("\\", "/");
   return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every(
@@ -20714,8 +20653,6 @@ var acpPermissionCliSchema = external_exports.object({
     });
   }
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/app-settings.ts
 var appSettingsSchema = external_exports.object({
   /** Show shortcut hints after holding Command or Control. */
   showKeyboardHints: external_exports.boolean(),
@@ -20752,8 +20689,6 @@ var appSettingsSchema = external_exports.object({
    */
   onboardingCompletedAt: external_exports.string().nullable()
 }).strict();
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/app-keybindings.ts
 var THREAD_JUMP_APP_COMMAND_IDS = [
   "thread.jump.1",
   "thread.jump.2",
@@ -20890,8 +20825,6 @@ var appKeybindingOverridesSchema = external_exports.array(appKeybindingOverrideS
     seen.add(override.command);
   }
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/json-value.ts
 var jsonValueSchema = external_exports.lazy(
   () => external_exports.union([
     external_exports.string(),
@@ -20906,8 +20839,6 @@ var jsonObjectSchema = external_exports.record(
   external_exports.string(),
   jsonValueSchema
 );
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/code-theme.ts
 var DEFAULT_CODE_THEME_DARK = "pierre-dark";
 var DEFAULT_CODE_THEME_LIGHT = "pierre-light";
 var codeThemeNameSchema = external_exports.string().min(1).max(128).regex(
@@ -20936,8 +20867,6 @@ var uiCodeThemeDeclarationSchema = external_exports.object({
   dark: external_exports.string().min(1).max(256).optional(),
   light: external_exports.string().min(1).max(256).optional()
 }).strict();
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/app-theme.ts
 var builtInThemeIdSchema = external_exports.enum([
   "default",
   "nord",
@@ -20994,8 +20923,6 @@ var appThemeSelectionSchema = external_exports.object({
   themeId: external_exports.string().min(1),
   faviconColor: faviconColorPreferenceSchema
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/background-task.ts
 var backgroundTaskStatusValues = [
   "pending",
   "running",
@@ -21054,16 +20981,12 @@ var backgroundTaskUsageSchema = external_exports.object({
   toolUses: external_exports.number(),
   durationMs: external_exports.number()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-interaction-limits.ts
 var PLUGIN_INTERACTION_MAX_TITLE_LENGTH = 160;
 var PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES = 64 * 1024;
 var PLUGIN_INTERACTION_MAX_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1e3;
 function jsonByteLength(value) {
   return new TextEncoder().encode(JSON.stringify(value)).length;
 }
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/item-presentation.ts
 var THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH = 280;
 var threadEventItemPresentationLabelSchema = external_exports.object({
   /** Present-tense row title while the item is in flight ("Reading file"). */
@@ -21100,8 +21023,6 @@ var threadEventItemPresentationSchema = external_exports.object({
     tone: external_exports.string().min(1).optional()
   }).optional()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/provider-extension-kind.ts
 var EXTENSION_KIND_PATTERN = /^[a-z0-9-]+\/[a-z0-9-]+$/u;
 function isExtensionKind(value) {
   return EXTENSION_KIND_PATTERN.test(value);
@@ -21109,8 +21030,6 @@ function isExtensionKind(value) {
 var extensionKindSchema = external_exports.string().refine(isExtensionKind, {
   message: 'extension kinds are "<pluginId>/<name>" (lowercase letters, digits, and "-")'
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/pending-interactions.ts
 var pendingInteractionStatusSchema = external_exports.enum([
   "pending",
   "resolving",
@@ -21345,9 +21264,6 @@ var pendingInteractionPayloadSchema = external_exports.union([
   userQuestionPendingInteractionPayloadSchema,
   pluginExtensionInteractionRequestPayloadSchema
 ]);
-function isApprovalPendingInteractionPayload(payload) {
-  return payload.kind === "approval";
-}
 var approvalDecisionDiscriminatorError = "Invalid discriminator value. Expected 'allow_once' | 'allow_for_session' | 'deny'";
 var approvalPendingInteractionResolutionSchema = external_exports.discriminatedUnion(
   "decision",
@@ -21393,9 +21309,6 @@ var pendingInteractionResolutionSchema = external_exports.union(
   ],
   approvalDecisionDiscriminatorError
 );
-function isApprovalPendingInteractionResolution(resolution) {
-  return "decision" in resolution;
-}
 var approvalInteractionOutcomeSchema = external_exports.object({
   payload: approvalPendingInteractionPayloadSchema,
   resolution: approvalPendingInteractionResolutionSchema
@@ -21514,11 +21427,7 @@ var interactionLifecycleSchema = external_exports.union([
   pluginInteractionLifecycleSchema,
   pluginExtensionInteractionLifecycleSchema
 ]);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/protocol-ids.ts
 var clientTurnRequestIdSchema = external_exports.string().regex(/^creq_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/system-message.ts
 var systemMessageKindValues = [
   "ownership-assigned",
   "ownership-removed",
@@ -21541,8 +21450,6 @@ var systemMessageSubjectSchema = external_exports.discriminatedUnion("kind", [
     count: external_exports.number()
   })
 ]);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-events.ts
 var systemEventTypeValues = [
   "client/thread/start",
   "client/turn/requested",
@@ -21746,8 +21653,6 @@ var systemProviderTurnWatchdogEventDataSchema = external_exports.object({
   providerThreadId: external_exports.string().min(1).nullable(),
   firedAt: external_exports.number().int().nonnegative()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-event-scope.ts
 var threadEventScopeKindValues = ["thread", "turn"];
 var threadEventScopeKindSchema = external_exports.enum(threadEventScopeKindValues);
 var threadEventScopeSchema = external_exports.discriminatedUnion("kind", [
@@ -21934,8 +21839,6 @@ function validateThreadEventScope(args) {
   }
   return { valid: true };
 }
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-goal.ts
 var threadTimelineGoalStatusSchema = external_exports.enum([
   "active",
   "paused",
@@ -21951,8 +21854,6 @@ var threadTimelineGoalSchema = external_exports.object({
   tokensUsed: external_exports.number(),
   timeUsedSeconds: external_exports.number()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/provider-event.ts
 var threadEventItemStatusSchema = external_exports.enum([
   "pending",
   "completed",
@@ -22678,8 +22579,6 @@ var threadEventTypeSchema = external_exports.string().refine(
   (value) => threadEventTypeSet.has(value),
   "Invalid thread event type"
 );
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/change-kinds.ts
 var THREAD_CHANGE_KINDS = [
   "thread-created",
   "thread-deleted",
@@ -22882,8 +22781,6 @@ var changedMessageLenientSchema = external_exports.discriminatedUnion("entity", 
   hostChangedMessageLenientSchema,
   systemChangedMessageLenientSchema
 ]);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/claude-task-tools.ts
 var claudeTaskToolNameValues = [
   "TaskCreate",
   "TaskGet",
@@ -22954,8 +22851,6 @@ var claudeTaskToolOutputSchema = external_exports.union([
   claudeTaskListOutputSchema,
   claudeTaskUpdateOutputSchema
 ]);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/environment.ts
 var environmentStatusValues = [
   "provisioning",
   "ready",
@@ -23004,8 +22899,6 @@ var environmentSchema = external_exports.object({
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/experiments.ts
 var experimentKeys = [
   "claudeCodeMockCliTraffic",
   "newOnboarding",
@@ -23013,8 +22906,6 @@ var experimentKeys = [
 ];
 var experimentKeySchema = external_exports.enum(experimentKeys);
 var experimentsSchema = external_exports.record(experimentKeySchema, external_exports.boolean());
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/feature-flags.ts
 var featureFlagsSchema = external_exports.object({
   placeholder: external_exports.boolean(),
   /**
@@ -23031,8 +22922,6 @@ var featureFlagsSchema = external_exports.object({
    */
   timelineWindowEventBudget: external_exports.number().int().positive()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/git-checkout.ts
 var gitBranchForbiddenCharacterPattern = /[\u0000-\u001f\u007f\\:~^?*\[]/u;
 var gitBranchWhitespacePattern = /[ \t]/u;
 var gitReservedBranchNames = /* @__PURE__ */ new Set([
@@ -23126,8 +23015,6 @@ var projectSourceCheckoutSchema = external_exports.object({
    */
   selectedBranch: gitBranchRefClassificationSchema.nullable()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/host.ts
 var hostTypeValues = ["persistent"];
 var hostTypeSchema = external_exports.enum(hostTypeValues);
 var hostStatusValues = ["connected", "disconnected"];
@@ -23170,8 +23057,6 @@ var hostSchema = external_exports.object({
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/provider-skill-roots.ts
 function isAbsoluteProviderSkillRootPath(value) {
   if (value.length === 0) {
     return false;
@@ -23191,8 +23076,6 @@ function isRelativeProviderSkillRootPath(value) {
   const normalized = value.replaceAll("\\", "/");
   return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 }
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/native-roots.ts
 var PROVIDER_NATIVE_ROOTS_MAX = 32;
 var PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}:$/u;
 var nativeRootNamePrefixSchema = external_exports.string().refine(
@@ -23271,24 +23154,6 @@ var EMPTY_PROVIDER_NATIVE_ROOTS = Object.freeze({
   user: Object.freeze([]),
   project: Object.freeze([])
 });
-function normalizeProviderNativeRoot(entry) {
-  if (typeof entry === "string") {
-    return { path: entry, recursive: false, ancestors: false, namePrefix: "" };
-  }
-  return {
-    path: entry.path,
-    recursive: entry.recursive ?? false,
-    ancestors: entry.ancestors ?? false,
-    namePrefix: entry.namePrefix ?? "",
-    ...entry.skipIfManifest === void 0 ? {} : { skipIfManifest: entry.skipIfManifest }
-  };
-}
-function normalizeProviderNativeRoots(roots) {
-  return {
-    user: (roots?.user ?? []).map(normalizeProviderNativeRoot),
-    project: (roots?.project ?? []).map(normalizeProviderNativeRoot)
-  };
-}
 var providerResolvedNativeRootShapeSchema = external_exports.enum([
   "skills",
   "skill",
@@ -23343,6 +23208,18 @@ var providerResolvedNativeRootInputSchema = resolvedNativeRootFieldsSchema.parti
   namePrefix: true,
   shape: true
 });
+function normalizeProviderResolvedNativeRoot(root, side) {
+  return {
+    path: root.path,
+    origin: root.origin,
+    recursive: root.recursive ?? false,
+    ancestors: root.ancestors ?? false,
+    namePrefix: root.namePrefix ?? "",
+    shape: root.shape ?? (side === "skills" ? "skills" : "commands"),
+    ...root.fallbackName === void 0 ? {} : { fallbackName: root.fallbackName },
+    ...side === "skills" && root.skipIfManifest !== void 0 ? { skipIfManifest: root.skipIfManifest } : {}
+  };
+}
 var resolvedSkillShapes = /* @__PURE__ */ new Set([
   "skills",
   "skill",
@@ -23376,8 +23253,6 @@ var providerNativeRootSetSchema = external_exports.object({
   commands: providerNativeRootsSchema,
   resolved: providerResolvedNativeRootsSchema
 }).strict();
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/legacy-thread-events.ts
 var LEGACY_CODEX_GOAL_EXTENSION_KIND = "provider-codex/goal";
 var LEGACY_THREAD_EVENT_TYPES = [
   "thread/goal/updated",
@@ -23581,50 +23456,50 @@ function upgradeLegacyToolItem(item) {
   const tool = legacyBaseToolName(item.tool);
   const args = isRecord(item.arguments) ? item.arguments : void 0;
   if (LEGACY_READ_TOOL_NAMES.has(tool)) {
-    const path5 = firstStringField(args, ["file_path", "file", "path"]);
-    if (path5 === void 0) return item;
+    const path22 = firstStringField(args, ["file_path", "file", "path"]);
+    if (path22 === void 0) return item;
     return {
       type: "fileRead",
       ...sharedLegacyItemFields(item),
-      path: path5,
+      path: path22,
       cmd: legacyToolCallCommand(item.tool, args)
     };
   }
   if (LEGACY_CONTENT_SEARCH_TOOL_NAMES.has(tool)) {
     const query = firstStringField(args, ["pattern", "query"]);
     if (query === void 0) return item;
-    const path5 = firstStringField(args, ["path"]);
+    const path22 = firstStringField(args, ["path"]);
     return {
       type: "search",
       ...sharedLegacyItemFields(item),
       mode: "content",
       query,
-      ...path5 === void 0 ? {} : { path: path5 },
+      ...path22 === void 0 ? {} : { path: path22 },
       cmd: legacyToolCallCommand(item.tool, args)
     };
   }
   if (LEGACY_PATH_SEARCH_TOOL_NAMES.has(tool)) {
     const query = firstStringField(args, ["pattern"]);
-    const path5 = firstStringField(args, ["path"]);
-    if (query === void 0 && path5 === void 0) return item;
+    const path22 = firstStringField(args, ["path"]);
+    if (query === void 0 && path22 === void 0) return item;
     return {
       type: "search",
       ...sharedLegacyItemFields(item),
       mode: "path",
       query: query ?? "",
-      ...path5 === void 0 ? {} : { path: path5 },
+      ...path22 === void 0 ? {} : { path: path22 },
       cmd: legacyToolCallCommand(item.tool, args)
     };
   }
   if (LEGACY_LIST_TOOL_NAMES.has(tool)) {
-    const path5 = firstStringField(args, ["path"]);
-    if (path5 === void 0) return item;
+    const path22 = firstStringField(args, ["path"]);
+    if (path22 === void 0) return item;
     return {
       type: "search",
       ...sharedLegacyItemFields(item),
       mode: "list",
       query: "",
-      path: path5,
+      path: path22,
       cmd: legacyToolCallCommand(item.tool, args)
     };
   }
@@ -23643,8 +23518,6 @@ function upgradeLegacyToolItem(item) {
   }
   return item;
 }
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-catalog-category.ts
 var PLUGIN_CATALOG_CATEGORY_ID_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 var pluginCatalogCategoryIdSchema = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN);
 var pluginMarketplaceCollectionIdSchema = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN);
@@ -23749,8 +23622,6 @@ var PLUGIN_CATALOG_CATEGORIES = [
   }
 ];
 var pluginCatalogCategoryById = new Map(PLUGIN_CATALOG_CATEGORIES.map((category) => [category.id, category]));
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-icon.ts
 function isPluginOwnedIconPath(icon) {
   return icon.startsWith("./");
 }
@@ -23762,11 +23633,7 @@ var NAMESPACED_GLYPH_PATTERN = /^[a-z0-9-]+\/[a-z0-9][a-z0-9-]*$/u;
 function isNamespacedGlyph(glyph) {
   return NAMESPACED_GLYPH_PATTERN.test(glyph);
 }
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-id.ts
 var pluginIdSchema = external_exports.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-metadata.ts
 var PLUGIN_METADATA_MAX_BYTES = 256 * 1024;
 function exceedsPluginMetadataLimit(metadataJson) {
   return new TextEncoder().encode(metadataJson).byteLength > PLUGIN_METADATA_MAX_BYTES;
@@ -23779,8 +23646,6 @@ var pluginMetadataSchema = jsonObjectSchema.superRefine((value, ctx) => {
     });
   }
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-manifest.ts
 var requiredManifestString = external_exports.string().trim().min(1);
 var pluginBrandingIconsSchema = external_exports.record(
   external_exports.string().max(
@@ -23791,7 +23656,7 @@ var pluginBrandingIconsSchema = external_exports.record(
     'icon names use lowercase letters, digits and "-", starting with a letter or digit'
   ),
   requiredManifestString.refine(
-    (path5) => isPluginOwnedIconPath(path5) && path5.toLowerCase().endsWith(".svg"),
+    (path22) => isPluginOwnedIconPath(path22) && path22.toLowerCase().endsWith(".svg"),
     {
       message: 'icon paths are plugin-relative .svg files starting with "./" (for example "./icons/receipt.svg")'
     }
@@ -23855,8 +23720,6 @@ var pluginPackageJsonSchema = external_exports.object({
   }).optional(),
   bb: pluginBbManifestSchema
 }).passthrough();
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-marketplace-entry.ts
 var MARKETPLACE_MAX_SCREENSHOTS = 6;
 var NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/u;
 var TAG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
@@ -23995,12 +23858,8 @@ var marketplaceEntryV2Schema = external_exports.object({
   updatedAt: marketplaceDateTimeSchema.optional(),
   ...marketplaceEntryMetadataShape(false)
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-sdk-version.ts
 var PLUGIN_SDK_VERSION = "0.4.8";
 var PLUGIN_SDK_MAJOR = Number(PLUGIN_SDK_VERSION.split(".", 1)[0]);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/project.ts
 var projectKindValues = ["standard", "personal"];
 var projectKindSchema = external_exports.enum(projectKindValues);
 var projectSchema = external_exports.object({
@@ -24025,8 +23884,6 @@ var localPathProjectSourceSchema = baseProjectSourceSchema.extend({
   hostId: external_exports.string(),
   path: external_exports.string()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/prompt-history.ts
 var promptHistoryScopeValues = ["project", "thread"];
 var promptHistoryScopeSchema = external_exports.enum(promptHistoryScopeValues);
 var promptHistoryEntrySchema = external_exports.object({
@@ -24034,12 +23891,8 @@ var promptHistoryEntrySchema = external_exports.object({
   createdAt: external_exports.number(),
   input: external_exports.array(promptInputSchema).min(1)
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/provider-fork.ts
 var PROVIDER_FORK_VALUES = ["none", "tip", "checkpoint"];
 var providerForkSchema = external_exports.enum(PROVIDER_FORK_VALUES);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/provider-types.ts
 var modelReasoningEffortSchema = external_exports.object({
   reasoningEffort: reasoningLevelSchema,
   description: external_exports.string()
@@ -24209,8 +24062,6 @@ var dynamicToolSchema = external_exports.object({
   inputSchema: external_exports.unknown(),
   presentation: threadEventItemPresentationSchema.optional()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/queued-message.ts
 var queuedMessageWaitingOnKindValues = [
   "time",
   "thread-busy",
@@ -24281,63 +24132,12 @@ var queuedMessageSystemNoticeSchema = external_exports.object({
   kind: systemMessageKindSchema,
   subject: systemMessageSubjectSchema.nullable()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/raw-thread-id.ts
 var GENERATED_ID_ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
 var GENERATED_ID_SUFFIX_LENGTH = 10;
 var THREAD_ID_PREFIX = "thr_";
 var RAW_THREAD_ID_PATTERN_SOURCE = `${THREAD_ID_PREFIX}[${GENERATED_ID_ALPHABET}]{${GENERATED_ID_SUFFIX_LENGTH}}`;
 var rawThreadIdPattern = new RegExp(`^${RAW_THREAD_ID_PATTERN_SOURCE}$`, "u");
 var rawThreadIdSchema = external_exports.string().regex(rawThreadIdPattern);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/reasoning-efforts.ts
-var NONE_REASONING_EFFORT = {
-  reasoningEffort: "none",
-  description: "No extended thinking"
-};
-var LOW_REASONING_EFFORT = {
-  reasoningEffort: "low",
-  description: "Low reasoning effort"
-};
-var MEDIUM_REASONING_EFFORT = {
-  reasoningEffort: "medium",
-  description: "Medium reasoning effort"
-};
-var HIGH_REASONING_EFFORT = {
-  reasoningEffort: "high",
-  description: "High reasoning effort"
-};
-var XHIGH_REASONING_EFFORT = {
-  reasoningEffort: "xhigh",
-  description: "Extra high reasoning effort"
-};
-var ULTRACODE_REASONING_EFFORT = {
-  reasoningEffort: "ultracode",
-  description: "Extra high reasoning effort plus multi-agent workflow orchestration"
-};
-var MAX_REASONING_EFFORT = {
-  reasoningEffort: "max",
-  description: "Maximum reasoning effort"
-};
-var ULTRA_REASONING_EFFORT = {
-  reasoningEffort: "ultra",
-  description: "Maximum reasoning with automatic task delegation"
-};
-var REASONING_EFFORT_BY_LEVEL = {
-  none: NONE_REASONING_EFFORT,
-  low: LOW_REASONING_EFFORT,
-  medium: MEDIUM_REASONING_EFFORT,
-  high: HIGH_REASONING_EFFORT,
-  xhigh: XHIGH_REASONING_EFFORT,
-  ultracode: ULTRACODE_REASONING_EFFORT,
-  max: MAX_REASONING_EFFORT,
-  ultra: ULTRA_REASONING_EFFORT
-};
-function reasoningEffortsForLevels(levels) {
-  return levels.map((level) => ({ ...REASONING_EFFORT_BY_LEVEL[level] }));
-}
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/stored-thread-event.ts
 var threadEventRowInputSchema = external_exports.object({
   id: external_exports.string(),
   scope: threadEventScopeSchema,
@@ -24418,8 +24218,6 @@ function parseThreadEventRowInput(row) {
 var threadEventRowSchema = threadEventRowInputSchema.transform(
   (row) => parseThreadEventRowInput(row)
 );
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/terminal.ts
 var TERMINAL_COLS_MAX = 500;
 var TERMINAL_ROWS_MAX = 200;
 var TERMINAL_DATA_MAX_BYTES = 64 * 1024;
@@ -24462,8 +24260,6 @@ var terminalDataBase64Schema = external_exports.string().min(1).max(TERMINAL_DAT
     message: `Terminal data must decode to ${TERMINAL_DATA_MAX_BYTES} bytes or less`
   }
 );
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-git-diff.ts
 var workspaceDiffTargetSchema = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("uncommitted")
@@ -24507,8 +24303,6 @@ var threadGitDiffResponseSchema = external_exports.object({
    */
   mergeBaseRef: external_exports.string().nullable()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-search.ts
 var threadSearchSourceKindValues = [
   "title",
   "title_fallback",
@@ -24519,8 +24313,6 @@ var threadSearchSourceKindValues = [
 var threadSearchSourceKindSchema = external_exports.enum(
   threadSearchSourceKindValues
 );
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-active-prompt-mode.ts
 var threadTimelineActivePromptModeSchema = external_exports.object({
   mode: external_exports.literal("plan"),
   /**
@@ -24533,8 +24325,6 @@ var threadTimelineActivePromptModeSchema = external_exports.object({
   providerId: external_exports.string().min(1),
   prompt: external_exports.string()
 }).strict();
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-model-fallback.ts
 var threadTimelineModelFallbackSchema = external_exports.object({
   sourceSeq: external_exports.number().int().nonnegative(),
   detectedAt: external_exports.number(),
@@ -24543,8 +24333,6 @@ var threadTimelineModelFallbackSchema = external_exports.object({
   reason: external_exports.enum(["refusal", "provider"]),
   message: external_exports.string()
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-pending-todos.ts
 var threadTimelinePendingTodoItemStatusSchema = external_exports.enum([
   "pending",
   "in_progress",
@@ -24560,12 +24348,8 @@ var threadTimelinePendingTodosSchema = external_exports.object({
   updatedAt: external_exports.number(),
   items: external_exports.array(threadTimelinePendingTodoItemSchema)
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-visibility.ts
 var threadVisibilityValues = ["visible", "hidden"];
 var threadVisibilitySchema = external_exports.enum(threadVisibilityValues);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-status.ts
 var threadStatusValues = [
   "pending",
   "idle",
@@ -24575,12 +24359,8 @@ var threadStatusValues = [
   "error"
 ];
 var threadStatusSchema = external_exports.enum(threadStatusValues);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread-origin-kind.ts
 var threadOriginKindValues = ["fork"];
 var threadOriginKindSchema = external_exports.enum(threadOriginKindValues);
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/thread.ts
 var threadRuntimeDisplayStatusValues = [
   ...threadStatusValues,
   "provisioning",
@@ -24856,8 +24636,6 @@ var threadListEntrySchema = threadWithRuntimeSchema.extend({
   environmentBranchName: external_exports.string().nullable(),
   environmentWorkspaceDisplayKind: environmentWorkspaceDisplayKindSchema
 });
-
-// ../../.zana-sdk/packages/domain/src/bb-thread/update-state.ts
 var RUN_STATE_PRESENTATION = {
   "in-progress": { icon: "Loading", label: "In progress", inFlight: true },
   succeeded: { icon: "CircleCheck", label: "Succeeded", inFlight: false },
@@ -24900,16 +24678,4774 @@ var UPDATE_STATE_PRESENTATION = {
   },
   offline: { icon: "CircleX", label: "Offline", tone: "muted" }
 };
+var PROMPT_ATTACHMENT_MAX_BYTES = 35 * 1024 * 1024;
+var experimental_nativeRootsResolveInputSchema = external_exports.object({
+  /**
+   * The provider being listed. One plugin may register several providers
+   * (the ACP plugin registers one per agent) from one host entry.
+   */
+  providerId: external_exports.string().min(1),
+  /** The workspace, or null when zcc lists without one (user roots only). */
+  cwd: external_exports.string().min(1).nullable()
+}).strict();
+var experimental_nativeRootsResolveOutputSchema = external_exports.object({
+  skills: external_exports.array(providerResolvedNativeRootInputSchema).optional(),
+  commands: external_exports.array(providerResolvedNativeRootInputSchema).optional(),
+  /** Provider settings on this execution host may disable a native skill by invocation name. */
+  disabledSkillNames: external_exports.array(external_exports.string().min(1).max(256)).max(1e3).optional()
+}).strict().transform((value) => ({
+  skills: (value.skills ?? []).slice(0, PROVIDER_RESOLVED_NATIVE_ROOTS_MAX).map((root) => normalizeProviderResolvedNativeRoot(root, "skills")),
+  commands: (value.commands ?? []).slice(0, PROVIDER_RESOLVED_NATIVE_ROOTS_MAX).map((root) => normalizeProviderResolvedNativeRoot(root, "commands")),
+  ...value.disabledSkillNames ? { disabledSkillNames: value.disabledSkillNames } : {}
+})).pipe(providerResolvedNativeRootsSchema.extend({ disabledSkillNames: external_exports.array(external_exports.string()).optional() }));
+function describeIssues(issues) {
+  return issues.map(
+    (issue2) => issue2.path.length === 0 ? issue2.message : `${issue2.path.map(String).join(".")}: ${issue2.message}`
+  ).join("; ");
+}
+function filterResolvedRootSide(side, roots, dropped, warn, warned) {
+  const rootSchema = providerResolvedNativeRootsSchema.shape[side].element;
+  const kept = [];
+  for (const root of roots) {
+    const shape = providerResolvedNativeRootInputSchema.safeParse(root);
+    const result = shape.success ? rootSchema.safeParse(normalizeProviderResolvedNativeRoot(root, side)) : shape;
+    if (result.success) {
+      kept.push(root);
+      continue;
+    }
+    const reason = describeIssues(result.error.issues);
+    dropped.push({ side, path: root.path, reason });
+    warnOnce(
+      warned,
+      warn,
+      `${side}\0${root.path}\0${reason}`,
+      `resolveNativeRoots: dropped the ${side} root "${root.path}": ${reason}`
+    );
+  }
+  if (kept.length <= PROVIDER_RESOLVED_NATIVE_ROOTS_MAX) {
+    return { kept, truncated: 0 };
+  }
+  const truncated = kept.length - PROVIDER_RESOLVED_NATIVE_ROOTS_MAX;
+  warnOnce(
+    warned,
+    warn,
+    `${side}\0truncated\0${kept.length}`,
+    `resolveNativeRoots: kept the first ${PROVIDER_RESOLVED_NATIVE_ROOTS_MAX} of ${kept.length} ${side} roots; dropped ${truncated} from "${kept[PROVIDER_RESOLVED_NATIVE_ROOTS_MAX]?.path}" on`
+  );
+  return { kept: kept.slice(0, PROVIDER_RESOLVED_NATIVE_ROOTS_MAX), truncated };
+}
+var warnedForWorker = /* @__PURE__ */ new Set();
+function warnOnce(warned, warn, key, message) {
+  if (warned.has(key)) return;
+  warned.add(key);
+  warn(message);
+}
+function experimental_filterResolvedNativeRoots(answer, options) {
+  const dropped = [];
+  const warned = options.warned ?? warnedForWorker;
+  const skills = filterResolvedRootSide(
+    "skills",
+    answer.skills ?? [],
+    dropped,
+    options.warn,
+    warned
+  );
+  const commands = filterResolvedRootSide(
+    "commands",
+    answer.commands ?? [],
+    dropped,
+    options.warn,
+    warned
+  );
+  return {
+    answer: { skills: skills.kept, commands: commands.kept },
+    dropped,
+    truncated: { skills: skills.truncated, commands: commands.truncated }
+  };
+}
+var experimental_nativeRootsHostContract = defineRpcContract({
+  resolveNativeRoots: {
+    input: experimental_nativeRootsResolveInputSchema,
+    output: experimental_nativeRootsResolveOutputSchema
+  }
+});
+var CLAUDE_PLUGIN_MANIFEST_PATH = path.join(".claude-plugin", "plugin.json");
+var claudePluginScopeSchema = external_exports.enum(["managed", "project", "local", "user"]);
+var claudeSettingsSchema = external_exports.object({
+  enabledPlugins: external_exports.record(external_exports.string(), external_exports.boolean()).optional()
+}).passthrough();
+var claudeInstalledPluginEntrySchema = external_exports.object({
+  gitCommitSha: external_exports.string().nullable().optional(),
+  installPath: external_exports.string().min(1),
+  scope: claudePluginScopeSchema
+}).passthrough();
+var claudeInstalledPluginsFileSchema = external_exports.object({
+  plugins: external_exports.record(external_exports.string(), external_exports.array(claudeInstalledPluginEntrySchema))
+}).passthrough();
+var claudePluginPathListSchema = external_exports.union([external_exports.string(), external_exports.array(external_exports.string())]);
+var claudePluginManifestSchema = external_exports.object({
+  name: external_exports.string().min(1).optional(),
+  defaultEnabled: external_exports.boolean().optional(),
+  skills: claudePluginPathListSchema.optional(),
+  commands: claudePluginPathListSchema.optional()
+}).passthrough();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/active-thinking.ts
+var activeThinkingSchema2 = external_exports.object({
+  id: external_exports.string(),
+  text: external_exports.string(),
+  startedAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/shared-types.ts
+var reasoningLevelValues2 = [
+  "none",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "ultracode",
+  "max",
+  "ultra"
+];
+var reasoningLevelSchema2 = external_exports.enum(reasoningLevelValues2);
+var serviceTierSchema2 = external_exports.string().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/);
+var instructionModeValues2 = ["append", "replace"];
+var instructionModeSchema2 = external_exports.enum(instructionModeValues2);
+var permissionModeValues2 = ["accept-edits", "auto", "full"];
+var permissionModeSchema2 = external_exports.enum(permissionModeValues2);
+var permissionModeInputSchema2 = external_exports.union([permissionModeSchema2, external_exports.literal("workspace-write")]).transform(
+  (permissionMode) => permissionMode === "workspace-write" ? "accept-edits" : permissionMode
+);
+var legacyRecordedPermissionModeValues2 = [
+  "workspace-write",
+  "readonly"
+];
+var recordedPermissionModeSchema2 = external_exports.enum([
+  ...permissionModeValues2,
+  ...legacyRecordedPermissionModeValues2
+]);
+var permissionEscalationValues2 = ["ask", "deny"];
+var permissionEscalationSchema2 = external_exports.enum(permissionEscalationValues2);
+var LOOPBACK_HOSTNAMES2 = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
+var CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME2 = "api.anthropic.com";
+function normalizeUrlHostname2(value) {
+  return value.toLowerCase().replace(/^\[(.*)\]$/u, "$1");
+}
+function isClaudeCodeMockCliTrafficEndpoint2(value) {
+  let url2;
+  try {
+    url2 = new URL(value);
+  } catch {
+    return false;
+  }
+  const hostname3 = normalizeUrlHostname2(url2.hostname);
+  if (url2.protocol === "http:" && LOOPBACK_HOSTNAMES2.has(hostname3)) {
+    return true;
+  }
+  return url2.protocol === "https:" && hostname3 === CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME2 && url2.port === "" && url2.username === "" && url2.password === "";
+}
+var claudeCodeMockCliTrafficEndpointSchema2 = external_exports.string().url().refine(
+  isClaudeCodeMockCliTrafficEndpoint2,
+  "Endpoint must be an http:// loopback URL or https://api.anthropic.com"
+);
+var claudeCodeMockCliTrafficConfigSchema2 = external_exports.object({
+  enabled: external_exports.boolean(),
+  endpoint: claudeCodeMockCliTrafficEndpointSchema2
+}).strict();
+var promptInputVisibilityValues2 = ["agent-only"];
+var promptInputVisibilitySchema2 = external_exports.enum(promptInputVisibilityValues2);
+var promptInputVisibilityFields2 = {
+  visibility: promptInputVisibilitySchema2.optional()
+};
+var promptMentionPathSourceValues2 = [
+  "workspace",
+  "thread-storage"
+];
+var promptMentionPathSourceSchema2 = external_exports.enum(
+  promptMentionPathSourceValues2
+);
+var promptMentionPathEntryKindValues2 = ["file", "directory"];
+var promptMentionPathEntryKindSchema2 = external_exports.enum(
+  promptMentionPathEntryKindValues2
+);
+var promptMentionCommandTriggerValues2 = ["/"];
+var promptMentionCommandTriggerSchema2 = external_exports.enum(
+  promptMentionCommandTriggerValues2
+);
+var promptMentionCommandSourceValues2 = ["skill", "command"];
+var promptMentionCommandSourceSchema2 = external_exports.enum(
+  promptMentionCommandSourceValues2
+);
+var promptMentionCommandOriginValues2 = [
+  "builtin",
+  "project",
+  "user"
+];
+var promptMentionCommandOriginSchema2 = external_exports.enum(
+  promptMentionCommandOriginValues2
+);
+var canonicalPromptMentionResourceSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("thread"),
+    threadId: external_exports.string(),
+    projectId: external_exports.string().optional(),
+    label: external_exports.string()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("project"),
+    projectId: external_exports.string(),
+    label: external_exports.string()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("section"),
+    sectionId: external_exports.string(),
+    label: external_exports.string()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("path"),
+    source: promptMentionPathSourceSchema2,
+    entryKind: promptMentionPathEntryKindSchema2,
+    path: external_exports.string(),
+    label: external_exports.string()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("command"),
+    trigger: promptMentionCommandTriggerSchema2,
+    name: external_exports.string(),
+    source: promptMentionCommandSourceSchema2,
+    origin: promptMentionCommandOriginSchema2,
+    label: external_exports.string(),
+    argumentHint: external_exports.string().nullable()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("plugin"),
+    pluginId: external_exports.string(),
+    /**
+     * Named shared-UI icon hint supplied by the plugin mention item. Omitted
+     * by mentions persisted before icon hints were stored.
+     */
+    icon: external_exports.string().nullable().optional(),
+    /**
+     * Opaque item reference minted by the server's mention search
+     * (`<providerId>:<provider item id>`); resolved back through the same
+     * plugin's mention provider at send time (plugin design §4.9).
+     */
+    itemId: external_exports.string(),
+    label: external_exports.string()
+  })
+]);
+function normalizeLegacyPromptMentionResource2(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const record2 = value;
+  if (record2.kind !== "folder" || typeof record2.folderId !== "string") {
+    return value;
+  }
+  const { folderId, ...rest } = record2;
+  return { ...rest, kind: "section", sectionId: folderId };
+}
+var promptMentionResourceSchema2 = external_exports.preprocess(
+  normalizeLegacyPromptMentionResource2,
+  canonicalPromptMentionResourceSchema2
+);
+var promptTextMentionSchema2 = external_exports.object({
+  start: external_exports.number().int().nonnegative(),
+  end: external_exports.number().int().nonnegative(),
+  resource: promptMentionResourceSchema2
+});
+var promptInputSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({
+    type: external_exports.literal("text"),
+    text: external_exports.string(),
+    mentions: external_exports.array(promptTextMentionSchema2).default([]),
+    ...promptInputVisibilityFields2
+  }),
+  external_exports.object({
+    type: external_exports.literal("image"),
+    url: external_exports.string().url(),
+    ...promptInputVisibilityFields2
+  }),
+  external_exports.object({
+    type: external_exports.literal("localImage"),
+    name: external_exports.string().optional(),
+    sizeBytes: external_exports.number().int().nonnegative().optional(),
+    mimeType: external_exports.string().optional(),
+    /**
+     * Absolute paths and URI-like values are passed through to the runtime.
+     * Relative paths are server-managed attachment references, not workspace
+     * relative files.
+     */
+    path: external_exports.string(),
+    sourceProjectId: external_exports.string().min(1).max(100).optional(),
+    hostId: external_exports.string().min(1).max(100).optional(),
+    ...promptInputVisibilityFields2
+  }),
+  external_exports.object({
+    type: external_exports.literal("localFile"),
+    /**
+     * Absolute paths and URI-like values are passed through to the runtime.
+     * Relative paths are server-managed attachment references, not workspace
+     * relative files.
+     */
+    path: external_exports.string(),
+    sourceProjectId: external_exports.string().min(1).max(100).optional(),
+    hostId: external_exports.string().min(1).max(100).optional(),
+    name: external_exports.string().optional(),
+    sizeBytes: external_exports.number().int().nonnegative().optional(),
+    mimeType: external_exports.string().optional(),
+    ...promptInputVisibilityFields2
+  })
+]);
+function isSelectedPromptCommandMention(mention, selector) {
+  return mention.resource.kind === "command" && mention.resource.trigger === selector.trigger && mention.resource.name === selector.name;
+}
+var BUILTIN_COMPACT_COMMAND = { trigger: "/", name: "compact" };
+function isStandaloneBuiltinCompactCommand(input2) {
+  const selected = input2.flatMap(
+    (item) => item.type === "text" ? item.mentions.filter(
+      (mention2) => isSelectedPromptCommandMention(mention2, BUILTIN_COMPACT_COMMAND)
+    ).map((mention2) => ({ mention: mention2, text: item.text })) : []
+  );
+  const standalone = selected[0];
+  if (selected.length !== 1 || !standalone || input2.some((item) => item.type !== "text")) {
+    return false;
+  }
+  const { mention, text } = standalone;
+  if (mention.resource.kind !== "command" || mention.resource.source !== "command" || mention.resource.origin !== "builtin" || text.slice(mention.start, mention.end) !== "/compact") {
+    return false;
+  }
+  return removeCommandMentionsFromPromptInput(
+    input2,
+    BUILTIN_COMPACT_COMMAND
+  ).every((item) => item.type === "text" && item.text.trim() === "");
+}
+function commandRemovalRanges(input2, selector) {
+  return input2.mentions.filter((mention) => isSelectedPromptCommandMention(mention, selector)).map((mention) => ({
+    start: mention.start,
+    end: input2.text[mention.end] === " " && mention.end < input2.text.length ? mention.end + 1 : mention.end
+  })).sort((left, right) => left.start - right.start || left.end - right.end);
+}
+function removedBefore(ranges, position) {
+  let removed = 0;
+  for (const range of ranges) {
+    if (range.end <= position) {
+      removed += range.end - range.start;
+    }
+  }
+  return removed;
+}
+function isInsideRemovalRange(ranges, mention) {
+  return ranges.some(
+    (range) => mention.start < range.end && mention.end > range.start
+  );
+}
+function removeCommandMentionsFromTextInput(input2, selector) {
+  const ranges = commandRemovalRanges(input2, selector);
+  if (ranges.length === 0) {
+    return input2;
+  }
+  let text = "";
+  let cursor = 0;
+  for (const range of ranges) {
+    text += input2.text.slice(cursor, range.start);
+    cursor = range.end;
+  }
+  text += input2.text.slice(cursor);
+  return {
+    ...input2,
+    text,
+    mentions: input2.mentions.filter(
+      (mention) => !isSelectedPromptCommandMention(mention, selector) && !isInsideRemovalRange(ranges, mention)
+    ).map((mention) => {
+      const start = mention.start - removedBefore(ranges, mention.start);
+      const end = mention.end - removedBefore(ranges, mention.end);
+      return { ...mention, start, end };
+    })
+  };
+}
+function removeCommandMentionsFromPromptInput(input2, selector) {
+  return input2.map(
+    (item) => item.type === "text" ? removeCommandMentionsFromTextInput(item, selector) : item
+  );
+}
+var threadExecutionSourceSchema2 = external_exports.enum([
+  "client/thread/start",
+  "client/turn/requested",
+  "client/turn/start"
+]);
+var callerExecutionInputSourceValues2 = [
+  "explicit",
+  "client-preference"
+];
+var callerExecutionInputSourceSchema2 = external_exports.enum(
+  callerExecutionInputSourceValues2
+);
+var threadExecutionOptionsSchema2 = external_exports.object({
+  model: external_exports.string().optional(),
+  serviceTier: serviceTierSchema2.optional(),
+  reasoningLevel: reasoningLevelSchema2.optional(),
+  permissionMode: permissionModeSchema2.optional(),
+  source: threadExecutionSourceSchema2.optional(),
+  seq: external_exports.number().int().optional(),
+  /**
+   * Provider-native session mode/role (e.g. an ACP provider's session-mode
+   * selector). Recorded on the turn so the running thread's picked role can be
+   * read back and re-applied on follow-ups; absent for providers without one.
+   */
+  acpMode: external_exports.string().optional()
+});
+var resolvedThreadExecutionOptionsSchema2 = threadExecutionOptionsSchema2.extend({
+  model: external_exports.string().min(1),
+  serviceTier: serviceTierSchema2,
+  reasoningLevel: reasoningLevelSchema2,
+  permissionMode: permissionModeSchema2,
+  source: threadExecutionSourceSchema2
+});
+var recordedThreadExecutionOptionsSchema2 = resolvedThreadExecutionOptionsSchema2.extend({
+  permissionMode: recordedPermissionModeSchema2
+});
+var runtimePermissionScopeValues2 = ["workspace", "full"];
+var runtimePermissionScopeSchema2 = external_exports.enum(
+  runtimePermissionScopeValues2
+);
+var approvalReviewerValues2 = ["user", "automatic"];
+var approvalReviewerSchema2 = external_exports.enum(approvalReviewerValues2);
+var runtimePermissionPolicySchema2 = external_exports.discriminatedUnion(
+  "permissionMode",
+  [
+    external_exports.object({
+      permissionMode: external_exports.literal("accept-edits"),
+      permissionScope: external_exports.literal("workspace"),
+      approvalReviewer: external_exports.literal("user"),
+      permissionEscalation: permissionEscalationSchema2
+    }),
+    external_exports.object({
+      permissionMode: external_exports.literal("auto"),
+      permissionScope: external_exports.literal("workspace"),
+      approvalReviewer: external_exports.literal("automatic"),
+      permissionEscalation: permissionEscalationSchema2
+    }),
+    external_exports.object({
+      permissionMode: external_exports.literal("full"),
+      permissionScope: external_exports.literal("full"),
+      approvalReviewer: external_exports.null(),
+      permissionEscalation: external_exports.null()
+    })
+  ]
+);
+var runtimeThreadExecutionBaseOptionsSchema2 = external_exports.object({
+  model: external_exports.string().min(1),
+  serviceTier: serviceTierSchema2,
+  reasoningLevel: reasoningLevelSchema2,
+  claudeCodePermissionMode: external_exports.literal("plan").optional(),
+  // Optional for legacy command compatibility; the server fills the current
+  // app setting before dispatching new runtime work.
+  claudeCodeMockCliTraffic: claudeCodeMockCliTrafficConfigSchema2.optional(),
+  /**
+   * Server-owned product policy: whether the provider session may use the
+   * Workflows feature. Filled explicitly at the server boundary (per-provider
+   * policy), never defaulted downstream.
+   */
+  workflowsEnabled: external_exports.boolean(),
+  // Optional for legacy command compatibility; the server fills the current
+  // provider preference before dispatching new runtime work.
+  memoryEnabled: external_exports.boolean().optional(),
+  // Optional for legacy command compatibility; the server fills the current
+  // provider preference before dispatching new runtime work.
+  providerSubagentsEnabled: external_exports.boolean().optional(),
+  /** Provider-scoped runtime options. Core transports this opaque bag only. */
+  providerOptions: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+var runtimeThreadExecutionOptionsSchema2 = runtimeThreadExecutionBaseOptionsSchema2.and(runtimePermissionPolicySchema2);
+var projectExecutionDefaultsSchema2 = external_exports.object({
+  providerId: external_exports.string().min(1),
+  model: external_exports.string().min(1),
+  serviceTier: serviceTierSchema2,
+  reasoningLevel: reasoningLevelSchema2,
+  permissionMode: permissionModeSchema2
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/acp-cli.ts
+var ACP_DEFAULT_MODEL_ID = "acp-default";
+var providerSkillRootPathSchema2 = external_exports.string().min(1).refine((value) => {
+  const normalized = value.replaceAll("\\", "/");
+  return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every(
+    (segment) => segment !== "" && segment !== "." && segment !== ".."
+  );
+}, "Skill roots must be relative paths without dot segments");
+var uniqueProviderSkillRootPathsSchema2 = external_exports.array(providerSkillRootPathSchema2).superRefine((paths, context) => {
+  if (new Set(paths).size !== paths.length) {
+    context.addIssue({
+      code: "custom",
+      message: "Skill roots must not contain duplicates"
+    });
+  }
+});
+var providerNativeSkillRootsSchema2 = external_exports.object({
+  user: uniqueProviderSkillRootPathsSchema2.default([]),
+  project: uniqueProviderSkillRootPathsSchema2.default([])
+}).strict();
+var acpReasoningCliLevelValueOverridesSchema2 = external_exports.partialRecord(
+  reasoningLevelSchema2,
+  external_exports.string().min(1)
+);
+var acpReasoningCliSchema2 = external_exports.object({
+  flag: external_exports.string().min(1),
+  supportedLevels: external_exports.array(reasoningLevelSchema2).min(1),
+  levelValues: acpReasoningCliLevelValueOverridesSchema2.optional(),
+  defaultLevel: reasoningLevelSchema2.optional()
+}).strict().superRefine((reasoningCli, context) => {
+  const supportedLevels = new Set(reasoningCli.supportedLevels);
+  if (supportedLevels.size !== reasoningCli.supportedLevels.length) {
+    context.addIssue({
+      code: "custom",
+      message: "supportedLevels must not contain duplicates",
+      path: ["supportedLevels"]
+    });
+  }
+  if (reasoningCli.defaultLevel !== void 0 && !supportedLevels.has(reasoningCli.defaultLevel)) {
+    context.addIssue({
+      code: "custom",
+      message: "defaultLevel must be one of supportedLevels",
+      path: ["defaultLevel"]
+    });
+  }
+});
+var acpNativeReasoningSchema2 = external_exports.object({
+  configId: external_exports.string().min(1),
+  supportedLevels: external_exports.array(reasoningLevelSchema2).min(1),
+  levelValues: acpReasoningCliLevelValueOverridesSchema2.optional(),
+  defaultLevel: reasoningLevelSchema2.optional()
+}).strict().superRefine((nativeReasoning2, context) => {
+  const supportedLevels = new Set(nativeReasoning2.supportedLevels);
+  if (supportedLevels.size !== nativeReasoning2.supportedLevels.length) {
+    context.addIssue({
+      code: "custom",
+      message: "supportedLevels must not contain duplicates",
+      path: ["supportedLevels"]
+    });
+  }
+  if (nativeReasoning2.defaultLevel !== void 0 && !supportedLevels.has(nativeReasoning2.defaultLevel)) {
+    context.addIssue({
+      code: "custom",
+      message: "defaultLevel must be one of supportedLevels",
+      path: ["defaultLevel"]
+    });
+  }
+});
+var acpPermissionCliArgsSchema2 = external_exports.array(external_exports.string().min(1)).min(1);
+var acpPermissionCliSchema2 = external_exports.object({
+  full: acpPermissionCliArgsSchema2.optional(),
+  workspaceWrite: acpPermissionCliArgsSchema2.optional(),
+  readonly: acpPermissionCliArgsSchema2.optional(),
+  insertAfterArgs: external_exports.number().int().min(0).optional()
+}).strict().superRefine((permissionCli, context) => {
+  if (permissionCli.full === void 0 && permissionCli.workspaceWrite === void 0 && permissionCli.readonly === void 0) {
+    context.addIssue({
+      code: "custom",
+      message: "permissionCli must configure at least one permission mode"
+    });
+  }
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/app-settings.ts
+var appSettingsSchema2 = external_exports.object({
+  /** Show shortcut hints after holding Command or Control. */
+  showKeyboardHints: external_exports.boolean(),
+  /**
+   * While a thread is running, make Enter steer the active turn and use
+   * Command+Enter to queue a follow-up.
+   */
+  steerActiveThreadOnEnter: external_exports.boolean(),
+  /** Show raw provider events that bb does not yet understand. */
+  showUnhandledProviderEvents: external_exports.boolean(),
+  /**
+   * Alias of showUnhandledProviderEvents. Kept so older persisted
+   * settings continue to parse; prefer this name in new UI copy.
+   */
+  showDiagnosticEvents: external_exports.boolean().optional(),
+  /** Enable Codex's native memory recall and generation for bb threads. */
+  codexMemoryEnabled: external_exports.boolean(),
+  /** Enable Claude Code's native auto-memory reads and writes for bb threads. */
+  claudeCodeMemoryEnabled: external_exports.boolean(),
+  /** Prevent Codex from exposing its native multi-agent tools to bb threads. */
+  codexSubagentsDisabled: external_exports.boolean(),
+  /** Prevent Claude Code from exposing its native Task tool to bb threads. */
+  claudeCodeSubagentsDisabled: external_exports.boolean(),
+  /** Prevent Claude Code from exposing its native Workflow tool. */
+  claudeCodeWorkflowsDisabled: external_exports.boolean(),
+  /**
+   * ISO timestamp of when first-run onboarding last finished or was
+   * dismissed; null means it has never run. A timestamp rather than a boolean
+   * so we also know *when*, and so "never ran" has an honest value.
+   *
+   * Deliberately not a proxy for "is bb set up": whether an agent is usable is
+   * answered live by `provider.usage`, so dismissing onboarding never claims
+   * the machine is configured. Setting this back to null re-triggers the flow.
+   */
+  onboardingCompletedAt: external_exports.string().nullable()
+}).strict();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/app-keybindings.ts
+var THREAD_JUMP_APP_COMMAND_IDS2 = [
+  "thread.jump.1",
+  "thread.jump.2",
+  "thread.jump.3",
+  "thread.jump.4",
+  "thread.jump.5",
+  "thread.jump.6",
+  "thread.jump.7",
+  "thread.jump.8",
+  "thread.jump.9"
+];
+var QUESTION_SELECT_APP_COMMAND_IDS2 = [
+  "question.select.1",
+  "question.select.2",
+  "question.select.3",
+  "question.select.4",
+  "question.select.5",
+  "question.select.6",
+  "question.select.7",
+  "question.select.8",
+  "question.select.9"
+];
+var PANE_DIRECTION_APP_COMMAND_IDS2 = [
+  "pane.focus.left",
+  "pane.focus.right",
+  "pane.focus.up",
+  "pane.focus.down"
+];
+var PANE_FOCUS_APP_COMMAND_IDS2 = [
+  "pane.focus.1",
+  "pane.focus.2",
+  "pane.focus.3",
+  "pane.focus.4",
+  "pane.focus.5",
+  "pane.focus.6",
+  "pane.focus.7",
+  "pane.focus.8"
+];
+var APP_COMMAND_IDS2 = [
+  "thread.new",
+  "thread.search",
+  "thread.find",
+  "thread.rename",
+  "thread.archive",
+  "thread.previous",
+  "thread.next",
+  ...THREAD_JUMP_APP_COMMAND_IDS2,
+  ...PANE_DIRECTION_APP_COMMAND_IDS2,
+  "pane.focus.previous",
+  "pane.focus.next",
+  ...PANE_FOCUS_APP_COMMAND_IDS2,
+  "pane.maximize.toggle",
+  "pane.close",
+  "window.new",
+  "settings.open",
+  "settings.openServers",
+  "sidebar.toggle",
+  "panel.newTab",
+  "panel.close",
+  "panel.toggle",
+  "file.quickOpen",
+  "diff.toggle",
+  "terminal.open",
+  "composer.focus",
+  "modelPicker.toggle",
+  "modelPicker.cycleModel",
+  "modelPicker.cycleModelBackward",
+  "modelPicker.cycleProvider",
+  "modelPicker.cycleProviderBackward",
+  "modelPicker.cycleReasoning",
+  "modelPicker.cycleReasoningBackward",
+  "browser.focusLocation",
+  "browser.reload",
+  "browser.find",
+  "workspace.openPreferred",
+  ...QUESTION_SELECT_APP_COMMAND_IDS2
+];
+var appCommandIdSchema2 = external_exports.enum(APP_COMMAND_IDS2);
+var APP_COMMAND_CONTEXT_KEYS2 = [
+  "mainSurface",
+  "modalOpen",
+  "editableFocus",
+  "terminalFocus",
+  "browserFocus",
+  "modelPickerOpen",
+  "questionOpen",
+  "promptAvailable",
+  "splitActive",
+  "webSurface",
+  "macPlatform"
+];
+var appCommandContextKeySchema2 = external_exports.enum(APP_COMMAND_CONTEXT_KEYS2);
+var appShortcutSchema2 = external_exports.object({
+  // Store the unshifted base key; `shift` records the modifier separately.
+  // For example, Command+Shift+[ is `{ key: "[", shift: true }`.
+  key: external_exports.string().min(1).max(32),
+  mod: external_exports.boolean(),
+  meta: external_exports.boolean(),
+  control: external_exports.boolean(),
+  alt: external_exports.boolean(),
+  shift: external_exports.boolean()
+}).strict();
+var appCommandWhenSchema2 = external_exports.object({
+  all: external_exports.array(appCommandContextKeySchema2),
+  none: external_exports.array(appCommandContextKeySchema2)
+}).strict();
+var appKeybindingSchema2 = external_exports.object({
+  command: appCommandIdSchema2,
+  desktopOnly: external_exports.boolean(),
+  shortcut: appShortcutSchema2,
+  when: appCommandWhenSchema2
+}).strict();
+var appDefaultKeybindingSchema2 = appKeybindingSchema2.extend({
+  // Null keeps a command assignable without shipping a default shortcut.
+  shortcut: appShortcutSchema2.nullable()
+});
+var appKeybindingsSchema2 = external_exports.array(appKeybindingSchema2).max(256);
+var appDefaultKeybindingsSchema2 = external_exports.array(appDefaultKeybindingSchema2).max(256);
+var appKeybindingOverrideSchema2 = external_exports.object({
+  command: appCommandIdSchema2,
+  // Null has explicit meaning: disable every default binding for this command.
+  shortcut: appShortcutSchema2.nullable()
+}).strict();
+var appKeybindingOverridesSchema2 = external_exports.array(appKeybindingOverrideSchema2).max(APP_COMMAND_IDS2.length).superRefine((overrides, context) => {
+  const seen = /* @__PURE__ */ new Set();
+  for (const [index, override] of overrides.entries()) {
+    if (seen.has(override.command)) {
+      context.addIssue({
+        code: "custom",
+        message: `Duplicate override for ${override.command}`,
+        path: [index, "command"]
+      });
+    }
+    seen.add(override.command);
+  }
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/json-value.ts
+var jsonValueSchema2 = external_exports.lazy(
+  () => external_exports.union([
+    external_exports.string(),
+    external_exports.number(),
+    external_exports.boolean(),
+    external_exports.null(),
+    external_exports.array(jsonValueSchema2),
+    external_exports.record(external_exports.string(), jsonValueSchema2)
+  ])
+);
+var jsonObjectSchema2 = external_exports.record(
+  external_exports.string(),
+  jsonValueSchema2
+);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/code-theme.ts
+var DEFAULT_CODE_THEME_DARK2 = "pierre-dark";
+var DEFAULT_CODE_THEME_LIGHT2 = "pierre-light";
+var codeThemeNameSchema2 = external_exports.string().min(1).max(128).regex(
+  /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/,
+  "Code theme names may use letters, digits, '.', '_', ':', and '-' and cannot start with '.'"
+);
+var codeThemePairSchema2 = external_exports.object({
+  dark: codeThemeNameSchema2,
+  light: codeThemeNameSchema2
+}).strict();
+var vscodeThemeJsonSchema2 = jsonObjectSchema2.refine(
+  (value) => typeof value.name === "string" && value.name.length > 0,
+  { message: "Code theme JSON must include a non-empty name" }
+);
+var resolvedCodeThemeSchema2 = external_exports.object({
+  dark: codeThemeNameSchema2,
+  light: codeThemeNameSchema2,
+  files: external_exports.record(external_exports.string(), jsonObjectSchema2)
+}).strict();
+var defaultResolvedCodeTheme2 = {
+  dark: DEFAULT_CODE_THEME_DARK2,
+  light: DEFAULT_CODE_THEME_LIGHT2,
+  files: {}
+};
+var uiCodeThemeDeclarationSchema2 = external_exports.object({
+  dark: external_exports.string().min(1).max(256).optional(),
+  light: external_exports.string().min(1).max(256).optional()
+}).strict();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/app-theme.ts
+var builtInThemeIdSchema2 = external_exports.enum([
+  "default",
+  "nord",
+  "dracula",
+  "solarized",
+  "gruvbox",
+  "catppuccin"
+]);
+var BUILTIN_THEME_IDS2 = builtInThemeIdSchema2.options;
+function isBuiltInThemeId2(id2) {
+  return BUILTIN_THEME_IDS2.includes(id2);
+}
+var customThemeNameSchema2 = external_exports.string().min(1).max(64).regex(
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/,
+  "Custom theme names may use letters, digits, '.', '_', and '-' and cannot start with '.'"
+).refine((name) => name !== "." && name !== "..", "Invalid custom theme name").refine(
+  (name) => !isBuiltInThemeId2(name),
+  "Custom theme name collides with a built-in palette id"
+);
+var CUSTOM_THEME_CSS_MAX_LENGTH2 = 256e3;
+var FAVICON_COLORS2 = [
+  "red",
+  "orange",
+  "yellow",
+  "green",
+  "teal",
+  "blue",
+  "purple",
+  "pink"
+];
+var faviconColorPreferenceSchema2 = external_exports.enum([
+  "default",
+  ...FAVICON_COLORS2
+]);
+var appThemeSchema2 = external_exports.object({
+  themeId: external_exports.string().min(1),
+  /** Resolved CSS for a custom palette; null for built-ins. */
+  customCss: external_exports.string().max(CUSTOM_THEME_CSS_MAX_LENGTH2).nullable(),
+  /** Browser tab icon tint; "default" leaves the glyph untinted. */
+  faviconColor: faviconColorPreferenceSchema2,
+  /**
+   * Pierre / Shiki names (and any custom JSON) derived from the active
+   * palette. Always filled at the server boundary.
+   */
+  resolvedCodeTheme: resolvedCodeThemeSchema2.default(defaultResolvedCodeTheme2)
+});
+var pluginThemeMetaSchema2 = external_exports.object({
+  id: external_exports.string().min(1),
+  pluginId: external_exports.string().min(1),
+  name: external_exports.string().min(1),
+  description: external_exports.string().nullable()
+});
+var appThemeSelectionSchema2 = external_exports.object({
+  themeId: external_exports.string().min(1),
+  faviconColor: faviconColorPreferenceSchema2
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/background-task.ts
+var backgroundTaskStatusValues2 = [
+  "pending",
+  "running",
+  "paused",
+  "completed",
+  "failed",
+  "killed",
+  "stopped"
+];
+var backgroundTaskStatusSchema2 = external_exports.enum(backgroundTaskStatusValues2);
+var workflowAgentStateValues2 = [
+  "queued",
+  "running",
+  "done",
+  "failed",
+  "skipped"
+];
+var workflowAgentStateSchema2 = external_exports.enum(workflowAgentStateValues2);
+var workflowAgentSnapshotSchema2 = external_exports.object({
+  /** 1-based agent counter; the stable identity for fold/replace semantics. */
+  index: external_exports.number().int().positive(),
+  label: external_exports.string(),
+  state: workflowAgentStateSchema2,
+  model: external_exports.string(),
+  attempt: external_exports.number().int().positive(),
+  cached: external_exports.boolean(),
+  lastProgressAt: external_exports.number(),
+  phaseIndex: external_exports.number().int().positive().optional(),
+  phaseTitle: external_exports.string().optional(),
+  agentType: external_exports.string().optional(),
+  isolation: external_exports.string().optional(),
+  queuedAt: external_exports.number().optional(),
+  startedAt: external_exports.number().optional(),
+  lastToolName: external_exports.string().optional(),
+  lastToolSummary: external_exports.string().optional(),
+  promptPreview: external_exports.string().optional(),
+  resultPreview: external_exports.string().optional(),
+  error: external_exports.string().optional(),
+  tokens: external_exports.number().optional(),
+  toolCalls: external_exports.number().optional(),
+  durationMs: external_exports.number().optional()
+});
+var workflowPhaseSnapshotSchema2 = external_exports.object({
+  /** 1-based phase counter; meta.phases are seeded before any agent runs. */
+  index: external_exports.number().int().positive(),
+  title: external_exports.string(),
+  /** "child" marks a nested workflow() sub-run group. */
+  kind: external_exports.string().optional()
+});
+var workflowProgressSnapshotSchema2 = external_exports.object({
+  phases: external_exports.array(workflowPhaseSnapshotSchema2),
+  agents: external_exports.array(workflowAgentSnapshotSchema2)
+});
+var backgroundTaskUsageSchema2 = external_exports.object({
+  totalTokens: external_exports.number(),
+  toolUses: external_exports.number(),
+  durationMs: external_exports.number()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-interaction-limits.ts
+var PLUGIN_INTERACTION_MAX_TITLE_LENGTH2 = 160;
+var PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES2 = 64 * 1024;
+var PLUGIN_INTERACTION_MAX_TIMEOUT_MS2 = 7 * 24 * 60 * 60 * 1e3;
+function jsonByteLength2(value) {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/item-presentation.ts
+var THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH2 = 280;
+var threadEventItemPresentationLabelSchema2 = external_exports.object({
+  /** Present-tense row title while the item is in flight ("Reading file"). */
+  pending: external_exports.string().min(1),
+  /** Past-tense row title once the item settled ("Read file"). */
+  completed: external_exports.string().min(1)
+});
+var threadEventItemPresentationIconSchema2 = external_exports.object({
+  glyph: external_exports.string().min(1)
+});
+var threadEventItemPresentationTintSchema2 = external_exports.object({
+  light: external_exports.string().min(1),
+  dark: external_exports.string().min(1)
+});
+var threadEventItemPresentationSchema2 = external_exports.object({
+  label: threadEventItemPresentationLabelSchema2,
+  icon: threadEventItemPresentationIconSchema2,
+  /** Row headline beside the label (a path, a query, a child thread title). */
+  title: external_exports.string().optional(),
+  /**
+   * Short Markdown summary shown in the row body. Length-capped here so a
+   * bridge cannot turn the persisted row into a transcript.
+   */
+  detail: external_exports.string().max(THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH2).optional(),
+  /** Low-value rows (TodoWrite, ToolSearch) clients collapse by default. */
+  suppress: external_exports.boolean().optional(),
+  /** Accent colour per theme; omitted rows use the neutral row tint. */
+  tint: threadEventItemPresentationTintSchema2.optional(),
+  /** Optional status badge (sandbox escape, approval, etc.). */
+  badge: external_exports.object({
+    glyph: external_exports.string().min(1),
+    label: external_exports.string().min(1),
+    hint: external_exports.string().min(1).optional(),
+    tone: external_exports.string().min(1).optional()
+  }).optional()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/provider-extension-kind.ts
+var EXTENSION_KIND_PATTERN2 = /^[a-z0-9-]+\/[a-z0-9-]+$/u;
+function isExtensionKind2(value) {
+  return EXTENSION_KIND_PATTERN2.test(value);
+}
+var extensionKindSchema2 = external_exports.string().refine(isExtensionKind2, {
+  message: 'extension kinds are "<pluginId>/<name>" (lowercase letters, digits, and "-")'
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/pending-interactions.ts
+var pendingInteractionStatusSchema2 = external_exports.enum([
+  "pending",
+  "resolving",
+  "resolved",
+  "interrupted"
+]);
+var pendingInteractionCommandActionSchema2 = external_exports.discriminatedUnion(
+  "type",
+  [
+    external_exports.object({
+      type: external_exports.literal("read"),
+      command: external_exports.string(),
+      name: external_exports.string(),
+      path: external_exports.string()
+    }),
+    external_exports.object({
+      type: external_exports.literal("listFiles"),
+      command: external_exports.string(),
+      path: external_exports.string().nullable()
+    }),
+    external_exports.object({
+      type: external_exports.literal("search"),
+      command: external_exports.string(),
+      query: external_exports.string().nullable(),
+      path: external_exports.string().nullable()
+    }),
+    external_exports.object({
+      type: external_exports.literal("unknown"),
+      command: external_exports.string()
+    })
+  ]
+);
+var pendingInteractionNetworkPermissionsSchema2 = external_exports.object({
+  enabled: external_exports.boolean().nullable()
+});
+var pendingInteractionFileSystemPermissionsSchema2 = external_exports.object({
+  read: external_exports.array(external_exports.string()),
+  write: external_exports.array(external_exports.string())
+});
+var pendingInteractionMacOsPreferencesPermissionSchema2 = external_exports.enum([
+  "none",
+  "read_only",
+  "read_write"
+]);
+var pendingInteractionMacOsContactsPermissionSchema2 = external_exports.enum([
+  "none",
+  "read_only",
+  "read_write"
+]);
+var pendingInteractionMacOsAutomationPermissionSchema2 = external_exports.union([
+  external_exports.literal("none"),
+  external_exports.literal("all"),
+  external_exports.object({
+    kind: external_exports.literal("bundle_ids"),
+    bundleIds: external_exports.array(external_exports.string())
+  })
+]);
+var pendingInteractionMacOsPermissionsSchema2 = external_exports.object({
+  preferences: pendingInteractionMacOsPreferencesPermissionSchema2,
+  automations: pendingInteractionMacOsAutomationPermissionSchema2,
+  launchServices: external_exports.boolean(),
+  accessibility: external_exports.boolean(),
+  calendar: external_exports.boolean(),
+  reminders: external_exports.boolean(),
+  contacts: pendingInteractionMacOsContactsPermissionSchema2
+});
+var pendingInteractionRequestedPermissionProfileSchema2 = external_exports.object({
+  network: pendingInteractionNetworkPermissionsSchema2.nullable(),
+  fileSystem: pendingInteractionFileSystemPermissionsSchema2.nullable(),
+  macos: pendingInteractionMacOsPermissionsSchema2.nullable()
+});
+var pendingInteractionGrantablePermissionProfileSchema2 = external_exports.object({
+  network: pendingInteractionNetworkPermissionsSchema2.nullable(),
+  fileSystem: pendingInteractionFileSystemPermissionsSchema2.nullable()
+}).strict();
+var pendingInteractionGrantedPermissionProfileSchema2 = pendingInteractionGrantablePermissionProfileSchema2;
+var pendingInteractionApprovalDecisionSchema2 = external_exports.enum([
+  "allow_once",
+  "allow_for_session",
+  "deny"
+]);
+var pendingInteractionFileChangeWriteScopeSchema2 = external_exports.string().min(1);
+var pendingInteractionCommandApprovalSubjectSchema2 = external_exports.object({
+  kind: external_exports.literal("command"),
+  itemId: external_exports.string().min(1),
+  command: external_exports.string().min(1),
+  cwd: external_exports.string().nullable(),
+  actions: external_exports.array(pendingInteractionCommandActionSchema2),
+  sessionGrant: pendingInteractionGrantablePermissionProfileSchema2.nullable()
+});
+var pendingInteractionFileChangeApprovalSubjectSchema2 = external_exports.object({
+  kind: external_exports.literal("file_change"),
+  itemId: external_exports.string().min(1),
+  writeScope: pendingInteractionFileChangeWriteScopeSchema2.nullable(),
+  sessionGrant: pendingInteractionGrantablePermissionProfileSchema2.nullable()
+});
+var pendingInteractionPermissionGrantApprovalSubjectSchema2 = external_exports.object({
+  kind: external_exports.literal("permission_grant"),
+  itemId: external_exports.string().min(1),
+  toolName: external_exports.string().nullable(),
+  permissions: pendingInteractionGrantablePermissionProfileSchema2
+});
+var pendingInteractionPlanApprovalSubjectSchema2 = external_exports.object({
+  kind: external_exports.literal("plan"),
+  itemId: external_exports.string().min(1),
+  /** The plan body, as Markdown. */
+  plan: external_exports.string().min(1),
+  /** Where the provider saved the plan, or null when it kept it in memory. */
+  planFilePath: external_exports.string().min(1).nullable()
+});
+var pendingInteractionToolUseApprovalSubjectSchema2 = external_exports.object({
+  kind: external_exports.literal("tool_use"),
+  itemId: external_exports.string().min(1),
+  tool: external_exports.string().min(1),
+  presentation: threadEventItemPresentationSchema2
+});
+var pendingInteractionApprovalSubjectSchema2 = external_exports.discriminatedUnion("kind", [
+  pendingInteractionCommandApprovalSubjectSchema2,
+  pendingInteractionFileChangeApprovalSubjectSchema2,
+  pendingInteractionPermissionGrantApprovalSubjectSchema2,
+  pendingInteractionPlanApprovalSubjectSchema2,
+  pendingInteractionToolUseApprovalSubjectSchema2
+]);
+var approvalPendingInteractionPayloadSchema2 = external_exports.object({
+  kind: external_exports.literal("approval"),
+  subject: pendingInteractionApprovalSubjectSchema2,
+  reason: external_exports.string().nullable(),
+  availableDecisions: external_exports.array(pendingInteractionApprovalDecisionSchema2).min(1)
+});
+var USER_QUESTION_MAX_QUESTIONS2 = 4;
+var USER_QUESTION_MAX_OPTIONS2 = 4;
+var USER_QUESTION_MAX_SELECTED2 = 4;
+var USER_QUESTION_MAX_FREE_TEXT_LENGTH2 = 4096;
+var pendingInteractionUserQuestionIdSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question ids cannot be blank"
+});
+var pendingInteractionUserQuestionPromptSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question prompts cannot be blank"
+});
+var pendingInteractionUserQuestionShortLabelSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question short labels cannot be blank"
+});
+var pendingInteractionUserQuestionOptionValueSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question option values cannot be blank"
+});
+var pendingInteractionUserQuestionOptionLabelSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question option labels cannot be blank"
+});
+var pendingInteractionUserQuestionOptionDescriptionSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+  message: "User question option descriptions cannot be blank"
+});
+var pendingInteractionUserQuestionFreeTextSchema2 = external_exports.string().min(1).max(
+  USER_QUESTION_MAX_FREE_TEXT_LENGTH2,
+  `User question free text cannot exceed ${USER_QUESTION_MAX_FREE_TEXT_LENGTH2} characters`
+).refine((value) => value.trim().length > 0, {
+  message: "User question free text cannot be blank"
+});
+var pendingInteractionUserQuestionOptionSchema2 = external_exports.object({
+  value: pendingInteractionUserQuestionOptionValueSchema2,
+  label: pendingInteractionUserQuestionOptionLabelSchema2,
+  description: pendingInteractionUserQuestionOptionDescriptionSchema2.optional()
+});
+var pendingInteractionUserQuestionQuestionSchema2 = external_exports.object({
+  id: pendingInteractionUserQuestionIdSchema2,
+  prompt: pendingInteractionUserQuestionPromptSchema2,
+  shortLabel: pendingInteractionUserQuestionShortLabelSchema2.optional(),
+  multiSelect: external_exports.boolean(),
+  options: external_exports.array(pendingInteractionUserQuestionOptionSchema2).max(
+    USER_QUESTION_MAX_OPTIONS2,
+    `User questions cannot include more than ${USER_QUESTION_MAX_OPTIONS2} options`
+  ).optional(),
+  allowFreeText: external_exports.boolean()
+}).superRefine((question, context) => {
+  const optionValues = /* @__PURE__ */ new Set();
+  question.options?.forEach((option, index) => {
+    if (optionValues.has(option.value)) {
+      context.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        message: "User question option values must be unique",
+        path: ["options", index, "value"]
+      });
+      return;
+    }
+    optionValues.add(option.value);
+  });
+}).refine(
+  (question) => question.allowFreeText || (question.options?.length ?? 0) > 0,
+  {
+    message: "User questions must allow free text or provide at least one option",
+    path: ["options"]
+  }
+);
+var userQuestionPendingInteractionPayloadSchema2 = external_exports.object({
+  kind: external_exports.literal("user_question"),
+  questions: external_exports.array(pendingInteractionUserQuestionQuestionSchema2).min(1).max(
+    USER_QUESTION_MAX_QUESTIONS2,
+    `User questions cannot include more than ${USER_QUESTION_MAX_QUESTIONS2} questions`
+  )
+}).superRefine((payload, context) => {
+  const questionIds = /* @__PURE__ */ new Set();
+  payload.questions.forEach((question, index) => {
+    if (questionIds.has(question.id)) {
+      context.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        message: "User question ids must be unique",
+        path: ["questions", index, "id"]
+      });
+      return;
+    }
+    questionIds.add(question.id);
+  });
+});
+var pluginPendingInteractionPayloadSchema2 = external_exports.object({
+  kind: external_exports.literal("plugin"),
+  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH2),
+  data: jsonValueSchema2
+});
+var pluginExtensionInteractionRequestPayloadSchema2 = external_exports.object({
+  kind: extensionKindSchema2,
+  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH2),
+  data: jsonValueSchema2.refine(
+    (value) => jsonByteLength2(value) <= PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES2,
+    { message: "Plugin request data exceeds 64 KiB" }
+  )
+});
+var interactionRequestPayloadSchema2 = external_exports.union([
+  userQuestionPendingInteractionPayloadSchema2,
+  pluginExtensionInteractionRequestPayloadSchema2
+]);
+var pendingInteractionPayloadSchema2 = external_exports.union([
+  approvalPendingInteractionPayloadSchema2,
+  userQuestionPendingInteractionPayloadSchema2,
+  pluginExtensionInteractionRequestPayloadSchema2
+]);
+function isApprovalPendingInteractionPayload(payload) {
+  return payload.kind === "approval";
+}
+var approvalDecisionDiscriminatorError2 = "Invalid discriminator value. Expected 'allow_once' | 'allow_for_session' | 'deny'";
+var approvalPendingInteractionResolutionSchema2 = external_exports.discriminatedUnion(
+  "decision",
+  [
+    external_exports.object({
+      decision: external_exports.literal("allow_once"),
+      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema2.nullable()
+    }),
+    external_exports.object({
+      decision: external_exports.literal("allow_for_session"),
+      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema2.nullable()
+    }),
+    external_exports.object({
+      decision: external_exports.literal("deny")
+    })
+  ],
+  approvalDecisionDiscriminatorError2
+);
+var pendingInteractionUserAnswerSchema2 = external_exports.object({
+  selected: external_exports.array(external_exports.string().min(1)).max(
+    USER_QUESTION_MAX_SELECTED2,
+    `User question selected choices cannot exceed ${USER_QUESTION_MAX_SELECTED2}`
+  ),
+  freeText: pendingInteractionUserQuestionFreeTextSchema2.optional()
+});
+var userQuestionPendingInteractionResolutionSchema2 = external_exports.object({
+  kind: external_exports.literal("user_answer"),
+  answers: external_exports.record(external_exports.string().min(1), pendingInteractionUserAnswerSchema2)
+});
+var pluginPendingInteractionResolutionSchema2 = external_exports.object({
+  kind: external_exports.literal("plugin_submitted")
+});
+var pluginExtensionInteractionResolutionSchema2 = external_exports.object({
+  kind: external_exports.literal("request_answer"),
+  value: jsonValueSchema2
+});
+var pendingInteractionResolutionSchema2 = external_exports.union(
+  [
+    approvalPendingInteractionResolutionSchema2,
+    userQuestionPendingInteractionResolutionSchema2,
+    pluginPendingInteractionResolutionSchema2,
+    pluginExtensionInteractionResolutionSchema2
+  ],
+  approvalDecisionDiscriminatorError2
+);
+function isApprovalPendingInteractionResolution(resolution) {
+  return "decision" in resolution;
+}
+var approvalInteractionOutcomeSchema2 = external_exports.object({
+  payload: approvalPendingInteractionPayloadSchema2,
+  resolution: approvalPendingInteractionResolutionSchema2
+});
+var userQuestionInteractionOutcomeSchema2 = external_exports.object({
+  payload: userQuestionPendingInteractionPayloadSchema2,
+  resolution: userQuestionPendingInteractionResolutionSchema2
+});
+var pluginExtensionInteractionOutcomeSchema2 = external_exports.object({
+  payload: pluginExtensionInteractionRequestPayloadSchema2,
+  resolution: pluginExtensionInteractionResolutionSchema2
+});
+var providerInteractionOutcomeSchema2 = external_exports.union([
+  approvalInteractionOutcomeSchema2,
+  userQuestionInteractionOutcomeSchema2,
+  pluginExtensionInteractionOutcomeSchema2
+]);
+var pendingInteractionProviderOriginSchema2 = external_exports.object({
+  kind: external_exports.literal("provider"),
+  providerId: external_exports.string().min(1),
+  providerThreadId: external_exports.string().min(1),
+  providerRequestId: external_exports.string().min(1)
+});
+var pendingInteractionPluginOriginSchema2 = external_exports.object({
+  kind: external_exports.literal("plugin"),
+  pluginId: external_exports.string().min(1),
+  rendererId: external_exports.string().min(1)
+});
+var pendingInteractionCreateSchema2 = external_exports.object({
+  threadId: external_exports.string().min(1),
+  turnId: external_exports.string().min(1),
+  providerId: external_exports.string().min(1),
+  providerThreadId: external_exports.string().min(1),
+  providerRequestId: external_exports.string().min(1),
+  payload: pendingInteractionPayloadSchema2
+});
+var pendingInteractionBaseSchema2 = external_exports.object({
+  id: external_exports.string().min(1),
+  threadId: external_exports.string().min(1),
+  status: pendingInteractionStatusSchema2,
+  statusReason: external_exports.string().nullable(),
+  createdAt: external_exports.number().int().nonnegative(),
+  expiresAt: external_exports.number().int().nonnegative().nullable().optional(),
+  resolvedAt: external_exports.number().int().nonnegative().nullable()
+});
+var providerPendingInteractionBaseSchema2 = pendingInteractionBaseSchema2.extend({
+  turnId: external_exports.string().min(1),
+  providerId: external_exports.string().min(1),
+  providerThreadId: external_exports.string().min(1),
+  providerRequestId: external_exports.string().min(1),
+  origin: pendingInteractionProviderOriginSchema2.optional()
+});
+var approvalPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
+  payload: approvalPendingInteractionPayloadSchema2,
+  resolution: approvalPendingInteractionResolutionSchema2.nullable()
+});
+var userQuestionPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
+  payload: userQuestionPendingInteractionPayloadSchema2,
+  resolution: userQuestionPendingInteractionResolutionSchema2.nullable()
+});
+var pluginExtensionPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
+  payload: pluginExtensionInteractionRequestPayloadSchema2,
+  resolution: pluginExtensionInteractionResolutionSchema2.nullable()
+});
+var providerPendingInteractionSchema2 = external_exports.union([
+  approvalPendingInteractionSchema2,
+  userQuestionPendingInteractionSchema2,
+  pluginExtensionPendingInteractionSchema2
+]);
+var pluginPendingInteractionSchema2 = pendingInteractionBaseSchema2.extend({
+  turnId: external_exports.string().min(1).nullable(),
+  origin: pendingInteractionPluginOriginSchema2,
+  payload: pluginPendingInteractionPayloadSchema2,
+  resolution: pluginPendingInteractionResolutionSchema2.nullable()
+});
+var pendingInteractionSchema2 = external_exports.union([
+  providerPendingInteractionSchema2,
+  pluginPendingInteractionSchema2
+]);
+var interactionLifecycleRecordBaseSchema2 = external_exports.object({
+  id: external_exports.string().min(1),
+  status: pendingInteractionStatusSchema2,
+  statusReason: external_exports.string().nullable()
+});
+var interactionLifecycleProviderOriginSchema2 = external_exports.object({
+  kind: external_exports.literal("provider"),
+  providerId: external_exports.string().min(1),
+  providerRequestId: external_exports.string().min(1)
+});
+var approvalInteractionLifecycleRecordPayloadSchema2 = approvalPendingInteractionPayloadSchema2.omit({ availableDecisions: true });
+var approvalInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
+  origin: interactionLifecycleProviderOriginSchema2,
+  payload: approvalInteractionLifecycleRecordPayloadSchema2,
+  resolution: approvalPendingInteractionResolutionSchema2.nullable()
+});
+var userQuestionInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
+  origin: interactionLifecycleProviderOriginSchema2,
+  payload: userQuestionPendingInteractionPayloadSchema2,
+  resolution: userQuestionPendingInteractionResolutionSchema2.nullable()
+});
+var pluginInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
+  origin: pendingInteractionPluginOriginSchema2,
+  payload: pluginPendingInteractionPayloadSchema2.omit({ data: true }),
+  resolution: pluginPendingInteractionResolutionSchema2.nullable()
+});
+var pluginExtensionInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
+  origin: interactionLifecycleProviderOriginSchema2,
+  payload: pluginExtensionInteractionRequestPayloadSchema2.omit({
+    data: true
+  }),
+  resolution: pluginExtensionInteractionResolutionSchema2.omit({ value: true }).nullable()
+});
+var interactionLifecycleSchema2 = external_exports.union([
+  approvalInteractionLifecycleSchema2,
+  userQuestionInteractionLifecycleSchema2,
+  pluginInteractionLifecycleSchema2,
+  pluginExtensionInteractionLifecycleSchema2
+]);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/protocol-ids.ts
+var clientTurnRequestIdSchema2 = external_exports.string().regex(/^creq_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/system-message.ts
+var systemMessageKindValues2 = [
+  "ownership-assigned",
+  "ownership-removed",
+  "child-needs-attention",
+  "child-completed",
+  "child-failed",
+  "child-interrupted",
+  "child-outcome-batch",
+  "unlabeled"
+];
+var systemMessageKindSchema2 = external_exports.enum(systemMessageKindValues2);
+var systemMessageSubjectSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("thread"),
+    threadId: external_exports.string(),
+    threadName: external_exports.string()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("thread-batch"),
+    count: external_exports.number()
+  })
+]);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-events.ts
+var systemEventTypeValues2 = [
+  "client/thread/start",
+  "client/turn/requested",
+  "client/turn/rejected",
+  "client/turn/start",
+  "system/error",
+  // Legacy persisted user-visible system event from a removed runtime path.
+  // Retained for read/decode/render compatibility only.
+  "system/manager/user_message",
+  "system/thread/interrupted",
+  "system/operation",
+  "system/interaction/lifecycle",
+  // Legacy persisted per-shape interaction events; every status change now
+  // appends one `system/interaction/lifecycle`. Retained for read/decode
+  // only: `convertLegacyStoredThreadEvent` projects a stored row into the
+  // lifecycle event, so no consumer sees these types.
+  "system/permissionGrant/lifecycle",
+  "system/userQuestion/lifecycle",
+  "system/thread-provisioning",
+  // Legacy persisted watchdog diagnostic; retained for read/decode/render
+  // only, with no current producer.
+  "system/provider-turn-watchdog"
+];
+var threadTurnInitiatorValues2 = ["user", "agent", "system"];
+var threadTurnInitiatorSchema2 = external_exports.enum(threadTurnInitiatorValues2);
+var turnRequestOptionsSchema2 = recordedThreadExecutionOptionsSchema2;
+var turnRequestTargetSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("thread-start") }),
+  external_exports.object({ kind: external_exports.literal("new-turn") }),
+  external_exports.object({
+    kind: external_exports.literal("auto"),
+    expectedTurnId: external_exports.string().nullable()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("steer"),
+    expectedTurnId: external_exports.string().nullable()
+  })
+]);
+var clientTurnLifecycleEventDataSchema2 = external_exports.object({
+  direction: external_exports.literal("outbound"),
+  source: external_exports.enum(["spawn", "tell"]),
+  initiator: threadTurnInitiatorSchema2,
+  request: external_exports.object({
+    method: external_exports.enum(["thread/start", "turn/start"]),
+    params: external_exports.record(external_exports.string(), external_exports.unknown())
+  })
+});
+var turnRequestEventDataSchema2 = external_exports.object({
+  direction: external_exports.literal("outbound"),
+  requestId: clientTurnRequestIdSchema2,
+  /** Failed request resumed by a guarded system continuation, when present. */
+  continuationOfRequestId: clientTurnRequestIdSchema2.optional(),
+  source: external_exports.enum(["spawn", "tell"]),
+  initiator: threadTurnInitiatorSchema2,
+  // Non-null only when initiator === "agent". The invariant is enforced by
+  // writer typings rather than a schema refine so legacy persisted events
+  // (initiator: "agent", senderThreadId: null from before the field
+  // existed) still parse — the stored variant defaults both fields.
+  senderThreadId: external_exports.string().nullable(),
+  // Family-B system-message taxonomy fields. Optional at the persisted-event
+  // level: legacy events (pre-taxonomy) lack them and must still parse. The
+  // projection defaults absent values to `unlabeled` / `null`.
+  systemMessageKind: systemMessageKindSchema2.optional(),
+  systemMessageSubject: systemMessageSubjectSchema2.nullable().optional(),
+  input: external_exports.array(promptInputSchema2),
+  inputGroups: external_exports.array(external_exports.array(promptInputSchema2).min(1)).min(1).optional(),
+  target: turnRequestTargetSchema2,
+  request: external_exports.object({
+    method: external_exports.enum(["thread/start", "turn/start"]),
+    params: external_exports.record(external_exports.string(), external_exports.unknown())
+  }),
+  execution: turnRequestOptionsSchema2
+});
+var turnRequestRejectedEventDataSchema2 = external_exports.object({
+  requestId: clientTurnRequestIdSchema2,
+  reason: external_exports.string().min(1),
+  message: external_exports.string().min(1)
+});
+var systemErrorEventDataSchema2 = external_exports.object({
+  code: external_exports.string().optional(),
+  message: external_exports.string(),
+  detail: external_exports.string().optional(),
+  reconnectAttempt: external_exports.number().int().positive().optional(),
+  reconnectTotal: external_exports.number().int().positive().optional()
+}).superRefine((value, ctx) => {
+  const hasReconnectAttempt = value.reconnectAttempt !== void 0;
+  const hasReconnectTotal = value.reconnectTotal !== void 0;
+  if (hasReconnectAttempt !== hasReconnectTotal) {
+    ctx.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "system/error reconnectAttempt and reconnectTotal must be provided together"
+    });
+    return;
+  }
+  if (value.reconnectAttempt !== void 0 && value.reconnectTotal !== void 0 && value.reconnectAttempt > value.reconnectTotal) {
+    ctx.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "system/error reconnectAttempt cannot be greater than reconnectTotal"
+    });
+  }
+});
+var ownershipChangeOperationActionValues2 = [
+  "assign",
+  "release",
+  "transfer"
+];
+var ownershipChangeOperationActionSchema2 = external_exports.enum(
+  ownershipChangeOperationActionValues2
+);
+var ownershipChangeOperationMetadataSchema2 = external_exports.object({
+  action: ownershipChangeOperationActionSchema2,
+  nextParentThreadId: external_exports.string().nullable(),
+  nextParentThreadTitle: external_exports.string().nullable(),
+  previousParentThreadId: external_exports.string().nullable(),
+  previousParentThreadTitle: external_exports.string().nullable()
+});
+var systemOperationEventDataSchema2 = external_exports.object({
+  operation: external_exports.string(),
+  status: external_exports.string(),
+  message: external_exports.string(),
+  operationId: external_exports.string(),
+  metadata: external_exports.record(external_exports.string(), jsonValueSchema2).optional()
+});
+var systemInteractionLifecycleEventDataSchema2 = external_exports.object({
+  interaction: interactionLifecycleSchema2
+});
+var systemPermissionGrantLifecycleEventDataSchema2 = external_exports.object({
+  interactionId: external_exports.string(),
+  providerId: external_exports.string(),
+  providerRequestId: external_exports.string(),
+  status: pendingInteractionStatusSchema2,
+  resolution: approvalPendingInteractionResolutionSchema2.nullable().default(null),
+  statusReason: external_exports.string().nullable().default(null),
+  subject: pendingInteractionPermissionGrantApprovalSubjectSchema2
+});
+var systemUserQuestionLifecycleEventDataSchema2 = external_exports.object({
+  interactionId: external_exports.string(),
+  providerId: external_exports.string(),
+  providerRequestId: external_exports.string(),
+  status: pendingInteractionStatusSchema2,
+  resolution: userQuestionPendingInteractionResolutionSchema2.nullable().default(null),
+  statusReason: external_exports.string().nullable().default(null),
+  payload: userQuestionPendingInteractionPayloadSchema2
+});
+var systemThreadInterruptedReasonValues2 = [
+  "manual-stop",
+  "host-daemon-restarted",
+  // Legacy persisted watchdog interruption; retained for read/replay only,
+  // with no current producer.
+  "provider-turn-idle"
+];
+var systemThreadInterruptedReasonSchema2 = external_exports.enum(
+  systemThreadInterruptedReasonValues2
+);
+var systemThreadInterruptedEventDataSchema2 = external_exports.object({
+  reason: systemThreadInterruptedReasonSchema2
+});
+var provisioningTranscriptEntrySchema2 = external_exports.object({
+  type: external_exports.enum(["step", "output"]),
+  key: external_exports.string(),
+  text: external_exports.string(),
+  startedAt: external_exports.number().optional(),
+  status: external_exports.enum(["started", "completed", "failed"]).optional(),
+  metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
+});
+var systemThreadProvisioningStatusValues2 = [
+  "active",
+  "completed",
+  "failed",
+  "cancelled"
+];
+var systemThreadProvisioningStatusSchema2 = external_exports.enum(
+  systemThreadProvisioningStatusValues2
+);
+var systemThreadProvisioningEventDataSchema2 = external_exports.object({
+  provisioningId: external_exports.string(),
+  status: systemThreadProvisioningStatusSchema2,
+  environmentId: external_exports.string(),
+  entries: external_exports.array(provisioningTranscriptEntrySchema2)
+});
+var systemLegacyUserMessageEventDataSchema2 = external_exports.object({
+  text: external_exports.string(),
+  toolCallId: external_exports.string().optional(),
+  turnId: external_exports.string().optional()
+});
+var systemProviderTurnWatchdogEventDataSchema2 = external_exports.object({
+  reason: external_exports.literal("provider-turn-idle"),
+  thresholdMs: external_exports.number().int().positive(),
+  elapsedMs: external_exports.number().int().nonnegative(),
+  activeTurnId: external_exports.string().min(1),
+  activeTurnStartedAt: external_exports.number().int().nonnegative(),
+  lastActivityEventSequence: external_exports.number().int().positive(),
+  /**
+   * Diagnostic label only (the UI interpolates it verbatim). A plain string —
+   * not the activity enum — so editing event classifications never makes
+   * previously persisted watchdog events unparseable.
+   */
+  lastActivityEventType: external_exports.string().min(1),
+  lastActivityEventAt: external_exports.number().int().nonnegative(),
+  providerId: external_exports.string().min(1),
+  providerThreadId: external_exports.string().min(1).nullable(),
+  firedAt: external_exports.number().int().nonnegative()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-event-scope.ts
+var threadEventScopeKindValues2 = ["thread", "turn"];
+var threadEventScopeKindSchema2 = external_exports.enum(threadEventScopeKindValues2);
+var threadEventScopeSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("thread") }),
+  external_exports.object({ kind: external_exports.literal("turn"), turnId: external_exports.string().min(1) })
+]);
+var threadEventScopePolicyValues2 = [
+  "thread",
+  "turn",
+  "thread-or-turn"
+];
+var threadEventScopePolicySchema2 = external_exports.enum(
+  threadEventScopePolicyValues2
+);
+var threadEventScopeDefinitionByType2 = {
+  "thread/started": {
+    policy: "thread",
+    rationale: "Thread lifecycle event; it creates the thread timeline itself."
+  },
+  "thread/identity": {
+    policy: "thread",
+    rationale: "Thread metadata event; it identifies the provider thread outside turn chronology."
+  },
+  "turn/started": { policy: "turn" },
+  "turn/completed": { policy: "turn" },
+  "turn/input/accepted": { policy: "turn" },
+  "thread/name/updated": {
+    policy: "thread",
+    rationale: "Thread metadata event; names are not part of a specific turn transcript."
+  },
+  "thread/compacted": { policy: "turn" },
+  "thread/context/cleared": { policy: "turn" },
+  "thread/goal/updated": {
+    policy: "thread",
+    rationale: "Thread goal state is current thread metadata, not part of a specific turn transcript."
+  },
+  "thread/goal/cleared": {
+    policy: "thread",
+    rationale: "Thread goal state is current thread metadata, not part of a specific turn transcript."
+  },
+  "thread/extensionState/updated": {
+    policy: "thread",
+    rationale: "Plugin thread state is current thread metadata, not part of a specific turn transcript."
+  },
+  "item/started": { policy: "turn" },
+  "item/completed": { policy: "turn" },
+  "item/agentMessage/delta": { policy: "turn" },
+  "item/commandExecution/outputDelta": { policy: "turn" },
+  "item/fileChange/outputDelta": { policy: "turn" },
+  "item/reasoning/summaryTextDelta": { policy: "turn" },
+  "item/reasoning/textDelta": { policy: "turn" },
+  "item/plan/delta": { policy: "turn" },
+  "item/mcpToolCall/progress": { policy: "turn" },
+  "item/toolCall/progress": { policy: "turn" },
+  "item/delegation/progress": { policy: "turn" },
+  "item/delegation/completed": { policy: "turn" },
+  "item/backgroundTask/progress": {
+    policy: "thread",
+    rationale: "Background tasks outlive their spawning turn; thread scope keeps turn windows sequence-contiguous (late progress must not interleave into later turns' ranges)."
+  },
+  "item/backgroundTask/completed": {
+    policy: "thread",
+    rationale: "Terminal task state can arrive turns after the spawning turn completed; thread scope avoids appending into a closed turn's sequence range."
+  },
+  "thread/tokenUsage/updated": { policy: "turn" },
+  "thread/contextWindowUsage/updated": {
+    policy: "thread-or-turn",
+    rationale: "Context usage is session state; providers can report it before, during, or after a turn."
+  },
+  "turn/plan/updated": { policy: "turn" },
+  "turn/diff/updated": { policy: "turn" },
+  "provider/error": {
+    policy: "thread-or-turn",
+    rationale: "Provider diagnostics use thread scope for provider setup/session failures; in-turn failures use turn scope."
+  },
+  "provider/rateLimits/updated": {
+    policy: "thread",
+    rationale: "Subscription usage is account-scoped state that can affect multiple turns and threads."
+  },
+  "provider/warning": {
+    policy: "thread-or-turn",
+    rationale: "Provider warnings use thread scope for config, deprecation, or global notices; turn-specific warnings use turn scope."
+  },
+  "provider/modelFallback": {
+    policy: "thread-or-turn",
+    rationale: "Provider model fallback signals can occur while a turn is active or at session scope before a turn is established."
+  },
+  "provider/unhandled": {
+    policy: "thread-or-turn",
+    rationale: "Unhandled provider events use thread scope only when no active turn context exists; in-turn unknown events use turn scope."
+  },
+  "client/thread/start": {
+    policy: "thread",
+    rationale: "Outbound client lifecycle event; it requests thread creation before any turn exists."
+  },
+  "client/turn/requested": {
+    policy: "thread",
+    rationale: "Outbound client lifecycle event; it records the request before provider turn acceptance."
+  },
+  "client/turn/rejected": {
+    policy: "thread",
+    rationale: "Client request rejection occurs before provider turn acceptance and identifies the request at thread scope."
+  },
+  "client/turn/start": {
+    policy: "thread",
+    rationale: "Outbound client lifecycle event; it records the start request before provider turn acceptance."
+  },
+  "system/error": {
+    policy: "thread-or-turn",
+    rationale: "System errors use thread scope for app, daemon, or session failures outside a turn; turn failures use turn scope."
+  },
+  "system/manager/user_message": {
+    policy: "thread-or-turn",
+    rationale: "Legacy persisted user-visible system messages may be thread-scoped for general updates or turn-scoped for in-turn updates."
+  },
+  "system/thread/interrupted": {
+    policy: "thread",
+    rationale: "Thread stop lifecycle event; it represents user interruption of the whole running thread."
+  },
+  "system/operation": {
+    policy: "thread-or-turn",
+    rationale: "Thread-management operations use thread scope outside provider turns; tool-owned operations use turn scope so the operation stays with the tool call that caused it."
+  },
+  "system/interaction/lifecycle": {
+    policy: "thread-or-turn",
+    rationale: "Pending approvals and questions can be thread-scoped when they arrive outside a turn, or turn-scoped when they belong to one."
+  },
+  "system/permissionGrant/lifecycle": { policy: "turn" },
+  "system/userQuestion/lifecycle": { policy: "turn" },
+  "system/thread-provisioning": {
+    policy: "thread",
+    rationale: "Workspace provisioning lifecycle event; environment setup belongs to the thread, not a turn."
+  },
+  "system/provider-turn-watchdog": {
+    policy: "thread",
+    rationale: "Legacy persisted watchdog diagnostics are decoded for old timelines only; there is no current producer."
+  }
+};
+function getThreadEventScopePolicyDefinitionEntries2() {
+  return Object.entries(threadEventScopeDefinitionByType2).map(
+    ([type, definition]) => ({
+      type,
+      definition
+    })
+  );
+}
+function getThreadEventTypesForScopePolicy2(policy) {
+  return getThreadEventScopePolicyDefinitionEntries2().filter((entry) => entry.definition.policy === policy).map((entry) => entry.type);
+}
+function buildThreadEventScopePolicyByType2() {
+  const policies = {};
+  for (const entry of getThreadEventScopePolicyDefinitionEntries2()) {
+    policies[entry.type] = entry.definition.policy;
+  }
+  return policies;
+}
+function buildThreadScopeRationaleByType2() {
+  const rationales = {};
+  for (const entry of getThreadEventScopePolicyDefinitionEntries2()) {
+    if (entry.definition.rationale) {
+      rationales[entry.type] = entry.definition.rationale;
+    }
+  }
+  return rationales;
+}
+var turnOnlyThreadEventTypes2 = getThreadEventTypesForScopePolicy2("turn");
+var threadOnlyThreadEventTypes2 = getThreadEventTypesForScopePolicy2("thread");
+var threadOrTurnThreadEventTypes2 = getThreadEventTypesForScopePolicy2("thread-or-turn");
+var threadEventScopePolicyByType2 = buildThreadEventScopePolicyByType2();
+var threadScopeRationaleByType2 = buildThreadScopeRationaleByType2();
+function getThreadEventScopeTurnId2(scope) {
+  return scope.kind === "turn" ? scope.turnId : void 0;
+}
+function validateThreadEventScope2(args) {
+  const policy = threadEventScopePolicyByType2[args.type];
+  if (policy === "thread-or-turn") {
+    return { valid: true };
+  }
+  if (policy !== args.scope.kind) {
+    return {
+      valid: false,
+      message: `${args.type} requires ${policy} scope but received ${args.scope.kind} scope`
+    };
+  }
+  return { valid: true };
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-goal.ts
+var threadTimelineGoalStatusSchema2 = external_exports.enum([
+  "active",
+  "paused",
+  "budgetLimited",
+  "complete"
+]);
+var threadTimelineGoalSchema2 = external_exports.object({
+  sourceSeq: external_exports.number().int().nonnegative(),
+  updatedAt: external_exports.number(),
+  objective: external_exports.string(),
+  status: threadTimelineGoalStatusSchema2,
+  tokenBudget: external_exports.number().nullable(),
+  tokensUsed: external_exports.number(),
+  timeUsedSeconds: external_exports.number()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/provider-event.ts
+var threadEventItemStatusSchema2 = external_exports.enum([
+  "pending",
+  "completed",
+  "failed",
+  "interrupted"
+]);
+var threadEventItemApprovalStatusSchema2 = external_exports.enum(["waiting_for_approval", "denied"]).nullable();
+var threadEventTurnStatusSchema2 = external_exports.enum([
+  "completed",
+  "failed",
+  "interrupted"
+]);
+var providerErrorCategoryValues2 = [
+  "active-turn-not-steerable",
+  "bad-request",
+  "connection-failed",
+  "context-window-exceeded",
+  "billing",
+  "budget-exceeded",
+  "internal",
+  "max-output-tokens",
+  "max-turns",
+  "overloaded",
+  "policy",
+  "rate-limit",
+  "sandbox",
+  "stream-disconnected",
+  "structured-output-retries",
+  "thread-rollback-failed",
+  "too-many-failed-attempts",
+  "unauthorized",
+  "unknown"
+];
+var providerErrorCategorySchema2 = external_exports.enum(providerErrorCategoryValues2);
+var providerErrorInfoSchema2 = external_exports.object({
+  category: providerErrorCategorySchema2,
+  providerCode: external_exports.string().nullable(),
+  httpStatusCode: external_exports.number().nullable()
+});
+var providerRateLimitStatusSchema2 = external_exports.enum([
+  "allowed",
+  "warning",
+  "blocked",
+  "unknown"
+]);
+var providerRateLimitWindowSchema2 = external_exports.object({
+  /** Opaque provider-issued key. New provider windows must not break parsing. */
+  providerKey: external_exports.string().min(1).nullable(),
+  label: external_exports.string().min(1).nullable(),
+  status: providerRateLimitStatusSchema2,
+  resetsAtMs: external_exports.number().int().nonnegative().nullable()
+});
+var providerRateLimitStateSchema2 = external_exports.object({
+  providerId: external_exports.string().min(1),
+  status: providerRateLimitStatusSchema2,
+  kind: external_exports.enum(["subscription-window", "credits", "spend-control", "unknown"]),
+  windows: external_exports.array(providerRateLimitWindowSchema2),
+  reachedReason: external_exports.string().min(1).nullable(),
+  overageStatus: external_exports.enum(["allowed", "warning", "rejected", "unavailable"]).nullable(),
+  overageReason: external_exports.string().min(1).nullable()
+});
+var threadEventFileChangeKindSchema2 = external_exports.enum(["add", "delete", "update"]);
+var threadEventFileChangeSchema2 = external_exports.object({
+  path: external_exports.string(),
+  kind: threadEventFileChangeKindSchema2,
+  movePath: external_exports.string().optional(),
+  diff: external_exports.string().optional()
+});
+var threadEventPlanStepStatusSchema2 = external_exports.enum([
+  "pending",
+  "active",
+  "completed",
+  "failed"
+]);
+var threadEventPlanStepSchema2 = external_exports.object({
+  step: external_exports.string(),
+  status: threadEventPlanStepStatusSchema2.optional()
+});
+var itemPresentationField2 = {
+  presentation: threadEventItemPresentationSchema2.optional()
+};
+var threadEventWebSearchItemSchema2 = external_exports.object({
+  type: external_exports.literal("webSearch"),
+  id: external_exports.string(),
+  queries: external_exports.array(external_exports.string()).min(1),
+  resultText: external_exports.string().nullable(),
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventWebFetchItemSchema2 = external_exports.object({
+  type: external_exports.literal("webFetch"),
+  id: external_exports.string(),
+  url: external_exports.string(),
+  prompt: external_exports.string().nullable(),
+  pattern: external_exports.string().nullable(),
+  resultText: external_exports.string().nullable(),
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventImageViewItemSchema2 = external_exports.object({
+  type: external_exports.literal("imageView"),
+  id: external_exports.string(),
+  path: external_exports.string(),
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventFileReadItemSchema2 = external_exports.object({
+  type: external_exports.literal("fileRead"),
+  id: external_exports.string(),
+  path: external_exports.string(),
+  cmd: external_exports.string().optional(),
+  status: threadEventItemStatusSchema2,
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventSearchModeSchema2 = external_exports.enum(["content", "path", "list"]);
+var threadEventSearchItemSchema2 = external_exports.object({
+  type: external_exports.literal("search"),
+  id: external_exports.string(),
+  mode: threadEventSearchModeSchema2,
+  query: external_exports.string(),
+  path: external_exports.string().optional(),
+  cmd: external_exports.string().optional(),
+  status: threadEventItemStatusSchema2,
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventDelegationItemSchema2 = external_exports.object({
+  type: external_exports.literal("delegation"),
+  id: external_exports.string(),
+  childRef: external_exports.string().min(1),
+  /** Human label for the delegated work (the child's description). */
+  label: external_exports.string(),
+  status: threadEventItemStatusSchema2,
+  background: external_exports.boolean(),
+  /** Terminal summary from the child; absent while it runs. */
+  summary: external_exports.string().optional(),
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventPlanStepsItemSchema2 = external_exports.object({
+  type: external_exports.literal("planSteps"),
+  id: external_exports.string(),
+  steps: external_exports.array(threadEventPlanStepSchema2),
+  explanation: external_exports.string().optional(),
+  status: threadEventItemStatusSchema2,
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventExtensionItemSchema2 = external_exports.object({
+  type: external_exports.literal("extension"),
+  id: external_exports.string(),
+  kind: extensionKindSchema2,
+  payload: jsonValueSchema2,
+  status: threadEventItemStatusSchema2,
+  presentation: threadEventItemPresentationSchema2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventTextTruncationSchema2 = external_exports.object({
+  originalLength: external_exports.number(),
+  retainedHeadLength: external_exports.number(),
+  retainedTailLength: external_exports.number(),
+  truncatedAt: external_exports.number()
+});
+var threadEventItemTruncationSchema2 = external_exports.object({
+  aggregatedOutput: threadEventTextTruncationSchema2.optional(),
+  result: threadEventTextTruncationSchema2.optional(),
+  resultText: threadEventTextTruncationSchema2.optional()
+});
+var threadEventUserContentSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({ type: external_exports.literal("text"), text: external_exports.string() }),
+  external_exports.object({ type: external_exports.literal("image"), url: external_exports.string() }),
+  external_exports.object({ type: external_exports.literal("localImage"), path: external_exports.string() }),
+  external_exports.object({ type: external_exports.literal("localFile"), path: external_exports.string() })
+]);
+var threadEventTokenUsageBreakdownSchema2 = external_exports.object({
+  totalTokens: external_exports.number(),
+  inputTokens: external_exports.number(),
+  cachedInputTokens: external_exports.number(),
+  outputTokens: external_exports.number(),
+  reasoningOutputTokens: external_exports.number()
+});
+var threadEventContextWindowUsageSchema2 = external_exports.object({
+  usedTokens: external_exports.number().nullable(),
+  modelContextWindow: external_exports.number().nullable(),
+  estimated: external_exports.boolean()
+});
+var threadEventTokenUsageSchema2 = external_exports.object({
+  total: threadEventTokenUsageBreakdownSchema2,
+  last: threadEventTokenUsageBreakdownSchema2,
+  modelContextWindow: external_exports.number().nullable()
+});
+var threadEventWarningCategorySchema2 = external_exports.enum([
+  "deprecation",
+  "config",
+  "general",
+  /**
+   * The provider declined a compaction that bb asked for because there was
+   * nothing to compact. The warning settles the pending compaction row.
+   */
+  "compaction-skipped"
+]);
+var providerRawEventSchema2 = external_exports.object({
+  jsonrpc: external_exports.literal("2.0"),
+  id: external_exports.union([external_exports.string(), external_exports.number()]).optional(),
+  method: external_exports.string(),
+  params: jsonValueSchema2.optional()
+});
+var providerUnhandledEventSchema2 = external_exports.object({
+  type: external_exports.literal("provider/unhandled"),
+  threadId: external_exports.string(),
+  providerThreadId: external_exports.string(),
+  providerId: external_exports.string(),
+  rawType: external_exports.string(),
+  rawEvent: providerRawEventSchema2,
+  parentToolCallId: external_exports.string().optional()
+});
+var toolCallProgressEventSchema2 = external_exports.object({
+  type: external_exports.literal("item/toolCall/progress"),
+  threadId: external_exports.string(),
+  providerThreadId: external_exports.string(),
+  itemId: external_exports.string(),
+  message: external_exports.string().optional(),
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventBackgroundTaskItemSchema2 = external_exports.object({
+  type: external_exports.literal("backgroundTask"),
+  id: external_exports.string(),
+  /**
+   * The provider's stable task id, shared by every generation (restart) of
+   * the same task; consumers use it to correlate a restarted task with its
+   * earlier generations. Absent only on events persisted before the field
+   * existed — those encoded the family in the item id's legacy `#N`
+   * generation suffix instead.
+   */
+  familyId: external_exports.string().optional(),
+  /** Raw SDK task discriminant (e.g. "local_workflow"); "unknown" when the provider omitted it. */
+  taskType: external_exports.string(),
+  description: external_exports.string(),
+  status: threadEventItemStatusSchema2,
+  taskStatus: backgroundTaskStatusSchema2,
+  /** Ambient/housekeeping task; consumers hide it from the inline transcript. */
+  skipTranscript: external_exports.boolean(),
+  /** meta.name of the workflow script; only present for workflow tasks. */
+  workflowName: external_exports.string().optional(),
+  /** Merged workflow tree; absent until the provider reports progress records. */
+  workflow: workflowProgressSnapshotSchema2.optional(),
+  /** Absent until the provider reports usage. */
+  usage: backgroundTaskUsageSchema2.optional(),
+  /** Terminal summary from the provider; absent while the task runs. */
+  summary: external_exports.string().optional(),
+  error: external_exports.string().optional(),
+  outputFile: external_exports.string().optional(),
+  ...itemPresentationField2,
+  parentToolCallId: external_exports.string().optional()
+});
+var threadEventItemSchema2 = external_exports.discriminatedUnion("type", [
+  // bb authors user messages itself, so they carry no bridge presentation.
+  external_exports.object({
+    type: external_exports.literal("userMessage"),
+    id: external_exports.string(),
+    content: external_exports.array(threadEventUserContentSchema2),
+    clientRequestId: clientTurnRequestIdSchema2.optional(),
+    parentToolCallId: external_exports.string().optional()
+  }).strict(),
+  external_exports.object({
+    type: external_exports.literal("agentMessage"),
+    id: external_exports.string(),
+    text: external_exports.string(),
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("commandExecution"),
+    id: external_exports.string(),
+    command: external_exports.string(),
+    cwd: external_exports.string(),
+    status: threadEventItemStatusSchema2,
+    approvalStatus: threadEventItemApprovalStatusSchema2,
+    /**
+     * Omitted when the process produced no stdout/stderr. Adapters should omit
+     * this field instead of emitting an empty string placeholder.
+     */
+    aggregatedOutput: external_exports.string().optional(),
+    exitCode: external_exports.number().optional(),
+    durationMs: external_exports.number().optional(),
+    truncation: threadEventItemTruncationSchema2.optional(),
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("fileChange"),
+    id: external_exports.string(),
+    changes: external_exports.array(threadEventFileChangeSchema2),
+    status: threadEventItemStatusSchema2,
+    approvalStatus: threadEventItemApprovalStatusSchema2,
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  threadEventWebSearchItemSchema2,
+  threadEventWebFetchItemSchema2,
+  threadEventImageViewItemSchema2,
+  threadEventFileReadItemSchema2,
+  threadEventSearchItemSchema2,
+  external_exports.object({
+    type: external_exports.literal("toolCall"),
+    id: external_exports.string(),
+    server: external_exports.string().optional(),
+    tool: external_exports.string(),
+    arguments: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
+    status: threadEventItemStatusSchema2,
+    result: external_exports.unknown().optional(),
+    error: external_exports.string().optional(),
+    durationMs: external_exports.number().optional(),
+    truncation: threadEventItemTruncationSchema2.optional(),
+    /**
+     * The escape hatch for tools with no core kind: the bridge says how the
+     * row reads (label, glyph, headline, suppression).
+     */
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("reasoning"),
+    id: external_exports.string(),
+    summary: external_exports.array(external_exports.string()),
+    content: external_exports.array(external_exports.string()),
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("plan"),
+    id: external_exports.string(),
+    text: external_exports.string(),
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  threadEventPlanStepsItemSchema2,
+  external_exports.object({
+    type: external_exports.literal("contextCompaction"),
+    id: external_exports.string(),
+    ...itemPresentationField2,
+    parentToolCallId: external_exports.string().optional()
+  }),
+  threadEventBackgroundTaskItemSchema2,
+  threadEventDelegationItemSchema2,
+  threadEventExtensionItemSchema2
+]);
+var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({
+    type: external_exports.literal("thread/started"),
+    threadId: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/identity"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("turn/started"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("turn/completed"),
+    threadId: external_exports.string(),
+    // Server reconciliation can synthesize interrupted completions when the
+    // original provider thread id was never persisted.
+    providerThreadId: external_exports.string().nullable(),
+    status: threadEventTurnStatusSchema2,
+    error: external_exports.object({ message: external_exports.string() }).optional(),
+    /** Provider-native point through which a replacement branch should retain history. */
+    providerCheckpointId: external_exports.string().min(1).optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("turn/input/accepted"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    clientRequestId: clientTurnRequestIdSchema2,
+    scope: threadEventScopeSchema2
+  }).strict(),
+  external_exports.object({
+    type: external_exports.literal("thread/name/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    threadName: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/compacted"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/context/cleared"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/goal/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    objective: external_exports.string(),
+    status: threadTimelineGoalStatusSchema2,
+    tokenBudget: external_exports.number().nullable(),
+    tokensUsed: external_exports.number(),
+    timeUsedSeconds: external_exports.number()
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/goal/cleared"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/started"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventItemSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/completed"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventItemSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/agentMessage/delta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/commandExecution/outputDelta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    /**
+     * When true, this delta replaces previously accumulated command output
+     * instead of appending to it. Omission means the delta appends.
+     */
+    reset: external_exports.boolean().optional(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/fileChange/outputDelta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/reasoning/summaryTextDelta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/reasoning/textDelta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/plan/delta"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    delta: external_exports.string(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("item/mcpToolCall/progress"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    itemId: external_exports.string(),
+    message: external_exports.string().optional(),
+    parentToolCallId: external_exports.string().optional()
+  }),
+  toolCallProgressEventSchema2,
+  /**
+   * Superseding state snapshot for an in-flight background task. Thread-scoped
+   * (not turn-scoped) because tasks outlive their spawning turn: late events
+   * must not interleave into later turns' sequence-contiguous windows. Each
+   * progress event carries the full current item state; consumers replace, not
+   * merge. The item is placed in the timeline by its turn-scoped item/started.
+   */
+  external_exports.object({
+    type: external_exports.literal("item/backgroundTask/progress"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventBackgroundTaskItemSchema2
+  }),
+  /**
+   * Terminal state for a background task, carrying the full final item
+   * payload. Dedicated event (instead of the generic turn-scoped
+   * item/completed) because it may arrive turns after the item/started.
+   */
+  external_exports.object({
+    type: external_exports.literal("item/backgroundTask/completed"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventBackgroundTaskItemSchema2
+  }),
+  /**
+   * Superseding snapshot for an in-flight background delegation (`background:
+   * true`). Thread-scoped for the same reason as `item/backgroundTask/
+   * progress`: a background child outlives its spawning turn, and late events
+   * must not interleave into later turns' sequence-contiguous windows. The
+   * item is placed in the timeline by its turn-scoped `item/started`.
+   */
+  external_exports.object({
+    type: external_exports.literal("item/delegation/progress"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventDelegationItemSchema2
+  }),
+  /**
+   * Terminal state for a background delegation, carrying the full final item.
+   * Dedicated event (instead of the turn-scoped `item/completed`) because it
+   * may arrive turns after the `item/started`. Foreground delegations settle
+   * through `item/completed`.
+   */
+  external_exports.object({
+    type: external_exports.literal("item/delegation/completed"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    item: threadEventDelegationItemSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/tokenUsage/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    tokenUsage: threadEventTokenUsageSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("thread/contextWindowUsage/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    contextWindowUsage: threadEventContextWindowUsageSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("turn/plan/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    plan: external_exports.array(threadEventPlanStepSchema2),
+    explanation: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("turn/diff/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    diff: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("provider/error"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    message: external_exports.string(),
+    detail: external_exports.string().optional(),
+    willRetry: external_exports.boolean().optional(),
+    errorInfo: providerErrorInfoSchema2.optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("provider/rateLimits/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    rateLimits: providerRateLimitStateSchema2
+  }),
+  /**
+   * Plugin-declared thread state (grammar v3): a `"<pluginId>/<name>"` kind
+   * beside the core thread-state family (usage, context window, rate limits,
+   * model fallback, context cleared). Latest snapshot wins per `kind`: a
+   * bridge re-sends the whole state, never a diff, and a consumer keeps one
+   * value per kind. The server validated `payload` against the owning
+   * plugin's declared `state` schema at ingest; a payload that failed that
+   * check was persisted as `provider/unhandled` instead, so every stored row
+   * of this type carries a payload its plugin vouched for.
+   */
+  external_exports.object({
+    type: external_exports.literal("thread/extensionState/updated"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    kind: extensionKindSchema2,
+    payload: jsonValueSchema2
+  }),
+  external_exports.object({
+    type: external_exports.literal("provider/warning"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    category: threadEventWarningCategorySchema2,
+    summary: external_exports.string().optional(),
+    details: external_exports.string().optional()
+  }),
+  external_exports.object({
+    type: external_exports.literal("provider/modelFallback"),
+    threadId: external_exports.string(),
+    providerThreadId: external_exports.string(),
+    originalModel: external_exports.string().min(1),
+    fallbackModel: external_exports.string().min(1),
+    reason: external_exports.enum(["refusal", "provider"]),
+    message: external_exports.string()
+  }),
+  providerUnhandledEventSchema2
+]);
+var scopedEventDataSchema2 = external_exports.object({
+  scope: threadEventScopeSchema2
+});
+var providerEventSchema2 = unscopedProviderEventSchema2.and(
+  scopedEventDataSchema2
+);
+var providerEventTypeValues2 = unscopedProviderEventSchema2.options.map(
+  (option) => option.shape.type.value
+);
+var unscopedSystemEventSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({
+    type: external_exports.literal("client/thread/start"),
+    threadId: external_exports.string()
+  }).merge(clientTurnLifecycleEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("client/turn/requested"),
+    threadId: external_exports.string()
+  }).merge(turnRequestEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("client/turn/rejected"),
+    threadId: external_exports.string()
+  }).merge(turnRequestRejectedEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("client/turn/start"),
+    threadId: external_exports.string()
+  }).merge(clientTurnLifecycleEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/error"),
+    threadId: external_exports.string()
+  }).merge(systemErrorEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/manager/user_message"),
+    threadId: external_exports.string()
+  }).merge(systemLegacyUserMessageEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/thread/interrupted"),
+    threadId: external_exports.string()
+  }).merge(systemThreadInterruptedEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/operation"),
+    threadId: external_exports.string()
+  }).merge(systemOperationEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/interaction/lifecycle"),
+    threadId: external_exports.string()
+  }).merge(systemInteractionLifecycleEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/permissionGrant/lifecycle"),
+    threadId: external_exports.string()
+  }).merge(systemPermissionGrantLifecycleEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/userQuestion/lifecycle"),
+    threadId: external_exports.string()
+  }).merge(systemUserQuestionLifecycleEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/thread-provisioning"),
+    threadId: external_exports.string()
+  }).merge(systemThreadProvisioningEventDataSchema2),
+  external_exports.object({
+    type: external_exports.literal("system/provider-turn-watchdog"),
+    threadId: external_exports.string()
+  }).merge(systemProviderTurnWatchdogEventDataSchema2)
+]);
+var systemEventSchema2 = unscopedSystemEventSchema2.and(scopedEventDataSchema2);
+var legacyClientRequestKey2 = ["clientRequest", "Sequence"].join("");
+function isEventPropertyBag2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+var rejectLegacyClientRequestSequenceSchema2 = external_exports.unknown().superRefine((value, ctx) => {
+  if (!isEventPropertyBag2(value)) {
+    return;
+  }
+  if (Object.hasOwn(value, legacyClientRequestKey2)) {
+    ctx.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "legacy request sequence field is no longer accepted",
+      path: [legacyClientRequestKey2]
+    });
+  }
+  const item = value.item;
+  if (isEventPropertyBag2(item) && item.type === "userMessage" && Object.hasOwn(item, legacyClientRequestKey2)) {
+    ctx.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      message: "legacy user-message request sequence field is no longer accepted",
+      path: ["item", legacyClientRequestKey2]
+    });
+  }
+});
+var threadEventSchema2 = rejectLegacyClientRequestSequenceSchema2.pipe(
+  external_exports.union([providerEventSchema2, systemEventSchema2]).superRefine((event, ctx) => {
+    const result = validateThreadEventScope2({
+      type: event.type,
+      scope: event.scope
+    });
+    if (!result.valid) {
+      ctx.addIssue({
+        code: external_exports.ZodIssueCode.custom,
+        message: result.message ?? "Invalid thread event scope",
+        path: ["scope"]
+      });
+      return;
+    }
+  })
+);
+var threadEventTypeValues2 = [
+  ...providerEventTypeValues2,
+  ...systemEventTypeValues2
+];
+var threadEventTypeSet2 = new Set(threadEventTypeValues2);
+var threadEventTypeSchema2 = external_exports.string().refine(
+  (value) => threadEventTypeSet2.has(value),
+  "Invalid thread event type"
+);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/change-kinds.ts
+var THREAD_CHANGE_KINDS2 = [
+  "thread-created",
+  "thread-deleted",
+  "events-appended",
+  "history-rewritten",
+  "interactions-changed",
+  "status-changed",
+  "title-changed",
+  "queue-changed",
+  "archived-changed",
+  "pin-state-changed",
+  "parent-changed",
+  "environment-changed",
+  "read-state-changed",
+  "order-changed",
+  "tabs-changed",
+  "terminals-changed"
+];
+var PROJECT_CHANGE_KINDS2 = [
+  "project-created",
+  "project-updated",
+  "project-deleted",
+  "project-sources-changed",
+  "threads-changed",
+  "project-order-changed"
+];
+var ENVIRONMENT_CHANGE_KINDS2 = [
+  "environment-created",
+  "environment-deleted",
+  "metadata-changed",
+  "status-changed",
+  "work-status-changed",
+  "git-refs-changed",
+  "thread-storage-changed"
+];
+var HOST_CHANGE_KINDS2 = [
+  "host-connected",
+  "host-disconnected"
+];
+var SYSTEM_CHANGE_KINDS2 = [
+  "config-changed",
+  "plugins-changed"
+];
+var threadChangeKindSchema2 = external_exports.enum(THREAD_CHANGE_KINDS2);
+var projectChangeKindSchema2 = external_exports.enum(PROJECT_CHANGE_KINDS2);
+var environmentChangeKindSchema2 = external_exports.enum(ENVIRONMENT_CHANGE_KINDS2);
+var hostChangeKindSchema2 = external_exports.enum(HOST_CHANGE_KINDS2);
+var systemChangeKindSchema2 = external_exports.enum(SYSTEM_CHANGE_KINDS2);
+var realtimeSubscriptionTargetSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("thread-detail"),
+    threadId: external_exports.string().min(1)
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("thread-list")
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("project-detail"),
+    projectId: external_exports.string().min(1)
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("project-list")
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("environment-detail"),
+    environmentId: external_exports.string().min(1)
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("environment-list")
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("host-detail"),
+    hostId: external_exports.string().min(1)
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("host-list")
+  }).strict(),
+  external_exports.object({
+    kind: external_exports.literal("system")
+  }).strict()
+]);
+var subscribeMessageSchema2 = external_exports.object({
+  type: external_exports.literal("subscribe"),
+  target: realtimeSubscriptionTargetSchema2
+});
+var unsubscribeMessageSchema2 = external_exports.object({
+  type: external_exports.literal("unsubscribe"),
+  target: realtimeSubscriptionTargetSchema2
+});
+var pingMessageSchema2 = external_exports.object({
+  type: external_exports.literal("ping")
+});
+var clientMessageSchema2 = external_exports.discriminatedUnion("type", [
+  subscribeMessageSchema2,
+  unsubscribeMessageSchema2,
+  pingMessageSchema2
+]);
+var pongMessageSchema2 = external_exports.object({
+  type: external_exports.literal("pong")
+}).strict();
+var pongMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("pong")
+});
+var threadChangeMetadataSchema2 = external_exports.object({
+  backgroundActivityChanged: external_exports.boolean().optional(),
+  eventTypes: external_exports.array(threadEventTypeSchema2).readonly().optional(),
+  hasPendingInteraction: external_exports.boolean().optional(),
+  projectId: external_exports.string().optional()
+}).strict();
+var threadChangedMessageSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("thread"),
+  id: external_exports.string().optional(),
+  metadata: threadChangeMetadataSchema2.optional(),
+  changes: external_exports.array(threadChangeKindSchema2).readonly()
+}).strict();
+var projectChangedMessageSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("project"),
+  id: external_exports.string().optional(),
+  changes: external_exports.array(projectChangeKindSchema2).readonly()
+}).strict();
+var environmentChangedMessageSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("environment"),
+  id: external_exports.string().optional(),
+  changes: external_exports.array(environmentChangeKindSchema2).readonly()
+}).strict();
+var hostChangedMessageSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("host"),
+  id: external_exports.string().optional(),
+  changes: external_exports.array(hostChangeKindSchema2).readonly()
+}).strict();
+var systemChangedMessageSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("system"),
+  changes: external_exports.array(systemChangeKindSchema2).readonly()
+}).strict();
+var changedMessageSchema2 = external_exports.discriminatedUnion("entity", [
+  threadChangedMessageSchema2,
+  projectChangedMessageSchema2,
+  environmentChangedMessageSchema2,
+  hostChangedMessageSchema2,
+  systemChangedMessageSchema2
+]);
+function lenientKinds2(kinds) {
+  const known = new Set(kinds);
+  return external_exports.array(external_exports.string()).transform(
+    (values) => values.filter((value) => known.has(value))
+  );
+}
+var knownThreadEventTypes2 = new Set(
+  threadEventTypeValues2
+);
+var threadChangeMetadataLenientSchema2 = external_exports.object({
+  backgroundActivityChanged: external_exports.boolean().optional(),
+  eventTypes: external_exports.array(external_exports.string()).transform(
+    (values) => values.filter(
+      (value) => knownThreadEventTypes2.has(value)
+    )
+  ).optional(),
+  hasPendingInteraction: external_exports.boolean().optional(),
+  projectId: external_exports.string().optional()
+});
+var threadChangedMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("thread"),
+  id: external_exports.string().optional(),
+  metadata: threadChangeMetadataLenientSchema2.optional(),
+  changes: lenientKinds2(THREAD_CHANGE_KINDS2)
+});
+var projectChangedMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("project"),
+  id: external_exports.string().optional(),
+  changes: lenientKinds2(PROJECT_CHANGE_KINDS2)
+});
+var environmentChangedMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("environment"),
+  id: external_exports.string().optional(),
+  changes: lenientKinds2(ENVIRONMENT_CHANGE_KINDS2)
+});
+var hostChangedMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("host"),
+  id: external_exports.string().optional(),
+  changes: lenientKinds2(HOST_CHANGE_KINDS2)
+});
+var systemChangedMessageLenientSchema2 = external_exports.object({
+  type: external_exports.literal("changed"),
+  entity: external_exports.literal("system"),
+  changes: lenientKinds2(SYSTEM_CHANGE_KINDS2)
+});
+var changedMessageLenientSchema2 = external_exports.discriminatedUnion("entity", [
+  threadChangedMessageLenientSchema2,
+  projectChangedMessageLenientSchema2,
+  environmentChangedMessageLenientSchema2,
+  hostChangedMessageLenientSchema2,
+  systemChangedMessageLenientSchema2
+]);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/claude-task-tools.ts
+var claudeTaskToolNameValues2 = [
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate"
+];
+var claudeTaskToolNameSchema2 = external_exports.enum(claudeTaskToolNameValues2);
+var claudeTaskStatusValues2 = [
+  "pending",
+  "in_progress",
+  "completed"
+];
+var claudeTaskStatusSchema2 = external_exports.enum(claudeTaskStatusValues2);
+var claudeTaskUpdateStatusValues2 = [
+  ...claudeTaskStatusValues2,
+  "deleted"
+];
+var claudeTaskUpdateStatusSchema2 = external_exports.enum(
+  claudeTaskUpdateStatusValues2
+);
+var claudeTaskListStatusValues2 = [
+  ...claudeTaskStatusValues2,
+  "deleted"
+];
+var claudeTaskListStatusSchema2 = external_exports.enum(claudeTaskListStatusValues2);
+var claudeTaskCreateArgsSchema2 = external_exports.object({
+  activeForm: external_exports.string().optional(),
+  subject: external_exports.string()
+}).passthrough();
+var claudeTaskGetArgsSchema2 = external_exports.object({
+  taskId: external_exports.string()
+}).passthrough();
+var claudeTaskUpdateArgsSchema2 = external_exports.object({
+  activeForm: external_exports.string().optional(),
+  status: claudeTaskUpdateStatusSchema2.optional(),
+  subject: external_exports.string().optional(),
+  taskId: external_exports.string()
+}).passthrough();
+var claudeTaskCreateOutputSchema2 = external_exports.object({
+  task: external_exports.object({
+    id: external_exports.string(),
+    subject: external_exports.string()
+  }).passthrough()
+}).passthrough();
+var claudeTaskGetOutputTaskSchema2 = external_exports.object({
+  id: external_exports.string(),
+  status: claudeTaskStatusSchema2,
+  subject: external_exports.string()
+}).passthrough();
+var claudeTaskGetOutputSchema2 = external_exports.object({
+  task: claudeTaskGetOutputTaskSchema2.nullable()
+}).passthrough();
+var claudeTaskUpdateOutputSchema2 = external_exports.object({
+  success: external_exports.boolean(),
+  taskId: external_exports.string()
+}).passthrough();
+var claudeTaskListItemSchema2 = external_exports.object({
+  id: external_exports.string(),
+  status: claudeTaskListStatusSchema2,
+  subject: external_exports.string()
+}).passthrough();
+var claudeTaskListOutputSchema2 = external_exports.object({
+  tasks: external_exports.array(external_exports.unknown())
+}).passthrough();
+var claudeTaskToolOutputSchema2 = external_exports.union([
+  claudeTaskCreateOutputSchema2,
+  claudeTaskGetOutputSchema2,
+  claudeTaskListOutputSchema2,
+  claudeTaskUpdateOutputSchema2
+]);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/environment.ts
+var environmentStatusValues2 = [
+  "provisioning",
+  "ready",
+  "retiring",
+  "error",
+  "destroying",
+  "destroyed"
+];
+var environmentStatusSchema2 = external_exports.enum(environmentStatusValues2);
+var WORKSPACE_PROVISION_TYPES2 = [
+  "unmanaged",
+  "managed-worktree",
+  "personal"
+];
+var workspaceProvisionTypeSchema2 = external_exports.enum(WORKSPACE_PROVISION_TYPES2);
+var environmentWorkspaceDisplayKindValues2 = [
+  "managed-worktree",
+  "unmanaged-worktree",
+  "other"
+];
+var environmentWorkspaceDisplayKindSchema2 = external_exports.enum(
+  environmentWorkspaceDisplayKindValues2
+);
+var discoveredWorkspacePropertiesSchema2 = external_exports.object({
+  path: external_exports.string().min(1),
+  isGitRepo: external_exports.boolean(),
+  isWorktree: external_exports.boolean(),
+  branchName: external_exports.string().nullable(),
+  defaultBranch: external_exports.string().nullable()
+});
+var environmentSchema2 = external_exports.object({
+  id: external_exports.string(),
+  name: external_exports.string().nullable(),
+  projectId: external_exports.string(),
+  hostId: external_exports.string(),
+  path: external_exports.string().nullable(),
+  managed: external_exports.boolean(),
+  isGitRepo: external_exports.boolean(),
+  isWorktree: external_exports.boolean(),
+  workspaceProvisionType: workspaceProvisionTypeSchema2,
+  branchName: external_exports.string().nullable(),
+  baseBranch: external_exports.string().nullable(),
+  defaultBranch: external_exports.string().nullable(),
+  mergeBaseBranch: external_exports.string().nullable(),
+  status: environmentStatusSchema2,
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/experiments.ts
+var experimentKeys2 = [
+  "claudeCodeMockCliTraffic",
+  "newOnboarding",
+  "providerSessionReaping"
+];
+var experimentKeySchema2 = external_exports.enum(experimentKeys2);
+var experimentsSchema2 = external_exports.record(experimentKeySchema2, external_exports.boolean());
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/feature-flags.ts
+var featureFlagsSchema2 = external_exports.object({
+  placeholder: external_exports.boolean(),
+  /**
+   * Max events a single thread-timeline window may span.
+   *
+   * A window is otherwise bounded only by segment (user-message) count, which
+   * is a weak bound on work: an agentic turn can be thousands of events, so a
+   * thread with few user messages and a long history reprojects all of it on
+   * every request and blocks the server's event loop.
+   *
+   * Operator escape hatch rather than a product knob — raising it far above the
+   * default restores the old unbounded-in-practice behavior without a second
+   * code path.
+   */
+  timelineWindowEventBudget: external_exports.number().int().positive()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/git-checkout.ts
+var gitBranchForbiddenCharacterPattern2 = /[\u0000-\u001f\u007f\\:~^?*\[]/u;
+var gitBranchWhitespacePattern2 = /[ \t]/u;
+var gitReservedBranchNames2 = /* @__PURE__ */ new Set([
+  "AUTO_MERGE",
+  "BISECT_HEAD",
+  "CHERRY_PICK_HEAD",
+  "FETCH_HEAD",
+  "HEAD",
+  "MERGE_HEAD",
+  "ORIG_HEAD",
+  "REVERT_HEAD"
+]);
+function isValidGitBranchName2(name) {
+  const components = name.split("/");
+  return name.length > 0 && name.trim().length > 0 && !name.startsWith("-") && !name.startsWith("/") && name !== "@" && !gitReservedBranchNames2.has(name) && !gitBranchForbiddenCharacterPattern2.test(name) && !gitBranchWhitespacePattern2.test(name) && !name.includes("..") && !name.includes("@{") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".") && components.every(
+    (component) => component.length > 0 && !component.startsWith(".") && !component.endsWith(".lock")
+  );
+}
+var gitBranchNameSchema2 = external_exports.string().refine(isValidGitBranchName2, { message: "Invalid git branch name" });
+var gitCheckoutRefSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("branch"),
+    branchName: external_exports.string().min(1),
+    headSha: external_exports.string().min(1).nullable()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("detached"),
+    headSha: external_exports.string().min(1).nullable()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("unborn"),
+    branchName: external_exports.string().min(1).nullable()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("unknown"),
+    reason: external_exports.string().min(1)
+  })
+]);
+var workspaceGitOperationSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("none") }),
+  external_exports.object({
+    kind: external_exports.literal("merge"),
+    hasConflicts: external_exports.boolean()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("rebase"),
+    hasConflicts: external_exports.boolean()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("cherry-pick"),
+    hasConflicts: external_exports.boolean()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("revert"),
+    hasConflicts: external_exports.boolean()
+  }),
+  external_exports.object({
+    kind: external_exports.literal("unknown"),
+    reason: external_exports.string().min(1),
+    hasConflicts: external_exports.boolean()
+  })
+]);
+var gitBranchRefClassificationSchema2 = external_exports.object({
+  name: external_exports.string().min(1),
+  kind: external_exports.enum(["local", "remote", "missing"])
+});
+var defaultBranchRelationSchema2 = external_exports.enum([
+  "equal",
+  "local-behind",
+  "local-ahead",
+  "diverged",
+  "unknown"
+]);
+var projectSourceCheckoutSchema2 = external_exports.object({
+  /** Local branches under refs/heads, safe for checkout and write targets. */
+  branches: external_exports.array(external_exports.string()),
+  branchesTruncated: external_exports.boolean(),
+  checkout: gitCheckoutRefSchema2,
+  defaultBranch: external_exports.string().min(1).nullable(),
+  defaultBranchRelation: defaultBranchRelationSchema2.nullable(),
+  hasUncommittedChanges: external_exports.boolean(),
+  operation: workspaceGitOperationSchema2,
+  originDefaultBranch: external_exports.string().min(1).nullable(),
+  /** Remote-tracking branches under refs/remotes, for base/diff selection. */
+  remoteBranches: external_exports.array(external_exports.string()),
+  remoteBranchesTruncated: external_exports.boolean(),
+  /**
+   * Exact classification of the requested branch/ref, resolved before branch
+   * list pagination so callers can validate selected refs even when they are
+   * not present in the current page.
+   */
+  selectedBranch: gitBranchRefClassificationSchema2.nullable()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/host.ts
+var hostTypeValues2 = ["persistent"];
+var hostTypeSchema2 = external_exports.enum(hostTypeValues2);
+var hostStatusValues2 = ["connected", "disconnected"];
+var hostStatusSchema2 = external_exports.enum(hostStatusValues2);
+var hostSchema2 = external_exports.object({
+  id: external_exports.string(),
+  name: external_exports.string(),
+  type: hostTypeSchema2,
+  status: hostStatusSchema2,
+  /**
+   * Permission ceiling for work that runs on this machine. Threads resolve
+   * down to this mode, so a sandbox machine can stay at "full" while a
+   * personal laptop refuses to go above "accept-edits". Only an owner session
+   * changes it; machine credentials cannot (see the hosts routes).
+   */
+  maxPermissionMode: permissionModeSchema2,
+  lastSeenAt: external_exports.number().nullable(),
+  lastRejectedProtocolVersion: external_exports.number().int().positive().nullable(),
+  /** True for the co-started local daemon. It cannot be removed. */
+  isPrimary: external_exports.boolean(),
+  /**
+   * True when the server stored an SSH alias for this machine so Fix can
+   * restart or reinstall the daemon without asking the renderer for a host.
+   */
+  canRepairViaSsh: external_exports.boolean().default(false),
+  /**
+   * SSH config alias used to pair this enrolled daemon (`Host.sshHost`).
+   * Lookup for workspace defaults uses this, never the display name.
+   */
+  sshHost: external_exports.string().nullable().optional(),
+  /**
+   * Optional per-machine start path for SSH remotes that do not set a
+   * per-project `remotePath`. Empty/null falls through to Connectivity's
+   * global default, then the remote home directory. Primary (this Mac)
+   * never stores one.
+   */
+  defaultWorkspacePath: external_exports.string().nullable().optional(),
+  /** Last-seen home directory reported by the daemon, used as the Home fallback. */
+  homeDir: external_exports.string().nullable().optional(),
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/provider-skill-roots.ts
+function isAbsoluteProviderSkillRootPath2(value) {
+  if (value.length === 0) {
+    return false;
+  }
+  const normalized = value.replaceAll("\\", "/");
+  const drive = /^[a-zA-Z]:\//u.exec(normalized);
+  const rest = drive ? normalized.slice(drive[0].length) : normalized.slice(1);
+  if (!drive && !normalized.startsWith("/")) {
+    return false;
+  }
+  return rest.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+function isRelativeProviderSkillRootPath2(value) {
+  if (value.length === 0) {
+    return false;
+  }
+  const normalized = value.replaceAll("\\", "/");
+  return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/native-roots.ts
+var PROVIDER_NATIVE_ROOTS_MAX2 = 32;
+var PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}:$/u;
+var nativeRootNamePrefixSchema2 = external_exports.string().refine(
+  (value) => value === "" || PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN2.test(value),
+  "A root name prefix is a plugin-name-like token ending in ':'"
+);
+var nativeRootManifestPathSchema2 = external_exports.string().min(1).refine(
+  isRelativeProviderSkillRootPath2,
+  "A manifest marker is a relative path without dot segments"
+);
+var relativeNativeRootPathSchema2 = external_exports.string().min(1).refine(
+  isRelativeProviderSkillRootPath2,
+  "Roots must be relative paths without dot segments"
+);
+var absoluteNativeRootPathSchema2 = external_exports.string().min(1).refine(
+  isAbsoluteProviderSkillRootPath2,
+  "Absolute roots must be absolute paths without dot segments"
+);
+var providerNativeRootInputSchema2 = external_exports.union([
+  external_exports.string().min(1),
+  external_exports.object({
+    path: external_exports.string().min(1),
+    /** Skills nest in subdirectories (the agent scans recursively). */
+    recursive: external_exports.boolean().optional(),
+    /**
+     * Scan the same relative directory in every ancestor of the workspace
+     * up to the repository root (`project` roots only).
+     */
+    ancestors: external_exports.boolean().optional(),
+    /**
+     * Prepended to every name under the root, a vendor plugin's
+     * `plugin-name:`; a prefixed root is listed as a plugin root.
+     */
+    namePrefix: nativeRootNamePrefixSchema2.optional(),
+    /**
+     * A file, relative to a skill directory under this root, that marks the
+     * directory as a vendor plugin rather than a skill (Claude's
+     * `.claude-plugin/plugin.json`): bb skips such a directory. The plugin
+     * that knows the vendor layout declares it; core names no vendor path.
+     */
+    skipIfManifest: nativeRootManifestPathSchema2.optional()
+  }).strict()
+]);
+var providerNativeRootsInputSchema2 = external_exports.object({
+  user: external_exports.array(providerNativeRootInputSchema2).optional(),
+  project: external_exports.array(providerNativeRootInputSchema2).optional()
+}).strict();
+var providerNativeRootSchema2 = external_exports.object({
+  path: external_exports.string().min(1),
+  recursive: external_exports.boolean(),
+  ancestors: external_exports.boolean(),
+  namePrefix: nativeRootNamePrefixSchema2,
+  /** Absent: every skill-shaped directory under the root is a skill. */
+  skipIfManifest: nativeRootManifestPathSchema2.optional()
+}).strict();
+function uniqueByPath2(roots) {
+  return new Set(roots.map((root) => root.path)).size === roots.length;
+}
+function nativeRootSideSchema2(side) {
+  return external_exports.array(
+    providerNativeRootSchema2.extend({ path: relativeNativeRootPathSchema2 }).superRefine((root, context) => {
+      if (root.ancestors && side !== "project") {
+        context.addIssue({
+          code: "custom",
+          message: "Only project roots may walk ancestors"
+        });
+      }
+    })
+  ).max(PROVIDER_NATIVE_ROOTS_MAX2).refine(uniqueByPath2, "Roots must not repeat a path");
+}
+var providerNativeRootsSchema2 = external_exports.object({
+  user: nativeRootSideSchema2("user"),
+  project: nativeRootSideSchema2("project")
+}).strict();
+var EMPTY_PROVIDER_NATIVE_ROOTS2 = Object.freeze({
+  user: Object.freeze([]),
+  project: Object.freeze([])
+});
+function normalizeProviderNativeRoot(entry) {
+  if (typeof entry === "string") {
+    return { path: entry, recursive: false, ancestors: false, namePrefix: "" };
+  }
+  return {
+    path: entry.path,
+    recursive: entry.recursive ?? false,
+    ancestors: entry.ancestors ?? false,
+    namePrefix: entry.namePrefix ?? "",
+    ...entry.skipIfManifest === void 0 ? {} : { skipIfManifest: entry.skipIfManifest }
+  };
+}
+function normalizeProviderNativeRoots(roots) {
+  return {
+    user: (roots?.user ?? []).map(normalizeProviderNativeRoot),
+    project: (roots?.project ?? []).map(normalizeProviderNativeRoot)
+  };
+}
+var providerResolvedNativeRootShapeSchema2 = external_exports.enum([
+  "skills",
+  "skill",
+  "skill-file",
+  "commands",
+  "command-file"
+]);
+var resolvedNativeRootFieldsSchema2 = external_exports.object({
+  path: absoluteNativeRootPathSchema2,
+  origin: external_exports.enum(["user", "project"]),
+  recursive: external_exports.boolean(),
+  /** Only with origin `project`, for a path inside the workspace. */
+  ancestors: external_exports.boolean(),
+  namePrefix: nativeRootNamePrefixSchema2,
+  shape: providerResolvedNativeRootShapeSchema2,
+  /**
+   * `skill-file` only: the skill name when the file's frontmatter names
+   * none. A vendor plugin's root SKILL.md takes the plugin's name; absent
+   * means the parent directory's name.
+   */
+  fallbackName: external_exports.string().min(1).optional(),
+  /**
+   * `skills` only: a file, relative to a skill directory under this root,
+   * that marks the directory as a vendor plugin rather than a skill; the
+   * daemon skips such a directory (see the declared root's `skipIfManifest`).
+   */
+  skipIfManifest: nativeRootManifestPathSchema2.optional()
+}).strict();
+var providerResolvedNativeRootSchema2 = resolvedNativeRootFieldsSchema2.superRefine((root, context) => {
+  if (root.skipIfManifest !== void 0 && root.shape !== "skills") {
+    context.addIssue({
+      code: "custom",
+      message: "Only a skills root carries a manifest marker"
+    });
+  }
+  if (root.ancestors && root.origin !== "project") {
+    context.addIssue({
+      code: "custom",
+      message: "Only project roots may walk ancestors"
+    });
+  }
+  if (root.fallbackName !== void 0 && root.shape !== "skill-file") {
+    context.addIssue({
+      code: "custom",
+      message: "Only a skill-file root carries a fallback name"
+    });
+  }
+});
+var providerResolvedNativeRootInputSchema2 = resolvedNativeRootFieldsSchema2.partial({
+  recursive: true,
+  ancestors: true,
+  namePrefix: true,
+  shape: true
+});
+var resolvedSkillShapes2 = /* @__PURE__ */ new Set([
+  "skills",
+  "skill",
+  "skill-file"
+]);
+var resolvedCommandShapes2 = /* @__PURE__ */ new Set([
+  "commands",
+  "command-file"
+]);
+var PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2 = 256;
+var providerResolvedNativeRootsSchema2 = external_exports.object({
+  skills: external_exports.array(
+    providerResolvedNativeRootSchema2.refine(
+      (root) => resolvedSkillShapes2.has(root.shape),
+      "A skills root needs a skill shape"
+    )
+  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2),
+  commands: external_exports.array(
+    providerResolvedNativeRootSchema2.refine(
+      (root) => resolvedCommandShapes2.has(root.shape),
+      "A commands root needs a command shape"
+    )
+  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2)
+}).strict();
+var EMPTY_PROVIDER_RESOLVED_NATIVE_ROOTS2 = Object.freeze({
+  skills: Object.freeze([]),
+  commands: Object.freeze([])
+});
+var providerNativeRootSetSchema2 = external_exports.object({
+  skills: providerNativeRootsSchema2,
+  commands: providerNativeRootsSchema2,
+  resolved: providerResolvedNativeRootsSchema2
+}).strict();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/legacy-thread-events.ts
+var LEGACY_CODEX_GOAL_EXTENSION_KIND2 = "provider-codex/goal";
+var LEGACY_THREAD_EVENT_TYPES2 = [
+  "thread/goal/updated",
+  "thread/goal/cleared",
+  "turn/plan/updated",
+  "system/permissionGrant/lifecycle",
+  "system/userQuestion/lifecycle"
+];
+var legacyThreadEventTypeSet2 = new Set(
+  LEGACY_THREAD_EVENT_TYPES2
+);
+function legacyItemId2(prefix, turnId, payload) {
+  const text = JSON.stringify(payload);
+  let hash2 = 5381;
+  for (let index = 0; index < text.length; index += 1) {
+    hash2 = hash2 * 33 ^ text.charCodeAt(index);
+  }
+  return `${prefix}:${turnId ?? "thread"}:${(hash2 >>> 0).toString(36)}`;
+}
+var GOAL_FIELDS2 = [
+  "objective",
+  "status",
+  "tokenBudget",
+  "tokensUsed",
+  "timeUsedSeconds"
+];
+function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
+  switch (stored.type) {
+    case "item/started":
+    case "item/completed": {
+      const upgraded = upgradeLegacyToolItem2(stored.data.item);
+      return upgraded === stored.data.item ? stored : { type: stored.type, data: { ...stored.data, item: upgraded } };
+    }
+    case "turn/plan/updated": {
+      const { plan, explanation, ...rest } = stored.data;
+      const steps = Array.isArray(plan) ? plan : [];
+      return {
+        type: "item/completed",
+        data: {
+          ...rest,
+          item: {
+            type: "planSteps",
+            id: legacyItemId2("legacy-plan", scope.turnId, {
+              steps,
+              explanation
+            }),
+            steps,
+            ...typeof explanation === "string" ? { explanation } : {},
+            status: "completed"
+          }
+        }
+      };
+    }
+    case "thread/goal/updated": {
+      const payload = {};
+      for (const field of GOAL_FIELDS2) {
+        payload[field] = stored.data[field];
+      }
+      return {
+        type: "thread/extensionState/updated",
+        data: {
+          ...withoutGoalFields2(stored.data),
+          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND2,
+          payload
+        }
+      };
+    }
+    case "thread/goal/cleared":
+      return {
+        type: "thread/extensionState/updated",
+        data: {
+          ...stored.data,
+          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND2,
+          payload: null
+        }
+      };
+    // The per-shape interaction events (one type per payload shape, which
+    // let a row pair an approval subject with a user answer) became the one
+    // `system/interaction/lifecycle` carrying the paired lifecycle record.
+    // A stored row decodes into that record. The old approval event kept
+    // the subject alone, so the record's `reason` is null: the bridge's
+    // reason was not persisted, which is what null says.
+    case "system/permissionGrant/lifecycle": {
+      const { subject, ...rest } = stored.data;
+      return {
+        type: "system/interaction/lifecycle",
+        data: {
+          interaction: legacyInteractionLifecycleRecord2(rest, {
+            kind: "approval",
+            subject,
+            reason: null
+          })
+        }
+      };
+    }
+    case "system/userQuestion/lifecycle": {
+      const { payload, ...rest } = stored.data;
+      return {
+        type: "system/interaction/lifecycle",
+        data: { interaction: legacyInteractionLifecycleRecord2(rest, payload) }
+      };
+    }
+    default:
+      return stored;
+  }
+}
+function legacyInteractionLifecycleRecord2(data, payload) {
+  return {
+    id: data.interactionId,
+    status: data.status,
+    statusReason: data.statusReason ?? null,
+    origin: {
+      kind: "provider",
+      providerId: data.providerId,
+      providerRequestId: data.providerRequestId
+    },
+    payload,
+    resolution: data.resolution ?? null
+  };
+}
+function withoutGoalFields2(data) {
+  const rest = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (!GOAL_FIELDS2.includes(key)) {
+      rest[key] = value;
+    }
+  }
+  return rest;
+}
+var LEGACY_READ_TOOL_NAMES2 = /* @__PURE__ */ new Set(["Read", "read"]);
+var LEGACY_CONTENT_SEARCH_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+  "Grep",
+  "grep"
+]);
+var LEGACY_PATH_SEARCH_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+  "Glob",
+  "glob",
+  "find"
+]);
+var LEGACY_LIST_TOOL_NAMES2 = /* @__PURE__ */ new Set(["ls"]);
+var LEGACY_SUPPRESSED_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
+  "TodoRead",
+  "TodoWrite",
+  "ToolSearch",
+  // Fully represented by its own question row; the tool row would duplicate it.
+  "AskUserQuestion"
+]);
+var LEGACY_AGENT_RESULT_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+  "Agent",
+  "Task"
+]);
+function legacyBaseToolName2(tool) {
+  const segments = tool.split(":");
+  return segments[segments.length - 1] ?? tool;
+}
+function firstStringField2(args, keys) {
+  for (const key of keys) {
+    const value = args?.[key];
+    if (typeof value === "string" && value.length > 0) return value;
+  }
+  return void 0;
+}
+function legacyToolCallCommand2(tool, args) {
+  if (!args) return tool;
+  const entries = Object.entries(args).filter(([, v]) => v !== void 0);
+  if (entries.length === 0) return tool;
+  const compact = entries.map(([k, v]) => {
+    const vs = typeof v === "string" ? v.trim() : JSON.stringify(v);
+    const display = vs.length > 40 ? `${vs.slice(0, 37)}...` : vs;
+    return `${k}: ${display}`;
+  }).join(", ");
+  return `${tool} { ${compact} }`;
+}
+function stripLegacyAgentResultMetadata2(result) {
+  return result.split("\n").map((line) => line.trimEnd()).filter(
+    (line) => !line.startsWith("agentId:") && !line.startsWith("<usage>")
+  ).join("\n").trim();
+}
+function isLegacyToolItem2(item) {
+  if (item === null || typeof item !== "object") return false;
+  const record2 = item;
+  return record2.type === "toolCall" && typeof record2.id === "string" && typeof record2.tool === "string" && typeof record2.status === "string" && // The whole point: a row the bridge already presented is not legacy data.
+  record2.presentation === void 0;
+}
+function isRecord2(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function sharedLegacyItemFields2(item) {
+  return {
+    id: item.id,
+    status: item.status,
+    ...item.parentToolCallId === void 0 ? {} : { parentToolCallId: item.parentToolCallId }
+  };
+}
+function upgradeLegacyToolItem2(item) {
+  if (!isLegacyToolItem2(item)) return item;
+  const tool = legacyBaseToolName2(item.tool);
+  const args = isRecord2(item.arguments) ? item.arguments : void 0;
+  if (LEGACY_READ_TOOL_NAMES2.has(tool)) {
+    const path6 = firstStringField2(args, ["file_path", "file", "path"]);
+    if (path6 === void 0) return item;
+    return {
+      type: "fileRead",
+      ...sharedLegacyItemFields2(item),
+      path: path6,
+      cmd: legacyToolCallCommand2(item.tool, args)
+    };
+  }
+  if (LEGACY_CONTENT_SEARCH_TOOL_NAMES2.has(tool)) {
+    const query = firstStringField2(args, ["pattern", "query"]);
+    if (query === void 0) return item;
+    const path6 = firstStringField2(args, ["path"]);
+    return {
+      type: "search",
+      ...sharedLegacyItemFields2(item),
+      mode: "content",
+      query,
+      ...path6 === void 0 ? {} : { path: path6 },
+      cmd: legacyToolCallCommand2(item.tool, args)
+    };
+  }
+  if (LEGACY_PATH_SEARCH_TOOL_NAMES2.has(tool)) {
+    const query = firstStringField2(args, ["pattern"]);
+    const path6 = firstStringField2(args, ["path"]);
+    if (query === void 0 && path6 === void 0) return item;
+    return {
+      type: "search",
+      ...sharedLegacyItemFields2(item),
+      mode: "path",
+      query: query ?? "",
+      ...path6 === void 0 ? {} : { path: path6 },
+      cmd: legacyToolCallCommand2(item.tool, args)
+    };
+  }
+  if (LEGACY_LIST_TOOL_NAMES2.has(tool)) {
+    const path6 = firstStringField2(args, ["path"]);
+    if (path6 === void 0) return item;
+    return {
+      type: "search",
+      ...sharedLegacyItemFields2(item),
+      mode: "list",
+      query: "",
+      path: path6,
+      cmd: legacyToolCallCommand2(item.tool, args)
+    };
+  }
+  if (LEGACY_SUPPRESSED_TOOL_NAMES2.has(tool)) {
+    if (item.status !== "pending" && item.status !== "completed") return item;
+    const presentation = {
+      label: { pending: `Running ${tool}`, completed: `Ran ${tool}` },
+      icon: { glyph: "Toolbox" },
+      suppress: true
+    };
+    return { ...item, presentation };
+  }
+  if (LEGACY_AGENT_RESULT_TOOL_NAMES2.has(tool) && typeof item.result === "string") {
+    const stripped = stripLegacyAgentResultMetadata2(item.result);
+    return stripped === item.result ? item : { ...item, result: stripped };
+  }
+  return item;
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-catalog-category.ts
+var PLUGIN_CATALOG_CATEGORY_ID_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
+var pluginCatalogCategoryIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
+var pluginMarketplaceCollectionIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
+var pluginMarketplaceCollectionPluginIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
+var pluginMarketplaceCategorySchema2 = external_exports.object({
+  id: pluginCatalogCategoryIdSchema2,
+  displayName: external_exports.string().min(1),
+  description: external_exports.string().min(1)
+});
+var pluginMarketplaceCollectionSchema2 = external_exports.object({
+  id: pluginMarketplaceCollectionIdSchema2,
+  displayName: external_exports.string().min(1),
+  pluginIds: external_exports.array(pluginMarketplaceCollectionPluginIdSchema2).superRefine((pluginIds, ctx) => {
+    const seen = /* @__PURE__ */ new Set();
+    pluginIds.forEach((pluginId, index) => {
+      if (seen.has(pluginId)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index],
+          message: `duplicate plugin id "${pluginId}"`
+        });
+      }
+      seen.add(pluginId);
+    });
+  })
+});
+var PLUGIN_CATALOG_CATEGORIES2 = [
+  {
+    id: "themes-and-appearance",
+    displayName: "Themes & Appearance",
+    description: "Personalize how ZCC looks and feels."
+  },
+  {
+    id: "thread-management",
+    displayName: "Thread Management",
+    description: "Find, identify, organize, or archive threads."
+  },
+  {
+    id: "thread-content",
+    displayName: "Thread Content",
+    description: "Change what people see or do inside an open thread."
+  },
+  {
+    id: "memory-and-context",
+    displayName: "Memory & Context",
+    description: "Control durable knowledge or standing context available to agents."
+  },
+  {
+    id: "security",
+    displayName: "Security",
+    description: "Protect credentials or prevent unsafe code."
+  },
+  {
+    id: "agents-and-providers",
+    displayName: "Agents & Providers",
+    description: "Add, choose, configure, route, or coordinate who runs a thread."
+  },
+  {
+    id: "token-usage-and-limits",
+    displayName: "Token Usage & Limits",
+    description: "Understand or control token, context-window, and provider-quota use."
+  },
+  {
+    id: "notifications",
+    displayName: "Notifications",
+    description: "Know when work finished, failed, or needs attention."
+  },
+  {
+    id: "code-and-reviews",
+    displayName: "Code & Reviews",
+    description: "Work with repositories, builds, changes, pull requests, issues, and reviews."
+  },
+  {
+    id: "file-viewers-and-editors",
+    displayName: "File Viewers & Editors",
+    description: "Browse, open, preview, or edit files and document vaults."
+  },
+  {
+    id: "cloud-and-remote",
+    displayName: "Cloud & Remote",
+    description: "Run ZCC work in cloud environments or access ZCC from elsewhere."
+  },
+  {
+    id: "command-line",
+    displayName: "Command Line",
+    description: "Work with shells and command-line programs inside ZCC."
+  },
+  {
+    id: "utilities",
+    displayName: "Utilities",
+    description: "Inspect or control the computers ZCC runs on."
+  },
+  {
+    id: "plugin-development",
+    displayName: "Plugin Development",
+    description: "Understand, inspect, build, or debug ZCC and its plugin surfaces."
+  },
+  {
+    id: "tasks-and-workflows",
+    displayName: "Tasks & Workflows",
+    description: "Plan, track, route, schedule, or automate work."
+  }
+];
+var pluginCatalogCategoryById2 = new Map(PLUGIN_CATALOG_CATEGORIES2.map((category) => [category.id, category]));
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-icon.ts
+function isPluginOwnedIconPath2(icon) {
+  return icon.startsWith("./");
+}
+var PLUGIN_ICON_NAME_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
+var PLUGIN_ICON_NAME_MAX_LENGTH2 = 48;
+var PLUGIN_ICON_MAX_BYTES2 = 32 * 1024;
+var PLUGIN_ICONS_MAX_COUNT2 = 64;
+var NAMESPACED_GLYPH_PATTERN2 = /^[a-z0-9-]+\/[a-z0-9][a-z0-9-]*$/u;
+function isNamespacedGlyph2(glyph) {
+  return NAMESPACED_GLYPH_PATTERN2.test(glyph);
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-id.ts
+var pluginIdSchema2 = external_exports.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-metadata.ts
+var PLUGIN_METADATA_MAX_BYTES2 = 256 * 1024;
+function exceedsPluginMetadataLimit2(metadataJson) {
+  return new TextEncoder().encode(metadataJson).byteLength > PLUGIN_METADATA_MAX_BYTES2;
+}
+var pluginMetadataSchema2 = jsonObjectSchema2.superRefine((value, ctx) => {
+  if (exceedsPluginMetadataLimit2(JSON.stringify(value))) {
+    ctx.addIssue({
+      code: "custom",
+      message: "pluginMetadata exceeds 256 KiB"
+    });
+  }
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-manifest.ts
+var requiredManifestString2 = external_exports.string().trim().min(1);
+var pluginBrandingIconsSchema2 = external_exports.record(
+  external_exports.string().max(
+    PLUGIN_ICON_NAME_MAX_LENGTH2,
+    `icon names are at most ${PLUGIN_ICON_NAME_MAX_LENGTH2} characters`
+  ).regex(
+    PLUGIN_ICON_NAME_PATTERN2,
+    'icon names use lowercase letters, digits and "-", starting with a letter or digit'
+  ),
+  requiredManifestString2.refine(
+    (path6) => isPluginOwnedIconPath2(path6) && path6.toLowerCase().endsWith(".svg"),
+    {
+      message: 'icon paths are plugin-relative .svg files starting with "./" (for example "./icons/receipt.svg")'
+    }
+  )
+).refine((icons) => Object.keys(icons).length <= PLUGIN_ICONS_MAX_COUNT2, {
+  message: `a plugin declares at most ${PLUGIN_ICONS_MAX_COUNT2} icons`
+});
+var pluginBrandingSchema2 = external_exports.object({
+  icon: requiredManifestString2.optional(),
+  logo: external_exports.object({
+    light: requiredManifestString2,
+    dark: requiredManifestString2.optional()
+  }).strict().optional(),
+  experimental_icons: pluginBrandingIconsSchema2.optional()
+}).strict().superRefine((branding, context) => {
+  if (branding.icon !== void 0 && isPluginOwnedIconPath2(branding.icon) && !branding.icon.toLowerCase().endsWith(".svg")) {
+    context.addIssue({
+      code: "custom",
+      path: ["icon"],
+      message: 'plugin-owned branding.icon paths must point at an .svg file (for example "./assets/icon.svg")'
+    });
+  }
+  if (branding.icon !== void 0 && isNamespacedGlyph2(branding.icon)) {
+    context.addIssue({
+      code: "custom",
+      path: ["icon"],
+      message: `"${branding.icon}" is a namespaced glyph ("<pluginId>/<name>"), which names a declared icon from a tool presentation or a provider declaration; branding.icon is the plugin's own mark, so name a host glyph ("Zap") or the SVG file itself ("./icons/logo.svg")`
+    });
+  }
+}).refine(
+  (branding) => branding.icon !== void 0 || branding.logo !== void 0,
+  {
+    message: "must declare at least branding.icon or branding.logo.light"
+  }
+);
+var pluginBbManifestSchema2 = external_exports.object({
+  name: requiredManifestString2,
+  description: requiredManifestString2,
+  branding: pluginBrandingSchema2,
+  server: requiredManifestString2,
+  app: requiredManifestString2.optional(),
+  host: requiredManifestString2.optional(),
+  peers: external_exports.boolean().optional(),
+  skills: external_exports.array(requiredManifestString2).optional(),
+  themes: external_exports.array(
+    external_exports.object({
+      id: external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).max(64),
+      name: requiredManifestString2,
+      description: requiredManifestString2.optional(),
+      css: requiredManifestString2,
+      codeTheme: uiCodeThemeDeclarationSchema2.optional()
+    }).strict()
+  ).optional()
+}).strict();
+var pluginPackageJsonSchema2 = external_exports.object({
+  name: requiredManifestString2,
+  version: requiredManifestString2,
+  engines: external_exports.object({
+    bb: requiredManifestString2.optional(),
+    bbPluginSdk: requiredManifestString2.optional()
+  }).optional(),
+  bb: pluginBbManifestSchema2
+}).passthrough();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-marketplace-entry.ts
+var MARKETPLACE_MAX_SCREENSHOTS2 = 6;
+var NAME_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
+var TAG_PATTERN2 = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+var GITHUB_LOGIN_PATTERN2 = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/u;
+var HOST_ICON_PATTERN2 = /^[A-Za-z][A-Za-z0-9]*$/u;
+var HTTPS_URL_PATTERN2 = /^[Hh][Tt][Tt][Pp][Ss]:\/\//u;
+var ICON_URL_PATTERN2 = /^(?:(?![A-Za-z][A-Za-z0-9+.-]*:)|(?=[Hh][Tt][Tt][Pp][Ss]:))[^\s]*\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])(?:[?#][^\s]*)?$/u;
+var V2_ICON_URL_PATTERN2 = /^(?!http:)(?:[Hh][Tt][Tt][Pp][Ss]:\/\/)?[^\s]+\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])$/u;
+var SCREENSHOT_URL_PATTERN2 = /^(?:[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s]+\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp])|\.\/screenshots\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp]))$/u;
+var NPM_PACKAGE_PATTERN2 = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
+var GIT_SUBDIR_PATTERN2 = /^(?![A-Za-z]:)(?!\/)(?!(?:[^/]+\/)*(?:\.|\.\.|\.git)(?:\/|$))[^/\\]+(?:\/[^/\\]+)*$/u;
+var GIT_REF_PATTERN2 = /^(?!-)(?![\s\S]*\.\.)(?![\s\S]*@)(?![\s\S]*:)[\s\S]+$/u;
+var GIT_TAG_PREFIX_PATTERN2 = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?![^/]*\.lock(?:\/|$))(?!.*\/[^/]*\.lock(?:\/|$))(?!.*\.$)[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+var DATE_TIME_SEPARATOR_PATTERN2 = /t|\s/iu;
+var TIME_WITH_OFFSET_PATTERN2 = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)$/iu;
+var SEMVER_NUMBER2 = String.raw`(?:0|[1-9]\d*|[xX*])`;
+var SEMVER_PRERELEASE2 = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+var SEMVER_BUILD2 = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+var SEMVER_VERSION2 = String.raw`v?${SEMVER_NUMBER2}(?:\.${SEMVER_NUMBER2}(?:\.${SEMVER_NUMBER2})?)?${SEMVER_PRERELEASE2}${SEMVER_BUILD2}`;
+var SEMVER_COMPARATOR2 = String.raw`(?:[<>]=?|==?|~>?|\^)?\s*${SEMVER_VERSION2}`;
+var SEMVER_SET2 = String.raw`(?:\*|${SEMVER_VERSION2}\s+-\s+${SEMVER_VERSION2}|${SEMVER_COMPARATOR2}(?:\s+${SEMVER_COMPARATOR2})*|)`;
+var MARKETPLACE_SEMVER_RANGE_PATTERN2 = new RegExp(
+  String.raw`^\s*${SEMVER_SET2}(?:\s*\|\|\s*${SEMVER_SET2})*\s*$`,
+  "u"
+);
+var semverRangeSchema2 = external_exports.string().min(1).regex(MARKETPLACE_SEMVER_RANGE_PATTERN2);
+var semverRangeV2Schema2 = external_exports.string().min(1);
+var httpsUrlSchema2 = external_exports.string().regex(HTTPS_URL_PATTERN2);
+var isoDateSchema2 = external_exports.iso.date();
+var marketplaceDateTimeSchema2 = external_exports.string().refine((value) => {
+  const parts = value.split(DATE_TIME_SEPARATOR_PATTERN2);
+  if (parts.length !== 2 || !isoDateSchema2.safeParse(parts[0]).success) {
+    return false;
+  }
+  const match = TIME_WITH_OFFSET_PATTERN2.exec(parts[1] ?? "");
+  if (match === null) return false;
+  const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  const second = Number(match[3]);
+  const offsetSign = match[5] === "-" ? -1 : 1;
+  const offsetHour = Number(match[6] ?? 0);
+  const offsetMinute = Number(match[7] ?? 0);
+  if (offsetHour > 23 || offsetMinute > 59) return false;
+  if (hour <= 23 && minute <= 59 && second < 60) return true;
+  const utcMinute = minute - offsetMinute * offsetSign;
+  const utcHour = hour - offsetHour * offsetSign - (utcMinute < 0 ? 1 : 0);
+  return (utcHour === 23 || utcHour === -1) && (utcMinute === 59 || utcMinute === -1) && second < 61;
+});
+var marketplaceScreenshotSchema2 = external_exports.string().min(1).regex(
+  SCREENSHOT_URL_PATTERN2,
+  "must be an https URL or relative .png, .jpg, .jpeg, or .webp asset"
+);
+function marketplaceIconSchema2(strict) {
+  const url2 = external_exports.string().min(1).regex(
+    strict ? ICON_URL_PATTERN2 : V2_ICON_URL_PATTERN2,
+    "must be an https URL or relative .svg, .png, or .webp asset"
+  );
+  const object2 = external_exports.object({ url: url2 });
+  return external_exports.union([
+    external_exports.string().regex(HOST_ICON_PATTERN2),
+    strict ? object2.strict() : object2
+  ]);
+}
+function marketplaceAuthorSchema2(strict) {
+  const object2 = external_exports.object({
+    name: external_exports.string().min(1),
+    github: external_exports.string().regex(GITHUB_LOGIN_PATTERN2).optional(),
+    url: httpsUrlSchema2.optional()
+  });
+  return strict ? object2.strict() : object2;
+}
+function marketplaceNpmSourceSchema2(strict) {
+  const npm = external_exports.object({
+    package: external_exports.string().regex(NPM_PACKAGE_PATTERN2, "must be an unambiguous npm package name"),
+    range: (strict ? semverRangeSchema2 : semverRangeV2Schema2).optional(),
+    tag: external_exports.string().regex(/^[A-Za-z][A-Za-z0-9._-]*$/u).optional(),
+    registry: httpsUrlSchema2.optional()
+  }).refine((value) => value.range === void 0 || value.tag === void 0, {
+    message: "range and tag are mutually exclusive"
+  });
+  const nested = npm.strict();
+  const object2 = external_exports.object({ npm: nested });
+  return object2.strict();
+}
+function marketplaceGitSourceSchema2(strict) {
+  const base = {
+    url: httpsUrlSchema2,
+    subdir: external_exports.string().regex(GIT_SUBDIR_PATTERN2).optional()
+  };
+  const ref = external_exports.object({
+    ...base,
+    ref: external_exports.string().regex(GIT_REF_PATTERN2, "git ref must round-trip through install syntax")
+  });
+  const range = external_exports.object({
+    ...base,
+    range: strict ? semverRangeSchema2 : semverRangeV2Schema2,
+    tagPrefix: external_exports.string().max(128).regex(GIT_TAG_PREFIX_PATTERN2).optional()
+  });
+  const refObject = external_exports.object({ git: ref.strict() }).strict();
+  const rangeObject = external_exports.object({ git: range.strict() }).strict();
+  return external_exports.union([refObject, rangeObject]);
+}
+function marketplaceBundledSourceSchema2() {
+  return external_exports.object({
+    bundled: external_exports.object({
+      plugin: external_exports.string().regex(NAME_PATTERN2)
+    }).strict()
+  }).strict();
+}
+function marketplaceSourceSchema2(strict) {
+  const npm = marketplaceNpmSourceSchema2(strict);
+  const git = marketplaceGitSourceSchema2(strict);
+  return strict ? external_exports.union([npm, git]) : external_exports.union([npm, git, marketplaceBundledSourceSchema2()]);
+}
+var marketplaceEntryIdentityShape2 = (strict) => ({
+  id: external_exports.string().regex(NAME_PATTERN2),
+  displayName: external_exports.string().min(1),
+  description: external_exports.string().min(1),
+  icon: marketplaceIconSchema2(strict)
+});
+var marketplaceEntryMetadataShape2 = (strict) => ({
+  tags: external_exports.array(external_exports.string().max(32).regex(TAG_PATTERN2)).max(10).optional(),
+  author: marketplaceAuthorSchema2(strict),
+  source: marketplaceSourceSchema2(strict)
+});
+var marketplaceEntryV1Schema2 = external_exports.object({
+  ...marketplaceEntryIdentityShape2(true),
+  ...marketplaceEntryMetadataShape2(true)
+}).strict();
+var marketplaceEntryV2Schema2 = external_exports.object({
+  ...marketplaceEntryIdentityShape2(false),
+  category: pluginCatalogCategoryIdSchema2.optional(),
+  screenshots: external_exports.array(marketplaceScreenshotSchema2).max(MARKETPLACE_MAX_SCREENSHOTS2).optional(),
+  overview: external_exports.string().min(1).optional(),
+  publishedAt: marketplaceDateTimeSchema2.optional(),
+  updatedAt: marketplaceDateTimeSchema2.optional(),
+  ...marketplaceEntryMetadataShape2(false)
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/plugin-sdk-version.ts
+var PLUGIN_SDK_VERSION2 = "0.4.8";
+var PLUGIN_SDK_MAJOR2 = Number(PLUGIN_SDK_VERSION2.split(".", 1)[0]);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/project.ts
+var projectKindValues2 = ["standard", "personal"];
+var projectKindSchema2 = external_exports.enum(projectKindValues2);
+var projectSchema2 = external_exports.object({
+  id: external_exports.string(),
+  kind: projectKindSchema2,
+  name: external_exports.string(),
+  gitRemoteUrl: external_exports.string().nullable(),
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+var projectSourceTypeValues2 = ["local_path"];
+var projectSourceTypeSchema2 = external_exports.enum(projectSourceTypeValues2);
+var baseProjectSourceSchema2 = external_exports.object({
+  id: external_exports.string(),
+  projectId: external_exports.string(),
+  isDefault: external_exports.boolean(),
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+var localPathProjectSourceSchema2 = baseProjectSourceSchema2.extend({
+  type: external_exports.literal("local_path"),
+  hostId: external_exports.string(),
+  path: external_exports.string()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/prompt-history.ts
+var promptHistoryScopeValues2 = ["project", "thread"];
+var promptHistoryScopeSchema2 = external_exports.enum(promptHistoryScopeValues2);
+var promptHistoryEntrySchema2 = external_exports.object({
+  id: external_exports.string().min(1),
+  createdAt: external_exports.number(),
+  input: external_exports.array(promptInputSchema2).min(1)
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/provider-fork.ts
+var PROVIDER_FORK_VALUES2 = ["none", "tip", "checkpoint"];
+var providerForkSchema2 = external_exports.enum(PROVIDER_FORK_VALUES2);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/provider-types.ts
+var modelReasoningEffortSchema2 = external_exports.object({
+  reasoningEffort: reasoningLevelSchema2,
+  description: external_exports.string()
+});
+var availableModelSchema2 = external_exports.object({
+  id: external_exports.string(),
+  model: external_exports.string(),
+  displayName: external_exports.string(),
+  /** Provider route used to run this model when it is distinct from the
+   * selected agent provider (for example, a model provider nested under Pi). */
+  routeProviderId: external_exports.string().min(1).optional(),
+  description: external_exports.string(),
+  supportedReasoningEfforts: external_exports.array(modelReasoningEffortSchema2),
+  defaultReasoningEffort: reasoningLevelSchema2,
+  isDefault: external_exports.boolean()
+});
+var providerModelCatalogScopeSchema2 = external_exports.enum(["host", "workspace"]);
+var providerCapabilitiesSchema2 = external_exports.object({
+  supportsThreadArchive: external_exports.boolean(),
+  supportsThreadRename: external_exports.boolean(),
+  supportsServiceTier: external_exports.boolean(),
+  supportsNativeUserQuestion: external_exports.boolean(),
+  supportsFork: external_exports.boolean(),
+  /**
+   * The provider can recreate a session at an earlier point, which is what
+   * edit-past-message rewind needs. Separate from `supportsFork`: ACP clones
+   * whole sessions (tip-only) and cannot stop at a checkpoint.
+   */
+  supportsSessionRewind: external_exports.boolean(),
+  permissionModes: external_exports.array(permissionModeSchema2).min(1),
+  /**
+   * How far one `model/list` answer travels: `"host"` when the bridge answers
+   * from account or agent state and ignores the workspace path, so bb probes
+   * once per machine; `"workspace"` when project configuration can change the
+   * answer. Declared by the provider's plugin — core never infers it from an
+   * id.
+   */
+  modelCatalogScope: providerModelCatalogScopeSchema2
+});
+var providerComposerCommandSchema2 = external_exports.object({
+  trigger: promptMentionCommandTriggerSchema2,
+  name: external_exports.string().min(1).regex(/^[^\s/$]+$/u),
+  trailingText: external_exports.string().regex(/^\s*$/u)
+});
+var providerComposerActionSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({
+    kind: external_exports.literal("skills"),
+    trigger: promptMentionCommandTriggerSchema2
+  }),
+  external_exports.object({
+    kind: external_exports.literal("plan"),
+    command: providerComposerCommandSchema2
+  }),
+  external_exports.object({
+    kind: external_exports.literal("goal"),
+    command: providerComposerCommandSchema2
+  })
+]);
+var providerStringsSchema2 = external_exports.object({
+  /** How to sign in on the host ("Run `claude` on the machine to sign in."). */
+  signInHint: external_exports.string().min(1),
+  /** Shown when a session's credentials expired. */
+  expiredHint: external_exports.string().min(1),
+  /** Where to install the agent. */
+  installUrl: external_exports.string().min(1),
+  /** Brand prefix stripped from model display names ("Claude "). */
+  brandPrefix: external_exports.string().min(1).optional(),
+  /** Plan-mode banner copy for providers that declare the `plan` action. */
+  planModeCopy: external_exports.string().min(1).optional(),
+  /** Per-theme tint for the provider icon. */
+  iconTint: external_exports.object({ light: external_exports.string().min(1), dark: external_exports.string().min(1) }).optional()
+});
+var providerOptionDescriptorSchema2 = external_exports.object({
+  id: external_exports.string().min(1),
+  label: external_exports.string().min(1),
+  description: external_exports.string().min(1).optional()
+});
+var providerExtensionKindInfoSchema2 = external_exports.object({
+  item: external_exports.boolean(),
+  state: external_exports.boolean()
+});
+var providerExtensionKindsSchema2 = external_exports.record(
+  extensionKindSchema2,
+  providerExtensionKindInfoSchema2
+);
+var providerInfoSchema2 = external_exports.object({
+  id: external_exports.string(),
+  /**
+   * The plugin that registered the provider (`bb.providers.register`). The
+   * owner of the provider's extension-kind namespace, and the bundle the
+   * app loads on the first thread of this provider.
+   */
+  pluginId: external_exports.string().min(1),
+  displayName: external_exports.string(),
+  /**
+   * Declared grouping key shared by related providers (the ACP agents).
+   * Absent when the provider declared none. Grouping only.
+   */
+  family: external_exports.string().min(1).optional(),
+  /**
+   * The declared icon, projected by form. A plugin-relative asset path
+   * (`icon: "./icons/agent.svg"`) is served by the provider-logo route and
+   * arrives here as `logoUrl`; a named host glyph (`icon: "Zap"`) has no
+   * bytes to serve and arrives as `icon.glyph`, the same vocabulary an
+   * item presentation's `icon` uses. A declaration names at most one form,
+   * so at most one of the two is set; `icon` is absent when the declaration
+   * named a path or nothing. Clients draw a vendored brand mark first, then
+   * `logoUrl`, then `icon.glyph`, then the display name's initial.
+   */
+  icon: external_exports.object({ glyph: external_exports.string().min(1) }).optional(),
+  logoUrl: external_exports.string().min(1).nullable(),
+  /** Sessionless maintenance requests the provider's bridge implements. */
+  maintenance: external_exports.object({
+    health: external_exports.boolean(),
+    usage: external_exports.boolean(),
+    installation: external_exports.boolean()
+  }),
+  capabilities: providerCapabilitiesSchema2,
+  composerActions: external_exports.array(providerComposerActionSchema2),
+  available: external_exports.boolean(),
+  // -------------------------------------------------------------------------
+  // Target-state projection (docs/provider-plugin-api.md §1). Optional and
+  // unfilled until WS2a projects them from the plugin declaration; absence
+  // means "the provider declared none", never a default. The
+  // `capabilities.supports*` fields above stay until WS2a stabilizes the
+  // surface as one unit.
+  // -------------------------------------------------------------------------
+  strings: providerStringsSchema2.optional(),
+  serviceTiers: external_exports.array(providerOptionDescriptorSchema2).optional(),
+  reasoningLevels: external_exports.array(providerOptionDescriptorSchema2).optional(),
+  extensionKinds: providerExtensionKindsSchema2.optional()
+});
+var providerRecoveryKindValues2 = [
+  "sessionArchived",
+  "authRequired",
+  "restartRecommended",
+  "staleTurn",
+  "rateLimited"
+];
+var providerRecoveryKindSchema2 = external_exports.enum(providerRecoveryKindValues2);
+var toolCallOutputItemSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({
+    type: external_exports.literal("inputText"),
+    text: external_exports.string()
+  }),
+  external_exports.object({
+    type: external_exports.literal("inputImage"),
+    imageUrl: external_exports.string()
+  })
+]);
+var toolCallRequestSchema2 = external_exports.object({
+  requestId: external_exports.union([external_exports.string().min(1), external_exports.number()]),
+  threadId: external_exports.string().min(1),
+  providerThreadId: external_exports.string().min(1),
+  turnId: external_exports.string().min(1),
+  callId: external_exports.string().min(1),
+  tool: external_exports.string().min(1),
+  arguments: external_exports.unknown().optional()
+});
+var toolCallResponseSchema2 = external_exports.object({
+  contentItems: external_exports.array(toolCallOutputItemSchema2),
+  success: external_exports.boolean()
+});
+var dynamicToolSchema2 = external_exports.object({
+  name: external_exports.string(),
+  description: external_exports.string(),
+  inputSchema: external_exports.unknown(),
+  presentation: threadEventItemPresentationSchema2.optional()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/queued-message.ts
+var queuedMessageWaitingOnKindValues2 = [
+  "time",
+  "thread-busy",
+  "turn-starting",
+  "provisioning",
+  "host-offline",
+  "interaction",
+  "plugin"
+];
+var queuedMessageWaitingOnKindSchema2 = external_exports.enum(
+  queuedMessageWaitingOnKindValues2
+);
+var queuedMessageWaitHostNameSchema2 = external_exports.string().min(1).max(200);
+var QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH2 = 200;
+var queuedMessageWaitReasonSchema2 = external_exports.string().min(1).max(QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH2);
+var queuedMessageWaitingOnSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("time") }),
+  external_exports.object({ kind: external_exports.literal("thread-busy") }),
+  external_exports.object({ kind: external_exports.literal("turn-starting") }),
+  external_exports.object({ kind: external_exports.literal("provisioning") }),
+  external_exports.object({
+    kind: external_exports.literal("host-offline"),
+    hostName: queuedMessageWaitHostNameSchema2
+  }),
+  external_exports.object({ kind: external_exports.literal("interaction") }),
+  external_exports.object({
+    kind: external_exports.literal("plugin"),
+    pluginId: pluginIdSchema2,
+    reason: queuedMessageWaitReasonSchema2
+  })
+]);
+var QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH2 = 200;
+var queuedMessageFailureReasonSchema2 = external_exports.string().min(1).max(QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH2);
+var QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX2 = "plugin:";
+var queuedMessageWaitHolderSchema2 = external_exports.templateLiteral([
+  QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX2,
+  pluginIdSchema2
+]);
+var queuedMessagePayloadKindValues2 = ["inline", "retry"];
+var queuedMessagePayloadKindSchema2 = external_exports.enum(
+  queuedMessagePayloadKindValues2
+);
+var queuedMessagePayloadSchema2 = external_exports.discriminatedUnion("kind", [
+  external_exports.object({ kind: external_exports.literal("inline") }),
+  external_exports.object({
+    kind: external_exports.literal("retry"),
+    /**
+     * The ORIGINAL request, not the attempt that just failed. Retrying a retry
+     * re-submits the same original blocks, so this id is carried forward
+     * unchanged across attempts and `attempt` is what distinguishes them.
+     */
+    retryOfTurnRequestId: clientTurnRequestIdSchema2,
+    /** Which attempt this row will dispatch: 2 is the first retry. */
+    attempt: external_exports.number().int().min(2),
+    /**
+     * Why this turn is being retried, in the retrier's words ("Rate limited"),
+     * as the row's card and `bb thread queue list` render it.
+     *
+     * It lives on the payload rather than on `waitingOn` because a retry can
+     * wait on the clock, on a limiter, or on nothing at all, and the reason
+     * outlives all three: it is a fact about the retry, not about what is
+     * currently holding it. Filled at the boundary, so every row has one.
+     */
+    reason: queuedMessageWaitReasonSchema2
+  })
+]);
+var queuedMessageSystemNoticeSchema2 = external_exports.object({
+  kind: systemMessageKindSchema2,
+  subject: systemMessageSubjectSchema2.nullable()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/raw-thread-id.ts
+var GENERATED_ID_ALPHABET2 = "23456789abcdefghijkmnpqrstuvwxyz";
+var GENERATED_ID_SUFFIX_LENGTH2 = 10;
+var THREAD_ID_PREFIX2 = "thr_";
+var RAW_THREAD_ID_PATTERN_SOURCE2 = `${THREAD_ID_PREFIX2}[${GENERATED_ID_ALPHABET2}]{${GENERATED_ID_SUFFIX_LENGTH2}}`;
+var rawThreadIdPattern2 = new RegExp(`^${RAW_THREAD_ID_PATTERN_SOURCE2}$`, "u");
+var rawThreadIdSchema2 = external_exports.string().regex(rawThreadIdPattern2);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/reasoning-efforts.ts
+var NONE_REASONING_EFFORT = {
+  reasoningEffort: "none",
+  description: "No extended thinking"
+};
+var LOW_REASONING_EFFORT = {
+  reasoningEffort: "low",
+  description: "Low reasoning effort"
+};
+var MEDIUM_REASONING_EFFORT = {
+  reasoningEffort: "medium",
+  description: "Medium reasoning effort"
+};
+var HIGH_REASONING_EFFORT = {
+  reasoningEffort: "high",
+  description: "High reasoning effort"
+};
+var XHIGH_REASONING_EFFORT = {
+  reasoningEffort: "xhigh",
+  description: "Extra high reasoning effort"
+};
+var ULTRACODE_REASONING_EFFORT = {
+  reasoningEffort: "ultracode",
+  description: "Extra high reasoning effort plus multi-agent workflow orchestration"
+};
+var MAX_REASONING_EFFORT = {
+  reasoningEffort: "max",
+  description: "Maximum reasoning effort"
+};
+var ULTRA_REASONING_EFFORT = {
+  reasoningEffort: "ultra",
+  description: "Maximum reasoning with automatic task delegation"
+};
+var REASONING_EFFORT_BY_LEVEL = {
+  none: NONE_REASONING_EFFORT,
+  low: LOW_REASONING_EFFORT,
+  medium: MEDIUM_REASONING_EFFORT,
+  high: HIGH_REASONING_EFFORT,
+  xhigh: XHIGH_REASONING_EFFORT,
+  ultracode: ULTRACODE_REASONING_EFFORT,
+  max: MAX_REASONING_EFFORT,
+  ultra: ULTRA_REASONING_EFFORT
+};
+function reasoningEffortsForLevels(levels) {
+  return levels.map((level) => ({ ...REASONING_EFFORT_BY_LEVEL[level] }));
+}
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/stored-thread-event.ts
+var threadEventRowInputSchema2 = external_exports.object({
+  id: external_exports.string(),
+  scope: threadEventScopeSchema2,
+  threadId: external_exports.string(),
+  seq: external_exports.number(),
+  type: threadEventTypeSchema2,
+  data: external_exports.record(external_exports.string(), external_exports.unknown()),
+  createdAt: external_exports.number()
+});
+var storedTurnRequestTypeSet2 = /* @__PURE__ */ new Set([
+  "client/turn/requested"
+]);
+var LEGACY_TURN_REQUEST_TARGET2 = {
+  kind: "new-turn"
+};
+var storedTurnRequestEventDataSchema2 = turnRequestEventDataSchema2.extend({
+  senderThreadId: external_exports.string().nullable().default(null),
+  target: turnRequestTargetSchema2.default(LEGACY_TURN_REQUEST_TARGET2),
+  // Family-B taxonomy fields are new, so pre-change rows lack them. Default to
+  // the generic `unlabeled` / no-subject shape here so old rows load without a
+  // backfill migration — same pattern as `senderThreadId`.
+  systemMessageKind: systemMessageKindSchema2.default("unlabeled"),
+  systemMessageSubject: systemMessageSubjectSchema2.nullable().default(null)
+});
+function parseStoredTurnRequestEventData2(args) {
+  return storedTurnRequestEventDataSchema2.parse(args.data);
+}
+function toStoredThreadEventData2(event) {
+  const { scope: _scope, threadId: _threadId, type: _type, ...data } = event;
+  return data;
+}
+function omitStoredScopeFields2(data) {
+  const { scope: _scope, turnId: _turnId, ...rest } = data;
+  return rest;
+}
+function parseStoredThreadEvent2(args) {
+  const scopeResult = threadEventScopeSchema2.safeParse(args.scope);
+  if (!scopeResult.success) {
+    throw new Error("Stored thread event is missing valid scope");
+  }
+  const scope = scopeResult.data;
+  const stored = convertLegacyStoredThreadEvent2(
+    { type: args.type, data: args.data },
+    { turnId: getThreadEventScopeTurnId2(scope) ?? null }
+  );
+  const eventData = storedTurnRequestTypeSet2.has(stored.type) ? parseStoredTurnRequestEventData2({ ...args, data: stored.data }) : stored.data;
+  return threadEventSchema2.parse({
+    ...omitStoredScopeFields2(eventData),
+    ...args.providerThreadId != null ? { providerThreadId: args.providerThreadId } : {},
+    scope,
+    threadId: args.threadId,
+    type: stored.type
+  });
+}
+function buildThreadEventRow2(args) {
+  const { event, ...row } = args;
+  return {
+    ...row,
+    type: event.type,
+    data: toStoredThreadEventData2(event)
+  };
+}
+function parseThreadEventRowInput2(row) {
+  return buildThreadEventRow2({
+    id: row.id,
+    scope: row.scope,
+    threadId: row.threadId,
+    seq: row.seq,
+    createdAt: row.createdAt,
+    event: parseStoredThreadEvent2({
+      type: row.type,
+      data: row.data,
+      threadId: row.threadId,
+      scope: row.scope
+    })
+  });
+}
+var threadEventRowSchema2 = threadEventRowInputSchema2.transform(
+  (row) => parseThreadEventRowInput2(row)
+);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/terminal.ts
+var TERMINAL_COLS_MAX2 = 500;
+var TERMINAL_ROWS_MAX2 = 200;
+var TERMINAL_DATA_MAX_BYTES2 = 64 * 1024;
+var TERMINAL_DATA_MAX_BASE64_LENGTH2 = Math.ceil(TERMINAL_DATA_MAX_BYTES2 / 3) * 4;
+var terminalBase64DataPattern2 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+var terminalSessionStatusValues2 = [
+  "starting",
+  "running",
+  "disconnected",
+  "exited"
+];
+var terminalSessionStatusSchema2 = external_exports.enum(
+  terminalSessionStatusValues2
+);
+var terminalSessionCloseReasonValues2 = [
+  "user",
+  "process-exit",
+  "daemon-disconnect",
+  "environment-destroyed",
+  "thread-archived",
+  "thread-deleted",
+  "open-timeout"
+];
+var terminalSessionCloseReasonSchema2 = external_exports.enum(
+  terminalSessionCloseReasonValues2
+);
+function getTerminalBase64DecodedByteLength2(value) {
+  const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  return value.length / 4 * 3 - padding;
+}
+var terminalColsSchema2 = external_exports.number().int().positive().max(
+  TERMINAL_COLS_MAX2
+);
+var terminalRowsSchema2 = external_exports.number().int().positive().max(
+  TERMINAL_ROWS_MAX2
+);
+var terminalDataBase64Schema2 = external_exports.string().min(1).max(TERMINAL_DATA_MAX_BASE64_LENGTH2).regex(terminalBase64DataPattern2).refine(
+  (value) => getTerminalBase64DecodedByteLength2(value) <= TERMINAL_DATA_MAX_BYTES2,
+  {
+    message: `Terminal data must decode to ${TERMINAL_DATA_MAX_BYTES2} bytes or less`
+  }
+);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-git-diff.ts
+var workspaceDiffTargetSchema2 = external_exports.discriminatedUnion("type", [
+  external_exports.object({
+    type: external_exports.literal("uncommitted")
+  }),
+  external_exports.object({
+    type: external_exports.literal("branch_committed"),
+    mergeBaseBranch: external_exports.string().min(1)
+  }),
+  external_exports.object({
+    type: external_exports.literal("all"),
+    mergeBaseBranch: external_exports.string().min(1)
+  }),
+  external_exports.object({
+    type: external_exports.literal("commit"),
+    sha: external_exports.string().regex(/^[0-9a-f]{4,40}$/iu)
+  })
+]);
+var rawDiffFileStatSchema2 = external_exports.object({
+  path: external_exports.string(),
+  previousPath: external_exports.string().nullable(),
+  statusLetter: external_exports.enum(["A", "M", "D", "R", "C", "T"]),
+  additions: external_exports.number().int().nonnegative(),
+  deletions: external_exports.number().int().nonnegative(),
+  binary: external_exports.boolean(),
+  origin: external_exports.enum(["tracked", "untracked"])
+});
+var threadGitDiffResponseSchema2 = external_exports.object({
+  diff: external_exports.string(),
+  truncated: external_exports.boolean(),
+  shortstat: external_exports.string(),
+  files: external_exports.string(),
+  /**
+   * Resolved merge-base SHA for `branch_committed` / `all` targets — the
+   * exact ref the diff was computed against. `null` for targets that don't
+   * use a merge-base (`uncommitted`, `commit`), and also when no merge-base
+   * exists (e.g. the branch has been removed locally). Callers fetching
+   * per-file content for context expansion must pass this SHA as the
+   * "old side" ref so the file content lines up with the diff's hunk
+   * coordinates — passing the branch name reads from its current tip, which
+   * may have diverged past the merge-base.
+   */
+  mergeBaseRef: external_exports.string().nullable()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-search.ts
+var threadSearchSourceKindValues2 = [
+  "title",
+  "title_fallback",
+  "user_message",
+  "assistant_message",
+  "system_message"
+];
+var threadSearchSourceKindSchema2 = external_exports.enum(
+  threadSearchSourceKindValues2
+);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-active-prompt-mode.ts
+var threadTimelineActivePromptModeSchema2 = external_exports.object({
+  mode: external_exports.literal("plan"),
+  /**
+   * Any provider id. Eligibility is not this field's job: it comes from the
+   * provider declaring a `plan` composer action, so a plugin provider that
+   * declares one gets plan mode. This used to be `z.enum(["claude-code",
+   * "codex"])`, which made plan mode structurally unreachable for anyone
+   * else.
+   */
+  providerId: external_exports.string().min(1),
+  prompt: external_exports.string()
+}).strict();
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-model-fallback.ts
+var threadTimelineModelFallbackSchema2 = external_exports.object({
+  sourceSeq: external_exports.number().int().nonnegative(),
+  detectedAt: external_exports.number(),
+  originalModel: external_exports.string().min(1),
+  fallbackModel: external_exports.string().min(1),
+  reason: external_exports.enum(["refusal", "provider"]),
+  message: external_exports.string()
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-timeline-pending-todos.ts
+var threadTimelinePendingTodoItemStatusSchema2 = external_exports.enum([
+  "pending",
+  "in_progress",
+  "completed"
+]);
+var threadTimelinePendingTodoItemSchema2 = external_exports.object({
+  id: external_exports.string(),
+  text: external_exports.string(),
+  status: threadTimelinePendingTodoItemStatusSchema2
+});
+var threadTimelinePendingTodosSchema2 = external_exports.object({
+  sourceSeq: external_exports.number().int().nonnegative(),
+  updatedAt: external_exports.number(),
+  items: external_exports.array(threadTimelinePendingTodoItemSchema2)
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-visibility.ts
+var threadVisibilityValues2 = ["visible", "hidden"];
+var threadVisibilitySchema2 = external_exports.enum(threadVisibilityValues2);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-status.ts
+var threadStatusValues2 = [
+  "pending",
+  "idle",
+  "starting",
+  "active",
+  "stopping",
+  "error"
+];
+var threadStatusSchema2 = external_exports.enum(threadStatusValues2);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread-origin-kind.ts
+var threadOriginKindValues2 = ["fork"];
+var threadOriginKindSchema2 = external_exports.enum(threadOriginKindValues2);
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/thread.ts
+var threadRuntimeDisplayStatusValues2 = [
+  ...threadStatusValues2,
+  "provisioning",
+  "host-reconnecting",
+  "waiting-for-host"
+];
+var threadRuntimeDisplayStatusSchema2 = external_exports.enum(
+  threadRuntimeDisplayStatusValues2
+);
+var threadRuntimeStateSchema2 = external_exports.object({
+  displayStatus: threadRuntimeDisplayStatusSchema2,
+  hostReconnectGraceExpiresAt: external_exports.number().nullable()
+});
+var threadActivityStateSchema2 = external_exports.object({
+  activeWorkflowCount: external_exports.number().int().nonnegative(),
+  activeBackgroundAgentCount: external_exports.number().int().nonnegative(),
+  activeBackgroundCommandCount: external_exports.number().int().nonnegative(),
+  activePlanModeCount: external_exports.number().int().nonnegative(),
+  activeGoalCount: external_exports.number().int().nonnegative()
+});
+var workspaceStateValues2 = [
+  "clean",
+  "untracked",
+  "dirty_uncommitted",
+  "committed_unmerged",
+  "dirty_and_committed_unmerged"
+];
+var workspaceStateSchema2 = external_exports.enum(workspaceStateValues2);
+var workspaceFileStatusKindSchema2 = external_exports.enum([
+  "M",
+  "A",
+  "D",
+  "R",
+  "C",
+  "U",
+  "??",
+  /**
+   * Fallback for git status letters we don't recognize. Kept distinct from
+   * "M" so UI and consumers can surface the ambiguity rather than silently
+   * mislabeling the change.
+   */
+  "?"
+]);
+var workspaceFileStatusSchema2 = external_exports.object({
+  path: external_exports.string(),
+  status: workspaceFileStatusKindSchema2,
+  /**
+   * Per-file line counts from `git diff --numstat`. Null when the count is
+   * unknown — binary files (numstat reports `-`) and untracked files (numstat
+   * does not include them).
+   */
+  insertions: external_exports.number().nullable(),
+  deletions: external_exports.number().nullable()
+});
+var workspaceCommitSummarySchema2 = external_exports.object({
+  sha: external_exports.string(),
+  shortSha: external_exports.string(),
+  subject: external_exports.string(),
+  authorName: external_exports.string(),
+  authoredAt: external_exports.number()
+});
+var workspaceChangeStatsSchema2 = external_exports.object({
+  insertions: external_exports.number(),
+  deletions: external_exports.number(),
+  /** False when line totals omit files whose contents were intentionally not read. */
+  lineStatsComplete: external_exports.boolean(),
+  files: external_exports.array(workspaceFileStatusSchema2)
+});
+var workspaceWorkingTreeSchema2 = workspaceChangeStatsSchema2.extend({
+  hasUncommittedChanges: external_exports.boolean(),
+  state: workspaceStateSchema2
+});
+var workspaceBranchSchema2 = external_exports.object({
+  currentBranch: external_exports.string().nullable(),
+  defaultBranch: external_exports.string()
+});
+var workspaceMergeBaseSchema2 = workspaceChangeStatsSchema2.extend({
+  mergeBaseBranch: external_exports.string(),
+  baseRef: external_exports.string().nullable(),
+  aheadCount: external_exports.number(),
+  behindCount: external_exports.number(),
+  hasCommittedUnmergedChanges: external_exports.boolean(),
+  commits: external_exports.array(workspaceCommitSummarySchema2)
+});
+var workspaceStatusSchema2 = external_exports.object({
+  workingTree: workspaceWorkingTreeSchema2,
+  checkout: gitCheckoutRefSchema2,
+  branch: workspaceBranchSchema2,
+  mergeBase: workspaceMergeBaseSchema2.nullable()
+});
+var gitHostPullRequestCheckStatusSchema2 = external_exports.enum([
+  "queued",
+  "in_progress",
+  "completed",
+  "unknown"
+]);
+var gitHostPullRequestCheckConclusionSchema2 = external_exports.enum([
+  "success",
+  "failure",
+  "cancelled",
+  "skipped",
+  "neutral",
+  "timed_out",
+  "action_required",
+  "startup_failure",
+  "stale",
+  "unknown"
+]);
+var gitHostPullRequestCheckSchema2 = external_exports.object({
+  name: external_exports.string().min(1),
+  status: gitHostPullRequestCheckStatusSchema2,
+  conclusion: gitHostPullRequestCheckConclusionSchema2.nullable(),
+  url: external_exports.string().url().nullable(),
+  startedAt: external_exports.string().datetime().nullable()
+}).strict();
+var gitHostPullRequestReviewDecisionSchema2 = external_exports.enum([
+  "APPROVED",
+  "CHANGES_REQUESTED",
+  "REVIEW_REQUIRED"
+]);
+var gitHostPullRequestMergeStateStatusSchema2 = external_exports.enum([
+  "BEHIND",
+  "BLOCKED",
+  "CLEAN",
+  "DIRTY",
+  "DRAFT",
+  "HAS_HOOKS",
+  "UNKNOWN",
+  "UNSTABLE"
+]);
+var gitHostPullRequestMergeableSchema2 = external_exports.enum([
+  "CONFLICTING",
+  "MERGEABLE",
+  "UNKNOWN"
+]);
+var gitHostPullRequestSchema2 = external_exports.object({
+  number: external_exports.number().int().positive(),
+  title: external_exports.string(),
+  state: external_exports.enum(["OPEN", "CLOSED", "MERGED"]),
+  url: external_exports.string().url(),
+  isDraft: external_exports.boolean(),
+  baseRefName: external_exports.string(),
+  headRefName: external_exports.string(),
+  updatedAt: external_exports.string().datetime(),
+  checks: external_exports.array(gitHostPullRequestCheckSchema2),
+  reviewDecision: gitHostPullRequestReviewDecisionSchema2.nullable(),
+  reviewRequestCount: external_exports.number().int().nonnegative(),
+  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema2.nullable(),
+  mergeable: gitHostPullRequestMergeableSchema2.nullable()
+}).strict();
+var pullRequestStateSchema2 = external_exports.enum([
+  "draft",
+  "open",
+  "merged",
+  "closed"
+]);
+var threadPullRequestChecksStateSchema2 = external_exports.enum([
+  "passing",
+  "failing",
+  "pending",
+  "no_checks",
+  "unknown"
+]);
+var threadPullRequestChecksSchema2 = external_exports.object({
+  state: threadPullRequestChecksStateSchema2,
+  totalCount: external_exports.number().int().nonnegative(),
+  passedCount: external_exports.number().int().nonnegative(),
+  failedCount: external_exports.number().int().nonnegative(),
+  pendingCount: external_exports.number().int().nonnegative()
+}).strict();
+var threadPullRequestReviewStateSchema2 = external_exports.enum([
+  "approved",
+  "changes_requested",
+  "review_required",
+  "review_requested",
+  "none"
+]);
+var threadPullRequestReviewSchema2 = external_exports.object({
+  state: threadPullRequestReviewStateSchema2,
+  reviewRequestCount: external_exports.number().int().nonnegative()
+}).strict();
+var threadPullRequestMergeabilityStateSchema2 = external_exports.enum([
+  "mergeable",
+  "conflicts",
+  "blocked",
+  "draft",
+  "unknown"
+]);
+var threadPullRequestMergeabilitySchema2 = external_exports.object({
+  state: threadPullRequestMergeabilityStateSchema2,
+  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema2.nullable(),
+  mergeable: gitHostPullRequestMergeableSchema2.nullable()
+}).strict();
+var threadPullRequestAttentionStateSchema2 = external_exports.enum([
+  "checks_failed",
+  "checks_pending",
+  "changes_requested",
+  "review_requested",
+  "conflicts",
+  "blocked",
+  "draft",
+  "ready_to_merge",
+  "merged",
+  "closed",
+  "none"
+]);
+var threadPullRequestSchema2 = external_exports.object({
+  number: external_exports.number().int().positive(),
+  title: external_exports.string(),
+  state: pullRequestStateSchema2,
+  url: external_exports.string().url(),
+  baseRefName: external_exports.string(),
+  headRefName: external_exports.string(),
+  updatedAt: external_exports.string().datetime(),
+  checks: threadPullRequestChecksSchema2,
+  review: threadPullRequestReviewSchema2,
+  mergeability: threadPullRequestMergeabilitySchema2,
+  attention: threadPullRequestAttentionStateSchema2
+}).strict();
+var threadQueuedMessageSchema2 = external_exports.object({
+  id: external_exports.string(),
+  threadId: external_exports.string().optional(),
+  content: external_exports.array(promptInputSchema2).min(1),
+  model: external_exports.string().min(1),
+  reasoningLevel: reasoningLevelSchema2,
+  permissionMode: permissionModeSchema2,
+  serviceTier: serviceTierSchema2,
+  groupWithNext: external_exports.boolean(),
+  senderThreadId: external_exports.string().nullable().optional(),
+  sendAt: external_exports.number().int().nonnegative().nullable().default(null),
+  waitingOn: queuedMessageWaitingOnSchema2.nullable().default(null),
+  failureReason: queuedMessageFailureReasonSchema2.nullable().default(null),
+  payload: queuedMessagePayloadSchema2.default({ kind: "inline" }),
+  editable: external_exports.boolean().default(true),
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+var threadSchema2 = external_exports.object({
+  id: external_exports.string(),
+  projectId: external_exports.string(),
+  environmentId: external_exports.string().nullable(),
+  providerId: external_exports.string(),
+  title: external_exports.string().nullable(),
+  titleFallback: external_exports.string().nullable(),
+  sectionId: external_exports.string().nullable(),
+  status: threadStatusSchema2,
+  parentThreadId: external_exports.string().nullable(),
+  sourceThreadId: external_exports.string().nullable(),
+  originKind: threadOriginKindSchema2.nullable(),
+  /** Id of the plugin that spawned this thread; null for non-plugin origins. */
+  originPluginId: external_exports.string().nullable(),
+  visibility: threadVisibilitySchema2,
+  archivedAt: external_exports.number().nullable(),
+  pinnedAt: external_exports.number().nullable(),
+  deletedAt: external_exports.number().nullable(),
+  lastReadAt: external_exports.number().nullable(),
+  latestAttentionAt: external_exports.number(),
+  createdAt: external_exports.number(),
+  updatedAt: external_exports.number()
+});
+var threadWithRuntimeSchema2 = threadSchema2.extend({
+  runtime: threadRuntimeStateSchema2
+});
+var threadQueuedWorkValues2 = ["none", "waiting", "failed"];
+var threadQueuedWorkSchema2 = external_exports.enum(threadQueuedWorkValues2);
+var threadListEntrySchema2 = threadWithRuntimeSchema2.extend({
+  activity: threadActivityStateSchema2,
+  queuedWork: threadQueuedWorkSchema2.default("none"),
+  pinSortKey: external_exports.string().nullable(),
+  hasPendingInteraction: external_exports.boolean(),
+  environmentHostId: external_exports.string().nullable(),
+  environmentName: external_exports.string().nullable(),
+  environmentBranchName: external_exports.string().nullable(),
+  environmentWorkspaceDisplayKind: environmentWorkspaceDisplayKindSchema2
+});
+
+// ../../.zana-sdk/packages/domain/src/bb-thread/update-state.ts
+var RUN_STATE_PRESENTATION2 = {
+  "in-progress": { icon: "Loading", label: "In progress", inFlight: true },
+  succeeded: { icon: "CircleCheck", label: "Succeeded", inFlight: false },
+  failed: { icon: "CircleX", label: "Failed", inFlight: false },
+  skipped: { icon: "ArrowTurnForward", label: "Skipped", inFlight: false }
+};
+var UPDATE_ACTION_ICON2 = "Download";
+var UPDATE_STATE_PRESENTATION2 = {
+  "up-to-date": {
+    icon: RUN_STATE_PRESENTATION2.succeeded.icon,
+    label: "Up to date",
+    tone: "muted"
+  },
+  "in-progress": {
+    icon: RUN_STATE_PRESENTATION2["in-progress"].icon,
+    label: "In progress",
+    tone: "muted",
+    inFlight: true
+  },
+  "update-available": {
+    icon: UPDATE_ACTION_ICON2,
+    label: "Update available",
+    tone: "muted"
+  },
+  "restart-required": {
+    icon: "ArrowReloadHorizontal",
+    label: "Downloaded",
+    tone: "muted"
+  },
+  "not-installed": { icon: "Download", label: "Not installed", tone: "muted" },
+  "update-manually": {
+    icon: "Terminal",
+    label: "Update in terminal",
+    tone: "muted"
+  },
+  failed: {
+    icon: RUN_STATE_PRESENTATION2.failed.icon,
+    label: "Failed",
+    tone: "error"
+  },
+  offline: { icon: "CircleX", label: "Offline", tone: "muted" }
+};
 
 // ../../.zana-sdk/packages/domain/src/bb-thread/prompt-attachment-limits.ts
-var PROMPT_ATTACHMENT_MAX_BYTES = 35 * 1024 * 1024;
+var PROMPT_ATTACHMENT_MAX_BYTES2 = 35 * 1024 * 1024;
 
 // ../../.zana-sdk/packages/provider-bridge-acp/src/launch-spec.ts
 var acpNativeSkillRootsSchema = external_exports.object({
-  user: external_exports.array(providerNativeRootInputSchema).default([]),
-  project: external_exports.array(providerNativeRootInputSchema).default([])
+  user: external_exports.array(providerNativeRootInputSchema2).default([]),
+  project: external_exports.array(providerNativeRootInputSchema2).default([])
 }).strict().superRefine((roots, context) => {
-  const normalized = providerNativeRootsSchema.safeParse(
+  const normalized = providerNativeRootsSchema2.safeParse(
     normalizeProviderNativeRoots(roots)
   );
   if (normalized.success) {
@@ -24936,10 +29472,10 @@ var acpLaunchSpecSchema = external_exports.object({
   }).strict().transform(
     (modelCli) => modelCli.listArgs.length > 0 ? modelCli : void 0
   ).optional(),
-  reasoningCli: acpReasoningCliSchema.optional(),
-  nativeReasoning: acpNativeReasoningSchema.optional(),
+  reasoningCli: acpReasoningCliSchema2.optional(),
+  nativeReasoning: acpNativeReasoningSchema2.optional(),
   nativeSkillRoots: acpNativeSkillRootsSchema.optional(),
-  permissionCli: acpPermissionCliSchema.optional()
+  permissionCli: acpPermissionCliSchema2.optional()
 }).strict();
 
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/version.ts
@@ -24984,7 +29520,7 @@ var bridgeCapabilitiesSchema = external_exports.object({
    * for UI affordances; this is the operative truth, and it may only narrow
    * the declaration, never widen it.
    */
-  fork: providerForkSchema.default("none"),
+  fork: providerForkSchema2.default("none"),
   /**
    * Where the thread's approval policy is enforced. "runtime" bridges
    * forward every approval request and the runtime applies the thread
@@ -25057,14 +29593,14 @@ var initializeResultSchema = external_exports.object({
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/execution-options.ts
 var bridgeExecutionOptionsSchema = external_exports.object({
   model: external_exports.string().min(1).optional(),
-  serviceTier: serviceTierSchema.optional(),
-  reasoningLevel: reasoningLevelSchema.optional(),
+  serviceTier: serviceTierSchema2.optional(),
+  reasoningLevel: reasoningLevelSchema2.optional(),
   /** Frozen for the life of a provider session; applied at construction. */
   instructions: external_exports.string().optional(),
   envVars: external_exports.record(external_exports.string(), external_exports.string()).optional(),
   /** Provider-scoped session options. Opaque outside the owning bridge. */
   providerOptions: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-}).and(runtimePermissionPolicySchema);
+}).and(runtimePermissionPolicySchema2);
 
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/requests.ts
 var BRIDGE_REQUEST_METHODS = {
@@ -25097,14 +29633,14 @@ var sessionConstructionFields = {
   threadId: external_exports.string().min(1),
   cwd: external_exports.string().min(1),
   options: bridgeExecutionOptionsSchema,
-  dynamicTools: external_exports.array(dynamicToolSchema).optional(),
+  dynamicTools: external_exports.array(dynamicToolSchema2).optional(),
   disallowedTools: external_exports.array(external_exports.string().min(1)).optional(),
-  instructionMode: instructionModeSchema
+  instructionMode: instructionModeSchema2
 };
 var modelListParamsSchema = external_exports.object({ cwd: external_exports.string().min(1).optional() }).passthrough();
 var threadStartParamsSchema = external_exports.object({
   ...sessionConstructionFields,
-  input: external_exports.array(promptInputSchema).optional()
+  input: external_exports.array(promptInputSchema2).optional()
 }).passthrough();
 var threadResumeParamsSchema = external_exports.object({
   ...sessionConstructionFields,
@@ -25151,8 +29687,8 @@ var threadNameSetParamsSchema = external_exports.object({
 var turnInputFields = {
   threadId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
-  input: external_exports.array(promptInputSchema),
-  clientRequestId: clientTurnRequestIdSchema,
+  input: external_exports.array(promptInputSchema2),
+  clientRequestId: clientTurnRequestIdSchema2,
   options: bridgeExecutionOptionsSchema
 };
 var turnStartParamsSchema = external_exports.object(turnInputFields).passthrough();
@@ -25179,8 +29715,8 @@ var threadIdentityResultSchema = external_exports.object({
   sessionRestorable: external_exports.boolean().optional()
 }).passthrough();
 var modelListResultSchema = external_exports.object({
-  models: external_exports.array(availableModelSchema),
-  selectedOnlyModels: external_exports.array(availableModelSchema).default([]),
+  models: external_exports.array(availableModelSchema2),
+  selectedOnlyModels: external_exports.array(availableModelSchema2).default([]),
   acpMode: external_exports.object({
     currentValue: external_exports.string().optional(),
     options: external_exports.array(external_exports.object({ value: external_exports.string(), name: external_exports.string().optional() }))
@@ -25205,7 +29741,7 @@ var BRIDGE_JSON_RPC_ERRORS = {
   MISSING_EXECUTABLE: -32004
 };
 var providerRecoveryHintSchema = external_exports.object({
-  kind: providerRecoveryKindSchema,
+  kind: providerRecoveryKindSchema2,
   message: external_exports.string().min(1),
   retryable: external_exports.boolean()
 });
@@ -25282,12 +29818,12 @@ var interactionRequestParamsSchema = external_exports.object({
   providerThreadId: external_exports.string().min(1),
   threadId: external_exports.string().min(1).optional(),
   turnId: external_exports.union([external_exports.string().min(1), external_exports.null()]),
-  payload: pendingInteractionPayloadSchema
+  payload: pendingInteractionPayloadSchema2
 }).passthrough();
 
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/thread-delta.ts
 var THREAD_DELTA_NOTIFICATION_METHOD = "thread/delta";
-var deltaPresentationSchema = threadEventItemPresentationSchema;
+var deltaPresentationSchema = threadEventItemPresentationSchema2;
 var THREAD_DELTA_KEY_SEPARATOR = "";
 var deltaKeyPartSchema = external_exports.string().min(1).refine((value) => !value.includes(THREAD_DELTA_KEY_SEPARATOR), {
   message: "provider keys must not contain the internal key separator (\\u001f)"
@@ -25321,12 +29857,12 @@ var deltaBackgroundTaskShapeSchema = external_exports.object({
   familyId: external_exports.string().min(1),
   taskType: external_exports.string(),
   description: external_exports.string(),
-  status: threadEventItemStatusSchema,
-  taskStatus: backgroundTaskStatusSchema,
+  status: threadEventItemStatusSchema2,
+  taskStatus: backgroundTaskStatusSchema2,
   skipTranscript: external_exports.boolean(),
   workflowName: external_exports.string().optional(),
-  workflow: workflowProgressSnapshotSchema.optional(),
-  usage: backgroundTaskUsageSchema.optional(),
+  workflow: workflowProgressSnapshotSchema2.optional(),
+  usage: backgroundTaskUsageSchema2.optional(),
   summary: external_exports.string().optional(),
   error: external_exports.string().optional(),
   outputFile: external_exports.string().optional()
@@ -25338,7 +29874,7 @@ var deltaFileReadShapeSchema = external_exports.object({
 });
 var deltaSearchShapeSchema = external_exports.object({
   type: external_exports.literal("search"),
-  mode: threadEventSearchModeSchema,
+  mode: threadEventSearchModeSchema2,
   query: external_exports.string(),
   path: external_exports.string().optional(),
   cmd: external_exports.string().optional()
@@ -25352,13 +29888,13 @@ var deltaDelegationShapeSchema = external_exports.object({
 });
 var deltaPlanStepsShapeSchema = external_exports.object({
   type: external_exports.literal("planSteps"),
-  steps: external_exports.array(threadEventPlanStepSchema),
+  steps: external_exports.array(threadEventPlanStepSchema2),
   explanation: external_exports.string().optional()
 });
 var deltaExtensionShapeSchema = external_exports.object({
   type: external_exports.literal("extension"),
-  kind: extensionKindSchema,
-  payload: jsonValueSchema
+  kind: extensionKindSchema2,
+  payload: jsonValueSchema2
 });
 var deltaItemShapeSchema = external_exports.discriminatedUnion("type", [
   external_exports.object({
@@ -25435,7 +29971,7 @@ var deltaOutputChannelSchema = external_exports.enum(["command", "fileChange"]);
 var deltaErrorSchema = external_exports.object({ message: external_exports.string() });
 var deltaAttachSchema = external_exports.enum(["open", "currentOrLast"]);
 var deltaNoTurnFallbackSchema = external_exports.object({
-  raw: providerRawEventSchema,
+  raw: providerRawEventSchema2,
   rawType: external_exports.string()
 });
 function requireExtensionPresentation(delta, ctx) {
@@ -25456,7 +29992,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("input.accepted"),
-    clientRequestId: clientTurnRequestIdSchema,
+    clientRequestId: clientTurnRequestIdSchema2,
     providerTurnId: providerTurnIdSchema.optional()
   }),
   /**
@@ -25495,7 +30031,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("turn.boundary"),
-    status: threadEventTurnStatusSchema,
+    status: threadEventTurnStatusSchema2,
     error: deltaErrorSchema.optional(),
     providerCheckpointId: external_exports.string().min(1).optional(),
     claimIfIdle: external_exports.boolean().optional(),
@@ -25538,7 +30074,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("item.close"),
     key: deltaItemKeySchema,
-    status: threadEventItemStatusSchema,
+    status: threadEventItemStatusSchema2,
     resultText: external_exports.string().optional(),
     exitCode: external_exports.number().optional(),
     aggregatedOutput: external_exports.string().optional(),
@@ -25650,8 +30186,8 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("usage"),
-    total: threadEventTokenUsageBreakdownSchema,
-    last: threadEventTokenUsageBreakdownSchema,
+    total: threadEventTokenUsageBreakdownSchema2,
+    last: threadEventTokenUsageBreakdownSchema2,
     modelContextWindow: external_exports.number().nullable(),
     providerTurnId: providerTurnIdSchema.optional()
   }),
@@ -25704,8 +30240,8 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("extension.state"),
-    extensionKind: extensionKindSchema,
-    payload: jsonValueSchema
+    extensionKind: extensionKindSchema2,
+    payload: jsonValueSchema2
   }),
   /**
    * Normalized rate-limit snapshot. The provider-dialect merge (codex's
@@ -25715,7 +30251,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("provider.rateLimits"),
-    rateLimits: providerRateLimitStateSchema
+    rateLimits: providerRateLimitStateSchema2
   }),
   /**
    * Provider-reported error. `settlesTurn: true` also closes the turn that
@@ -25729,8 +30265,8 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
     message: external_exports.string(),
     detail: external_exports.string().optional(),
     willRetry: external_exports.boolean().optional(),
-    category: providerErrorCategorySchema.optional(),
-    errorInfo: providerErrorInfoSchema.optional(),
+    category: providerErrorCategorySchema2.optional(),
+    errorInfo: providerErrorInfoSchema2.optional(),
     settlesTurn: external_exports.boolean().optional(),
     providerTurnId: providerTurnIdSchema.optional(),
     threadScoped: external_exports.boolean().optional()
@@ -25757,7 +30293,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
     kind: external_exports.literal("provider.warning"),
     summary: external_exports.string().optional(),
     details: external_exports.string().optional(),
-    category: threadEventWarningCategorySchema.optional(),
+    category: threadEventWarningCategorySchema2.optional(),
     vouchedTurn: external_exports.boolean().optional()
   }),
   /**
@@ -25771,7 +30307,7 @@ var threadDeltaSchema = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("unhandled"),
-    raw: providerRawEventSchema,
+    raw: providerRawEventSchema2,
     rawType: external_exports.string(),
     vouchedTurn: external_exports.boolean(),
     onlyIfNoTurn: external_exports.boolean().optional(),
@@ -25941,7 +30477,7 @@ var textBlockSchema = external_exports.object({
 });
 
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/bridge-kit/provider-visibility-helpers.ts
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function getStringProperty(value, key) {
@@ -25992,7 +30528,7 @@ function extractResultText(content) {
 function describeToolReferenceBlocks(blocks) {
   const toolNames = [];
   for (const block of blocks) {
-    if (!isRecord2(block) || getStringProperty(block, "type") !== "tool_reference") {
+    if (!isRecord3(block) || getStringProperty(block, "type") !== "tool_reference") {
       return null;
     }
     const toolName = getStringProperty(block, "tool_name");
@@ -26004,18 +30540,18 @@ function describeToolReferenceBlocks(blocks) {
   return toolNames.length > 0 ? `Matched tools: ${toolNames.join(", ")}` : null;
 }
 function describeResultContentBlock(block) {
-  if (!isRecord2(block)) {
+  if (!isRecord3(block)) {
     return null;
   }
   const type = getStringProperty(block, "type");
   if (!type) {
     return null;
   }
-  const path5 = getStringProperty(block, "path");
+  const path6 = getStringProperty(block, "path");
   const toolName = getStringProperty(block, "tool_name");
   const url2 = getStringProperty(block, "url") ?? getStringProperty(block, "imageUrl");
-  if (path5) {
-    return `[${type}: ${path5}]`;
+  if (path6) {
+    return `[${type}: ${path6}]`;
   }
   if (toolName) {
     return `[${type}: ${toolName}]`;
@@ -26702,11 +31238,11 @@ function killProcessGroup(args) {
 // ../../.zana-sdk/packages/provider-bridge-protocol/src/bridge-kit/provider-maintenance-kit.ts
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
-import path from "node:path";
+import path2 from "node:path";
 var execFileAsync = runPortableCommand;
 var CLI_PROBE_TIMEOUT_MS = 5e3;
 async function resolveExecutablePath(command) {
-  if (path.isAbsolute(command)) {
+  if (path2.isAbsolute(command)) {
     try {
       await access(command, fsConstants.X_OK);
       return command;
@@ -26766,9 +31302,9 @@ function presentationTitle(text) {
 function withTitle(presentation, title) {
   return title === void 0 ? presentation : { ...presentation, title };
 }
-function presentationFileName(path5) {
-  const segments = path5.split("/").filter((segment) => segment.length > 0);
-  return segments[segments.length - 1] ?? path5;
+function presentationFileName(path6) {
+  const segments = path6.split("/").filter((segment) => segment.length > 0);
+  return segments[segments.length - 1] ?? path6;
 }
 var COMPACTION_PRESENTATION = {
   label: { pending: "Compacting context", completed: "Compacted context" },
@@ -26778,13 +31314,13 @@ var REASONING_PRESENTATION = {
   label: { pending: "Thinking", completed: "Thought" },
   icon: { glyph: "Brain" }
 };
-function fileReadPresentation(path5) {
+function fileReadPresentation(path6) {
   return withTitle(
     {
       label: { pending: "Reading file", completed: "Read file" },
       icon: { glyph: "FileText" }
     },
-    presentationTitle(presentationFileName(path5))
+    presentationTitle(presentationFileName(path6))
   );
 }
 function searchPresentation(args) {
@@ -27309,7 +31845,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
@@ -27378,14 +31914,14 @@ function cursorHomeDir(env) {
 }
 function cursorAuthFilePath(env = process.env) {
   if (process.platform === "win32") {
-    const appData = env.APPDATA ?? path2.join(cursorHomeDir(env), "AppData", "Roaming");
-    return path2.join(appData, "Cursor", "auth.json");
+    const appData = env.APPDATA ?? path3.join(cursorHomeDir(env), "AppData", "Roaming");
+    return path3.join(appData, "Cursor", "auth.json");
   }
   if (process.platform === "darwin") {
-    return path2.join(cursorHomeDir(env), ".cursor", "auth.json");
+    return path3.join(cursorHomeDir(env), ".cursor", "auth.json");
   }
-  const configHome = env.XDG_CONFIG_HOME ?? path2.join(cursorHomeDir(env), ".config");
-  return path2.join(configHome, "cursor", "auth.json");
+  const configHome = env.XDG_CONFIG_HOME ?? path3.join(cursorHomeDir(env), ".config");
+  return path3.join(configHome, "cursor", "auth.json");
 }
 async function readKeychainAccessToken() {
   if (process.platform !== "darwin") return null;
@@ -27424,11 +31960,11 @@ async function readAccessToken(env = process.env) {
 }
 function cursorStateDatabasePath(env = process.env) {
   if (process.platform === "win32") {
-    const appData = env.APPDATA ?? path2.join(cursorHomeDir(env), "AppData", "Roaming");
-    return path2.join(appData, "Cursor", "User", "globalStorage", "state.vscdb");
+    const appData = env.APPDATA ?? path3.join(cursorHomeDir(env), "AppData", "Roaming");
+    return path3.join(appData, "Cursor", "User", "globalStorage", "state.vscdb");
   }
   if (process.platform === "darwin") {
-    return path2.join(
+    return path3.join(
       cursorHomeDir(env),
       "Library",
       "Application Support",
@@ -27438,8 +31974,8 @@ function cursorStateDatabasePath(env = process.env) {
       "state.vscdb"
     );
   }
-  const configHome = env.XDG_CONFIG_HOME ?? path2.join(cursorHomeDir(env), ".config");
-  return path2.join(
+  const configHome = env.XDG_CONFIG_HOME ?? path3.join(cursorHomeDir(env), ".config");
+  return path3.join(
     configHome,
     "Cursor",
     "User",
@@ -28049,7 +32585,7 @@ function resolveAcpDialect(launch) {
 }
 
 // ../../.zana-sdk/packages/provider-bridge-acp/src/tool-call-operation.ts
-import path3 from "node:path";
+import path4 from "node:path";
 var acpRawInputCommandSchema = external_exports.object({ command: external_exports.string() }).passthrough();
 var acpRawInputPathSchema = external_exports.object({
   path: external_exports.string().optional(),
@@ -28059,10 +32595,10 @@ var acpRawInputPathSchema = external_exports.object({
 }).passthrough();
 function resolveAcpToolCallPath(value, options) {
   const cwd = options?.cwd;
-  if (cwd === void 0 || path3.isAbsolute(value) || value.startsWith("~")) {
+  if (cwd === void 0 || path4.isAbsolute(value) || value.startsWith("~")) {
     return value;
   }
-  return path3.resolve(cwd, value);
+  return path4.resolve(cwd, value);
 }
 function extractAcpCommand(event) {
   const parsed = acpRawInputCommandSchema.safeParse(event.rawInput);
@@ -28120,8 +32656,8 @@ function classifyAcpToolCall(event, options) {
 }
 function resolveAcpFileChangeWriteScope(paths) {
   const normalized = paths.filter(isNonBlank).map((entry) => {
-    const value = path3.normalize(entry);
-    return value.length > 1 && value.endsWith(path3.sep) ? value.slice(0, -1) : value;
+    const value = path4.normalize(entry);
+    return value.length > 1 && value.endsWith(path4.sep) ? value.slice(0, -1) : value;
   });
   const [first, ...rest] = normalized;
   if (first === void 0) {
@@ -28133,7 +32669,7 @@ function resolveAcpFileChangeWriteScope(paths) {
       candidate = entry;
     }
   }
-  const prefix = candidate.endsWith(path3.sep) ? candidate : candidate + path3.sep;
+  const prefix = candidate.endsWith(path4.sep) ? candidate : candidate + path4.sep;
   for (const entry of normalized) {
     if (entry !== candidate && !entry.startsWith(prefix)) {
       return null;
@@ -28371,8 +32907,8 @@ function buildAcpFileChanges(event, operation, options) {
   if (changes.length > 0) {
     return changes;
   }
-  const [path5] = operation.paths;
-  return path5 === void 0 ? [] : [{ path: path5, kind: operation.changeKind }];
+  const [path6] = operation.paths;
+  return path6 === void 0 ? [] : [{ path: path6, kind: operation.changeKind }];
 }
 function fileChangeItem(changes, fallbackVerb) {
   return {
@@ -28385,13 +32921,13 @@ function fileChangeItem(changes, fallbackVerb) {
 }
 function fileReadItem(event, title, options) {
   const ticked = tickedTokenFromTitle(title);
-  const path5 = extractAcpToolCallPaths(event, options)[0] ?? (ticked !== void 0 && looksLikePath(ticked) ? ticked : void 0);
-  if (path5 === void 0) {
+  const path6 = extractAcpToolCallPaths(event, options)[0] ?? (ticked !== void 0 && looksLikePath(ticked) ? ticked : void 0);
+  if (path6 === void 0) {
     return null;
   }
   return {
-    item: { type: "fileRead", path: path5 },
-    presentation: fileReadPresentation(path5)
+    item: { type: "fileRead", path: path6 },
+    presentation: fileReadPresentation(path6)
   };
 }
 function searchItem(event) {
@@ -28540,11 +33076,11 @@ function parseAcpRawEvent(event) {
   if (event.method !== ACP_UPDATE_METHOD) {
     return { kind: "method", method: event.method };
   }
-  if (!isRecord2(event.params)) {
+  if (!isRecord3(event.params)) {
     return { kind: "update/unknown" };
   }
   const update = event.params["update"];
-  const updateKind = isRecord2(update) ? getStringProperty(update, "sessionUpdate") : void 0;
+  const updateKind = isRecord3(update) ? getStringProperty(update, "sessionUpdate") : void 0;
   if (!updateKind) {
     return { kind: "update/unknown" };
   }
@@ -28861,7 +33397,7 @@ function createAcpDeltaTranslator(options = {}) {
     return true;
   }
   function toRawEvent(rawEvent) {
-    const parsed = providerRawEventSchema.safeParse(rawEvent);
+    const parsed = providerRawEventSchema2.safeParse(rawEvent);
     if (parsed.success) {
       return parsed.data;
     }
@@ -29571,7 +34107,7 @@ function resolveAcpPermissionDecision(args) {
 }
 
 // ../../.zana-sdk/packages/provider-bridge-acp/src/session-params.ts
-import path4 from "node:path";
+import path5 from "node:path";
 
 // ../../.zana-sdk/packages/provider-bridge-acp/src/bridge/model-catalog.ts
 var ACP_NATIVE_REASONING_EFFORTS = [
@@ -29690,7 +34226,7 @@ function buildAcpNativeReasoningSupport(thoughtLevelOption) {
     });
   }
   supportedReasoningEfforts.sort(
-    (a, b) => reasoningLevelValues.indexOf(a.reasoningEffort) - reasoningLevelValues.indexOf(b.reasoningEffort)
+    (a, b) => reasoningLevelValues2.indexOf(a.reasoningEffort) - reasoningLevelValues2.indexOf(b.reasoningEffort)
   );
   if (supportedReasoningEfforts.length === 0) {
     return {
@@ -29856,7 +34392,7 @@ function buildAgentModelCatalog(rawModels) {
     const defaultEntry = pool.find((entry) => entry.level === "medium") ?? pool.find((entry) => entry.level !== "none") ?? pool[0];
     const defaultVariant = defaultEntry.member;
     const levelsInLadderOrder = [...byLevel.keys()].sort(
-      (a, b) => reasoningLevelValues.indexOf(a) - reasoningLevelValues.indexOf(b)
+      (a, b) => reasoningLevelValues2.indexOf(a) - reasoningLevelValues2.indexOf(b)
     );
     const nameByLevel = /* @__PURE__ */ new Map();
     for (const { member, level } of leveled) {
@@ -29974,7 +34510,7 @@ function cursorCatalogModel(model) {
       id: selection.modelId,
       model: selection.modelId,
       supportedReasoningEfforts: [...efforts.values()].sort(
-        (a, b) => reasoningLevelValues.indexOf(a.reasoningEffort) - reasoningLevelValues.indexOf(b.reasoningEffort)
+        (a, b) => reasoningLevelValues2.indexOf(a.reasoningEffort) - reasoningLevelValues2.indexOf(b.reasoningEffort)
       ),
       defaultReasoningEffort: selection.reasoningLevel ?? model.defaultReasoningEffort
     },
@@ -30009,7 +34545,7 @@ function buildCursorParameterizedModelCatalog(models) {
       model: {
         ...preferred.model,
         supportedReasoningEfforts: [...efforts.values()].sort(
-          (a, b) => reasoningLevelValues.indexOf(a.reasoningEffort) - reasoningLevelValues.indexOf(b.reasoningEffort)
+          (a, b) => reasoningLevelValues2.indexOf(a.reasoningEffort) - reasoningLevelValues2.indexOf(b.reasoningEffort)
         ),
         isDefault: current.model.isDefault || candidate.model.isDefault
       },
@@ -30030,7 +34566,7 @@ function buildAcpSkillsInstructions(skillRoots) {
   }
   const skillLines = skillRoots.flatMap((skillRoot) => {
     return skillRoot.skills.map((skill) => {
-      const skillFilePath = path4.join(
+      const skillFilePath = path5.join(
         skillRoot.skillDirectoryRootPath,
         skill.name,
         "SKILL.md"
@@ -30525,7 +35061,7 @@ function readEnvironment() {
     throw new Error("Missing ACP dynamic tool MCP server environment");
   }
   const parsedTools = JSON.parse(toolsJson);
-  const tools = dynamicToolSchema.array().parse(parsedTools);
+  const tools = dynamicToolSchema2.array().parse(parsedTools);
   const rawProgressInterval = bridgeEnv(ENV_PROGRESS_INTERVAL_MS);
   const progressIntervalMs = rawProgressInterval !== void 0 && Number(rawProgressInterval) > 0 ? Number(rawProgressInterval) : void 0;
   return {
@@ -30761,10 +35297,10 @@ async function resolveCursorProjectRoot(args) {
     );
   });
 }
-async function readApprovals(path5) {
+async function readApprovals(path6) {
   let text;
   try {
-    text = await readFile(path5, "utf8");
+    text = await readFile(path6, "utf8");
   } catch (error62) {
     if (errorCode(error62) === "ENOENT") {
       return [];
@@ -30773,29 +35309,29 @@ async function readApprovals(path5) {
   }
   const value = JSON.parse(text);
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string")) {
-    throw new Error(`Cursor MCP approval file is not a string array: ${path5}`);
+    throw new Error(`Cursor MCP approval file is not a string array: ${path6}`);
   }
   return value;
 }
-async function writeApprovals(path5, approvals) {
-  await mkdir(dirname(path5), { recursive: true });
-  const tempPath = `${path5}.bb-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
+async function writeApprovals(path6, approvals) {
+  await mkdir(dirname(path6), { recursive: true });
+  const tempPath = `${path6}.bb-${process.pid}-${randomBytes(6).toString("hex")}.tmp`;
   try {
     await writeFile(tempPath, `${JSON.stringify(approvals, null, 2)}
 `, {
       encoding: "utf8",
       mode: 384
     });
-    await rename(tempPath, path5);
+    await rename(tempPath, path6);
   } catch (error62) {
     await rm(tempPath, { force: true });
     throw error62;
   }
 }
-async function acquireApprovalLock(path5) {
-  const lockPath = `${path5}.bb-lock`;
+async function acquireApprovalLock(path6) {
+  const lockPath = `${path6}.bb-lock`;
   const deadline = Date.now() + CURSOR_APPROVAL_LOCK_TIMEOUT_MS;
-  await mkdir(dirname(path5), { recursive: true });
+  await mkdir(dirname(path6), { recursive: true });
   for (; ; ) {
     try {
       await mkdir(lockPath, { mode: 448 });
@@ -30818,18 +35354,18 @@ async function acquireApprovalLock(path5) {
       throw error62;
     }
     if (Date.now() >= deadline) {
-      throw new Error(`Timed out updating Cursor MCP approvals: ${path5}`);
+      throw new Error(`Timed out updating Cursor MCP approvals: ${path6}`);
     }
     await new Promise((resolveDelay) => setTimeout(resolveDelay, 25));
   }
 }
-async function mutateApprovals(path5, mutate) {
-  const releaseLock = await acquireApprovalLock(path5);
+async function mutateApprovals(path6, mutate) {
+  const releaseLock = await acquireApprovalLock(path6);
   try {
-    const approvals = await readApprovals(path5);
+    const approvals = await readApprovals(path6);
     const nextApprovals = mutate(approvals);
     if (approvals.length !== nextApprovals.length || approvals.some((approval, index) => approval !== nextApprovals[index])) {
-      await writeApprovals(path5, nextApprovals);
+      await writeApprovals(path6, nextApprovals);
     }
   } finally {
     await releaseLock();
@@ -30843,7 +35379,7 @@ async function approveCursorSessionMcpServer(args) {
     cwd: args.cwd,
     env: args.env
   });
-  const path5 = join2(
+  const path6 = join2(
     cursorDataDirectory(args.env),
     "projects",
     cursorProjectSlug(projectRoot),
@@ -30854,14 +35390,14 @@ async function approveCursorSessionMcpServer(args) {
     projectRoot
   });
   let installedByBb = false;
-  await mutateApprovals(path5, (approvals) => {
+  await mutateApprovals(path6, (approvals) => {
     if (approvals.includes(approval)) {
       return approvals;
     }
     installedByBb = true;
     return [...approvals, approval];
   });
-  return { approval, installedByBb, path: path5 };
+  return { approval, installedByBb, path: path6 };
 }
 async function revokeCursorSessionMcpServer(approval) {
   if (!approval.installedByBb) {
@@ -31838,7 +36374,7 @@ function handlePermissionRequest(session, params, responder) {
       if (!session.pendingPermissions.delete(pending)) {
         return;
       }
-      const resolution = pendingInteractionResolutionSchema.safeParse(result);
+      const resolution = pendingInteractionResolutionSchema2.safeParse(result);
       const response = resolution.success ? resolveAcpPermissionDecision({
         payload,
         resolution: resolution.data
@@ -33620,13 +38156,13 @@ function killProcessGroup2(args) {
   }
   args.child.kill(args.signal);
 }
-var activeThinkingSchema2 = external_exports.object({
+var activeThinkingSchema3 = external_exports.object({
   id: external_exports.string(),
   text: external_exports.string(),
   startedAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var reasoningLevelValues2 = [
+var reasoningLevelValues3 = [
   "none",
   "low",
   "medium",
@@ -33636,84 +38172,84 @@ var reasoningLevelValues2 = [
   "max",
   "ultra"
 ];
-var reasoningLevelSchema2 = external_exports.enum(reasoningLevelValues2);
-var serviceTierSchema2 = external_exports.string().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/);
-var instructionModeValues2 = ["append", "replace"];
-var instructionModeSchema2 = external_exports.enum(instructionModeValues2);
-var permissionModeValues2 = ["accept-edits", "auto", "full"];
-var permissionModeSchema2 = external_exports.enum(permissionModeValues2);
-var permissionModeInputSchema2 = external_exports.union([permissionModeSchema2, external_exports.literal("workspace-write")]).transform(
+var reasoningLevelSchema3 = external_exports.enum(reasoningLevelValues3);
+var serviceTierSchema3 = external_exports.string().min(1).max(64).regex(/^[a-zA-Z0-9._-]+$/);
+var instructionModeValues3 = ["append", "replace"];
+var instructionModeSchema3 = external_exports.enum(instructionModeValues3);
+var permissionModeValues3 = ["accept-edits", "auto", "full"];
+var permissionModeSchema3 = external_exports.enum(permissionModeValues3);
+var permissionModeInputSchema3 = external_exports.union([permissionModeSchema3, external_exports.literal("workspace-write")]).transform(
   (permissionMode) => permissionMode === "workspace-write" ? "accept-edits" : permissionMode
 );
-var legacyRecordedPermissionModeValues2 = [
+var legacyRecordedPermissionModeValues3 = [
   "workspace-write",
   "readonly"
 ];
-var recordedPermissionModeSchema2 = external_exports.enum([
-  ...permissionModeValues2,
-  ...legacyRecordedPermissionModeValues2
+var recordedPermissionModeSchema3 = external_exports.enum([
+  ...permissionModeValues3,
+  ...legacyRecordedPermissionModeValues3
 ]);
-var permissionEscalationValues2 = ["ask", "deny"];
-var permissionEscalationSchema2 = external_exports.enum(permissionEscalationValues2);
-var LOOPBACK_HOSTNAMES2 = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
-var CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME2 = "api.anthropic.com";
-function normalizeUrlHostname2(value) {
+var permissionEscalationValues3 = ["ask", "deny"];
+var permissionEscalationSchema3 = external_exports.enum(permissionEscalationValues3);
+var LOOPBACK_HOSTNAMES3 = /* @__PURE__ */ new Set(["127.0.0.1", "::1", "localhost"]);
+var CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME3 = "api.anthropic.com";
+function normalizeUrlHostname3(value) {
   return value.toLowerCase().replace(/^\[(.*)\]$/u, "$1");
 }
-function isClaudeCodeMockCliTrafficEndpoint2(value) {
+function isClaudeCodeMockCliTrafficEndpoint3(value) {
   let url2;
   try {
     url2 = new URL(value);
   } catch {
     return false;
   }
-  const hostname3 = normalizeUrlHostname2(url2.hostname);
-  if (url2.protocol === "http:" && LOOPBACK_HOSTNAMES2.has(hostname3)) {
+  const hostname3 = normalizeUrlHostname3(url2.hostname);
+  if (url2.protocol === "http:" && LOOPBACK_HOSTNAMES3.has(hostname3)) {
     return true;
   }
-  return url2.protocol === "https:" && hostname3 === CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME2 && url2.port === "" && url2.username === "" && url2.password === "";
+  return url2.protocol === "https:" && hostname3 === CLAUDE_CODE_MOCK_CLI_TRAFFIC_TEST_HOSTNAME3 && url2.port === "" && url2.username === "" && url2.password === "";
 }
-var claudeCodeMockCliTrafficEndpointSchema2 = external_exports.string().url().refine(
-  isClaudeCodeMockCliTrafficEndpoint2,
+var claudeCodeMockCliTrafficEndpointSchema3 = external_exports.string().url().refine(
+  isClaudeCodeMockCliTrafficEndpoint3,
   "Endpoint must be an http:// loopback URL or https://api.anthropic.com"
 );
-var claudeCodeMockCliTrafficConfigSchema2 = external_exports.object({
+var claudeCodeMockCliTrafficConfigSchema3 = external_exports.object({
   enabled: external_exports.boolean(),
-  endpoint: claudeCodeMockCliTrafficEndpointSchema2
+  endpoint: claudeCodeMockCliTrafficEndpointSchema3
 }).strict();
-var promptInputVisibilityValues2 = ["agent-only"];
-var promptInputVisibilitySchema2 = external_exports.enum(promptInputVisibilityValues2);
-var promptInputVisibilityFields2 = {
-  visibility: promptInputVisibilitySchema2.optional()
+var promptInputVisibilityValues3 = ["agent-only"];
+var promptInputVisibilitySchema3 = external_exports.enum(promptInputVisibilityValues3);
+var promptInputVisibilityFields3 = {
+  visibility: promptInputVisibilitySchema3.optional()
 };
-var promptMentionPathSourceValues2 = [
+var promptMentionPathSourceValues3 = [
   "workspace",
   "thread-storage"
 ];
-var promptMentionPathSourceSchema2 = external_exports.enum(
-  promptMentionPathSourceValues2
+var promptMentionPathSourceSchema3 = external_exports.enum(
+  promptMentionPathSourceValues3
 );
-var promptMentionPathEntryKindValues2 = ["file", "directory"];
-var promptMentionPathEntryKindSchema2 = external_exports.enum(
-  promptMentionPathEntryKindValues2
+var promptMentionPathEntryKindValues3 = ["file", "directory"];
+var promptMentionPathEntryKindSchema3 = external_exports.enum(
+  promptMentionPathEntryKindValues3
 );
-var promptMentionCommandTriggerValues2 = ["/"];
-var promptMentionCommandTriggerSchema2 = external_exports.enum(
-  promptMentionCommandTriggerValues2
+var promptMentionCommandTriggerValues3 = ["/"];
+var promptMentionCommandTriggerSchema3 = external_exports.enum(
+  promptMentionCommandTriggerValues3
 );
-var promptMentionCommandSourceValues2 = ["skill", "command"];
-var promptMentionCommandSourceSchema2 = external_exports.enum(
-  promptMentionCommandSourceValues2
+var promptMentionCommandSourceValues3 = ["skill", "command"];
+var promptMentionCommandSourceSchema3 = external_exports.enum(
+  promptMentionCommandSourceValues3
 );
-var promptMentionCommandOriginValues2 = [
+var promptMentionCommandOriginValues3 = [
   "builtin",
   "project",
   "user"
 ];
-var promptMentionCommandOriginSchema2 = external_exports.enum(
-  promptMentionCommandOriginValues2
+var promptMentionCommandOriginSchema3 = external_exports.enum(
+  promptMentionCommandOriginValues3
 );
-var canonicalPromptMentionResourceSchema2 = external_exports.discriminatedUnion("kind", [
+var canonicalPromptMentionResourceSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("thread"),
     threadId: external_exports.string(),
@@ -33732,17 +38268,17 @@ var canonicalPromptMentionResourceSchema2 = external_exports.discriminatedUnion(
   }),
   external_exports.object({
     kind: external_exports.literal("path"),
-    source: promptMentionPathSourceSchema2,
-    entryKind: promptMentionPathEntryKindSchema2,
+    source: promptMentionPathSourceSchema3,
+    entryKind: promptMentionPathEntryKindSchema3,
     path: external_exports.string(),
     label: external_exports.string()
   }),
   external_exports.object({
     kind: external_exports.literal("command"),
-    trigger: promptMentionCommandTriggerSchema2,
+    trigger: promptMentionCommandTriggerSchema3,
     name: external_exports.string(),
-    source: promptMentionCommandSourceSchema2,
-    origin: promptMentionCommandOriginSchema2,
+    source: promptMentionCommandSourceSchema3,
+    origin: promptMentionCommandOriginSchema3,
     label: external_exports.string(),
     argumentHint: external_exports.string().nullable()
   }),
@@ -33763,7 +38299,7 @@ var canonicalPromptMentionResourceSchema2 = external_exports.discriminatedUnion(
     label: external_exports.string()
   })
 ]);
-function normalizeLegacyPromptMentionResource2(value) {
+function normalizeLegacyPromptMentionResource3(value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return value;
   }
@@ -33774,26 +38310,26 @@ function normalizeLegacyPromptMentionResource2(value) {
   const { folderId, ...rest } = record2;
   return { ...rest, kind: "section", sectionId: folderId };
 }
-var promptMentionResourceSchema2 = external_exports.preprocess(
-  normalizeLegacyPromptMentionResource2,
-  canonicalPromptMentionResourceSchema2
+var promptMentionResourceSchema3 = external_exports.preprocess(
+  normalizeLegacyPromptMentionResource3,
+  canonicalPromptMentionResourceSchema3
 );
-var promptTextMentionSchema2 = external_exports.object({
+var promptTextMentionSchema3 = external_exports.object({
   start: external_exports.number().int().nonnegative(),
   end: external_exports.number().int().nonnegative(),
-  resource: promptMentionResourceSchema2
+  resource: promptMentionResourceSchema3
 });
-var promptInputSchema2 = external_exports.discriminatedUnion("type", [
+var promptInputSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("text"),
     text: external_exports.string(),
-    mentions: external_exports.array(promptTextMentionSchema2).default([]),
-    ...promptInputVisibilityFields2
+    mentions: external_exports.array(promptTextMentionSchema3).default([]),
+    ...promptInputVisibilityFields3
   }),
   external_exports.object({
     type: external_exports.literal("image"),
     url: external_exports.string().url(),
-    ...promptInputVisibilityFields2
+    ...promptInputVisibilityFields3
   }),
   external_exports.object({
     type: external_exports.literal("localImage"),
@@ -33808,7 +38344,7 @@ var promptInputSchema2 = external_exports.discriminatedUnion("type", [
     path: external_exports.string(),
     sourceProjectId: external_exports.string().min(1).max(100).optional(),
     hostId: external_exports.string().min(1).max(100).optional(),
-    ...promptInputVisibilityFields2
+    ...promptInputVisibilityFields3
   }),
   external_exports.object({
     type: external_exports.literal("localFile"),
@@ -33823,27 +38359,27 @@ var promptInputSchema2 = external_exports.discriminatedUnion("type", [
     name: external_exports.string().optional(),
     sizeBytes: external_exports.number().int().nonnegative().optional(),
     mimeType: external_exports.string().optional(),
-    ...promptInputVisibilityFields2
+    ...promptInputVisibilityFields3
   })
 ]);
-var threadExecutionSourceSchema2 = external_exports.enum([
+var threadExecutionSourceSchema3 = external_exports.enum([
   "client/thread/start",
   "client/turn/requested",
   "client/turn/start"
 ]);
-var callerExecutionInputSourceValues2 = [
+var callerExecutionInputSourceValues3 = [
   "explicit",
   "client-preference"
 ];
-var callerExecutionInputSourceSchema2 = external_exports.enum(
-  callerExecutionInputSourceValues2
+var callerExecutionInputSourceSchema3 = external_exports.enum(
+  callerExecutionInputSourceValues3
 );
-var threadExecutionOptionsSchema2 = external_exports.object({
+var threadExecutionOptionsSchema3 = external_exports.object({
   model: external_exports.string().optional(),
-  serviceTier: serviceTierSchema2.optional(),
-  reasoningLevel: reasoningLevelSchema2.optional(),
-  permissionMode: permissionModeSchema2.optional(),
-  source: threadExecutionSourceSchema2.optional(),
+  serviceTier: serviceTierSchema3.optional(),
+  reasoningLevel: reasoningLevelSchema3.optional(),
+  permissionMode: permissionModeSchema3.optional(),
+  source: threadExecutionSourceSchema3.optional(),
   seq: external_exports.number().int().optional(),
   /**
    * Provider-native session mode/role (e.g. an ACP provider's session-mode
@@ -33852,36 +38388,36 @@ var threadExecutionOptionsSchema2 = external_exports.object({
    */
   acpMode: external_exports.string().optional()
 });
-var resolvedThreadExecutionOptionsSchema2 = threadExecutionOptionsSchema2.extend({
+var resolvedThreadExecutionOptionsSchema3 = threadExecutionOptionsSchema3.extend({
   model: external_exports.string().min(1),
-  serviceTier: serviceTierSchema2,
-  reasoningLevel: reasoningLevelSchema2,
-  permissionMode: permissionModeSchema2,
-  source: threadExecutionSourceSchema2
+  serviceTier: serviceTierSchema3,
+  reasoningLevel: reasoningLevelSchema3,
+  permissionMode: permissionModeSchema3,
+  source: threadExecutionSourceSchema3
 });
-var recordedThreadExecutionOptionsSchema2 = resolvedThreadExecutionOptionsSchema2.extend({
-  permissionMode: recordedPermissionModeSchema2
+var recordedThreadExecutionOptionsSchema3 = resolvedThreadExecutionOptionsSchema3.extend({
+  permissionMode: recordedPermissionModeSchema3
 });
-var runtimePermissionScopeValues2 = ["workspace", "full"];
-var runtimePermissionScopeSchema2 = external_exports.enum(
-  runtimePermissionScopeValues2
+var runtimePermissionScopeValues3 = ["workspace", "full"];
+var runtimePermissionScopeSchema3 = external_exports.enum(
+  runtimePermissionScopeValues3
 );
-var approvalReviewerValues2 = ["user", "automatic"];
-var approvalReviewerSchema2 = external_exports.enum(approvalReviewerValues2);
-var runtimePermissionPolicySchema2 = external_exports.discriminatedUnion(
+var approvalReviewerValues3 = ["user", "automatic"];
+var approvalReviewerSchema3 = external_exports.enum(approvalReviewerValues3);
+var runtimePermissionPolicySchema3 = external_exports.discriminatedUnion(
   "permissionMode",
   [
     external_exports.object({
       permissionMode: external_exports.literal("accept-edits"),
       permissionScope: external_exports.literal("workspace"),
       approvalReviewer: external_exports.literal("user"),
-      permissionEscalation: permissionEscalationSchema2
+      permissionEscalation: permissionEscalationSchema3
     }),
     external_exports.object({
       permissionMode: external_exports.literal("auto"),
       permissionScope: external_exports.literal("workspace"),
       approvalReviewer: external_exports.literal("automatic"),
-      permissionEscalation: permissionEscalationSchema2
+      permissionEscalation: permissionEscalationSchema3
     }),
     external_exports.object({
       permissionMode: external_exports.literal("full"),
@@ -33891,14 +38427,14 @@ var runtimePermissionPolicySchema2 = external_exports.discriminatedUnion(
     })
   ]
 );
-var runtimeThreadExecutionBaseOptionsSchema2 = external_exports.object({
+var runtimeThreadExecutionBaseOptionsSchema3 = external_exports.object({
   model: external_exports.string().min(1),
-  serviceTier: serviceTierSchema2,
-  reasoningLevel: reasoningLevelSchema2,
+  serviceTier: serviceTierSchema3,
+  reasoningLevel: reasoningLevelSchema3,
   claudeCodePermissionMode: external_exports.literal("plan").optional(),
   // Optional for legacy command compatibility; the server fills the current
   // app setting before dispatching new runtime work.
-  claudeCodeMockCliTraffic: claudeCodeMockCliTrafficConfigSchema2.optional(),
+  claudeCodeMockCliTraffic: claudeCodeMockCliTrafficConfigSchema3.optional(),
   /**
    * Server-owned product policy: whether the provider session may use the
    * Workflows feature. Filled explicitly at the server boundary (per-provider
@@ -33914,21 +38450,21 @@ var runtimeThreadExecutionBaseOptionsSchema2 = external_exports.object({
   /** Provider-scoped runtime options. Core transports this opaque bag only. */
   providerOptions: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
 });
-var runtimeThreadExecutionOptionsSchema2 = runtimeThreadExecutionBaseOptionsSchema2.and(runtimePermissionPolicySchema2);
-var projectExecutionDefaultsSchema2 = external_exports.object({
+var runtimeThreadExecutionOptionsSchema3 = runtimeThreadExecutionBaseOptionsSchema3.and(runtimePermissionPolicySchema3);
+var projectExecutionDefaultsSchema3 = external_exports.object({
   providerId: external_exports.string().min(1),
   model: external_exports.string().min(1),
-  serviceTier: serviceTierSchema2,
-  reasoningLevel: reasoningLevelSchema2,
-  permissionMode: permissionModeSchema2
+  serviceTier: serviceTierSchema3,
+  reasoningLevel: reasoningLevelSchema3,
+  permissionMode: permissionModeSchema3
 });
-var providerSkillRootPathSchema2 = external_exports.string().min(1).refine((value) => {
+var providerSkillRootPathSchema3 = external_exports.string().min(1).refine((value) => {
   const normalized = value.replaceAll("\\", "/");
   return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every(
     (segment) => segment !== "" && segment !== "." && segment !== ".."
   );
 }, "Skill roots must be relative paths without dot segments");
-var uniqueProviderSkillRootPathsSchema2 = external_exports.array(providerSkillRootPathSchema2).superRefine((paths, context) => {
+var uniqueProviderSkillRootPathsSchema3 = external_exports.array(providerSkillRootPathSchema3).superRefine((paths, context) => {
   if (new Set(paths).size !== paths.length) {
     context.addIssue({
       code: "custom",
@@ -33936,19 +38472,19 @@ var uniqueProviderSkillRootPathsSchema2 = external_exports.array(providerSkillRo
     });
   }
 });
-var providerNativeSkillRootsSchema2 = external_exports.object({
-  user: uniqueProviderSkillRootPathsSchema2.default([]),
-  project: uniqueProviderSkillRootPathsSchema2.default([])
+var providerNativeSkillRootsSchema3 = external_exports.object({
+  user: uniqueProviderSkillRootPathsSchema3.default([]),
+  project: uniqueProviderSkillRootPathsSchema3.default([])
 }).strict();
-var acpReasoningCliLevelValueOverridesSchema2 = external_exports.partialRecord(
-  reasoningLevelSchema2,
+var acpReasoningCliLevelValueOverridesSchema3 = external_exports.partialRecord(
+  reasoningLevelSchema3,
   external_exports.string().min(1)
 );
-var acpReasoningCliSchema2 = external_exports.object({
+var acpReasoningCliSchema3 = external_exports.object({
   flag: external_exports.string().min(1),
-  supportedLevels: external_exports.array(reasoningLevelSchema2).min(1),
-  levelValues: acpReasoningCliLevelValueOverridesSchema2.optional(),
-  defaultLevel: reasoningLevelSchema2.optional()
+  supportedLevels: external_exports.array(reasoningLevelSchema3).min(1),
+  levelValues: acpReasoningCliLevelValueOverridesSchema3.optional(),
+  defaultLevel: reasoningLevelSchema3.optional()
 }).strict().superRefine((reasoningCli, context) => {
   const supportedLevels = new Set(reasoningCli.supportedLevels);
   if (supportedLevels.size !== reasoningCli.supportedLevels.length) {
@@ -33966,11 +38502,11 @@ var acpReasoningCliSchema2 = external_exports.object({
     });
   }
 });
-var acpNativeReasoningSchema2 = external_exports.object({
+var acpNativeReasoningSchema3 = external_exports.object({
   configId: external_exports.string().min(1),
-  supportedLevels: external_exports.array(reasoningLevelSchema2).min(1),
-  levelValues: acpReasoningCliLevelValueOverridesSchema2.optional(),
-  defaultLevel: reasoningLevelSchema2.optional()
+  supportedLevels: external_exports.array(reasoningLevelSchema3).min(1),
+  levelValues: acpReasoningCliLevelValueOverridesSchema3.optional(),
+  defaultLevel: reasoningLevelSchema3.optional()
 }).strict().superRefine((nativeReasoning2, context) => {
   const supportedLevels = new Set(nativeReasoning2.supportedLevels);
   if (supportedLevels.size !== nativeReasoning2.supportedLevels.length) {
@@ -33988,11 +38524,11 @@ var acpNativeReasoningSchema2 = external_exports.object({
     });
   }
 });
-var acpPermissionCliArgsSchema2 = external_exports.array(external_exports.string().min(1)).min(1);
-var acpPermissionCliSchema2 = external_exports.object({
-  full: acpPermissionCliArgsSchema2.optional(),
-  workspaceWrite: acpPermissionCliArgsSchema2.optional(),
-  readonly: acpPermissionCliArgsSchema2.optional(),
+var acpPermissionCliArgsSchema3 = external_exports.array(external_exports.string().min(1)).min(1);
+var acpPermissionCliSchema3 = external_exports.object({
+  full: acpPermissionCliArgsSchema3.optional(),
+  workspaceWrite: acpPermissionCliArgsSchema3.optional(),
+  readonly: acpPermissionCliArgsSchema3.optional(),
   insertAfterArgs: external_exports.number().int().min(0).optional()
 }).strict().superRefine((permissionCli, context) => {
   if (permissionCli.full === void 0 && permissionCli.workspaceWrite === void 0 && permissionCli.readonly === void 0) {
@@ -34002,7 +38538,7 @@ var acpPermissionCliSchema2 = external_exports.object({
     });
   }
 });
-var appSettingsSchema2 = external_exports.object({
+var appSettingsSchema3 = external_exports.object({
   /** Show shortcut hints after holding Command or Control. */
   showKeyboardHints: external_exports.boolean(),
   /**
@@ -34038,7 +38574,7 @@ var appSettingsSchema2 = external_exports.object({
    */
   onboardingCompletedAt: external_exports.string().nullable()
 }).strict();
-var THREAD_JUMP_APP_COMMAND_IDS2 = [
+var THREAD_JUMP_APP_COMMAND_IDS3 = [
   "thread.jump.1",
   "thread.jump.2",
   "thread.jump.3",
@@ -34049,7 +38585,7 @@ var THREAD_JUMP_APP_COMMAND_IDS2 = [
   "thread.jump.8",
   "thread.jump.9"
 ];
-var QUESTION_SELECT_APP_COMMAND_IDS2 = [
+var QUESTION_SELECT_APP_COMMAND_IDS3 = [
   "question.select.1",
   "question.select.2",
   "question.select.3",
@@ -34060,13 +38596,13 @@ var QUESTION_SELECT_APP_COMMAND_IDS2 = [
   "question.select.8",
   "question.select.9"
 ];
-var PANE_DIRECTION_APP_COMMAND_IDS2 = [
+var PANE_DIRECTION_APP_COMMAND_IDS3 = [
   "pane.focus.left",
   "pane.focus.right",
   "pane.focus.up",
   "pane.focus.down"
 ];
-var PANE_FOCUS_APP_COMMAND_IDS2 = [
+var PANE_FOCUS_APP_COMMAND_IDS3 = [
   "pane.focus.1",
   "pane.focus.2",
   "pane.focus.3",
@@ -34076,7 +38612,7 @@ var PANE_FOCUS_APP_COMMAND_IDS2 = [
   "pane.focus.7",
   "pane.focus.8"
 ];
-var APP_COMMAND_IDS2 = [
+var APP_COMMAND_IDS3 = [
   "thread.new",
   "thread.search",
   "thread.find",
@@ -34084,11 +38620,11 @@ var APP_COMMAND_IDS2 = [
   "thread.archive",
   "thread.previous",
   "thread.next",
-  ...THREAD_JUMP_APP_COMMAND_IDS2,
-  ...PANE_DIRECTION_APP_COMMAND_IDS2,
+  ...THREAD_JUMP_APP_COMMAND_IDS3,
+  ...PANE_DIRECTION_APP_COMMAND_IDS3,
   "pane.focus.previous",
   "pane.focus.next",
-  ...PANE_FOCUS_APP_COMMAND_IDS2,
+  ...PANE_FOCUS_APP_COMMAND_IDS3,
   "pane.maximize.toggle",
   "pane.close",
   "window.new",
@@ -34113,10 +38649,10 @@ var APP_COMMAND_IDS2 = [
   "browser.reload",
   "browser.find",
   "workspace.openPreferred",
-  ...QUESTION_SELECT_APP_COMMAND_IDS2
+  ...QUESTION_SELECT_APP_COMMAND_IDS3
 ];
-var appCommandIdSchema2 = external_exports.enum(APP_COMMAND_IDS2);
-var APP_COMMAND_CONTEXT_KEYS2 = [
+var appCommandIdSchema3 = external_exports.enum(APP_COMMAND_IDS3);
+var APP_COMMAND_CONTEXT_KEYS3 = [
   "mainSurface",
   "modalOpen",
   "editableFocus",
@@ -34129,8 +38665,8 @@ var APP_COMMAND_CONTEXT_KEYS2 = [
   "webSurface",
   "macPlatform"
 ];
-var appCommandContextKeySchema2 = external_exports.enum(APP_COMMAND_CONTEXT_KEYS2);
-var appShortcutSchema2 = external_exports.object({
+var appCommandContextKeySchema3 = external_exports.enum(APP_COMMAND_CONTEXT_KEYS3);
+var appShortcutSchema3 = external_exports.object({
   // Store the unshifted base key; `shift` records the modifier separately.
   // For example, Command+Shift+[ is `{ key: "[", shift: true }`.
   key: external_exports.string().min(1).max(32),
@@ -34140,28 +38676,28 @@ var appShortcutSchema2 = external_exports.object({
   alt: external_exports.boolean(),
   shift: external_exports.boolean()
 }).strict();
-var appCommandWhenSchema2 = external_exports.object({
-  all: external_exports.array(appCommandContextKeySchema2),
-  none: external_exports.array(appCommandContextKeySchema2)
+var appCommandWhenSchema3 = external_exports.object({
+  all: external_exports.array(appCommandContextKeySchema3),
+  none: external_exports.array(appCommandContextKeySchema3)
 }).strict();
-var appKeybindingSchema2 = external_exports.object({
-  command: appCommandIdSchema2,
+var appKeybindingSchema3 = external_exports.object({
+  command: appCommandIdSchema3,
   desktopOnly: external_exports.boolean(),
-  shortcut: appShortcutSchema2,
-  when: appCommandWhenSchema2
+  shortcut: appShortcutSchema3,
+  when: appCommandWhenSchema3
 }).strict();
-var appDefaultKeybindingSchema2 = appKeybindingSchema2.extend({
+var appDefaultKeybindingSchema3 = appKeybindingSchema3.extend({
   // Null keeps a command assignable without shipping a default shortcut.
-  shortcut: appShortcutSchema2.nullable()
+  shortcut: appShortcutSchema3.nullable()
 });
-var appKeybindingsSchema2 = external_exports.array(appKeybindingSchema2).max(256);
-var appDefaultKeybindingsSchema2 = external_exports.array(appDefaultKeybindingSchema2).max(256);
-var appKeybindingOverrideSchema2 = external_exports.object({
-  command: appCommandIdSchema2,
+var appKeybindingsSchema3 = external_exports.array(appKeybindingSchema3).max(256);
+var appDefaultKeybindingsSchema3 = external_exports.array(appDefaultKeybindingSchema3).max(256);
+var appKeybindingOverrideSchema3 = external_exports.object({
+  command: appCommandIdSchema3,
   // Null has explicit meaning: disable every default binding for this command.
-  shortcut: appShortcutSchema2.nullable()
+  shortcut: appShortcutSchema3.nullable()
 }).strict();
-var appKeybindingOverridesSchema2 = external_exports.array(appKeybindingOverrideSchema2).max(APP_COMMAND_IDS2.length).superRefine((overrides, context) => {
+var appKeybindingOverridesSchema3 = external_exports.array(appKeybindingOverrideSchema3).max(APP_COMMAND_IDS3.length).superRefine((overrides, context) => {
   const seen = /* @__PURE__ */ new Set();
   for (const [index, override] of overrides.entries()) {
     if (seen.has(override.command)) {
@@ -34174,49 +38710,49 @@ var appKeybindingOverridesSchema2 = external_exports.array(appKeybindingOverride
     seen.add(override.command);
   }
 });
-var jsonValueSchema2 = external_exports.lazy(
+var jsonValueSchema3 = external_exports.lazy(
   () => external_exports.union([
     external_exports.string(),
     external_exports.number(),
     external_exports.boolean(),
     external_exports.null(),
-    external_exports.array(jsonValueSchema2),
-    external_exports.record(external_exports.string(), jsonValueSchema2)
+    external_exports.array(jsonValueSchema3),
+    external_exports.record(external_exports.string(), jsonValueSchema3)
   ])
 );
-var jsonObjectSchema2 = external_exports.record(
+var jsonObjectSchema3 = external_exports.record(
   external_exports.string(),
-  jsonValueSchema2
+  jsonValueSchema3
 );
-var DEFAULT_CODE_THEME_DARK2 = "pierre-dark";
-var DEFAULT_CODE_THEME_LIGHT2 = "pierre-light";
-var codeThemeNameSchema2 = external_exports.string().min(1).max(128).regex(
+var DEFAULT_CODE_THEME_DARK3 = "pierre-dark";
+var DEFAULT_CODE_THEME_LIGHT3 = "pierre-light";
+var codeThemeNameSchema3 = external_exports.string().min(1).max(128).regex(
   /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/,
   "Code theme names may use letters, digits, '.', '_', ':', and '-' and cannot start with '.'"
 );
-var codeThemePairSchema2 = external_exports.object({
-  dark: codeThemeNameSchema2,
-  light: codeThemeNameSchema2
+var codeThemePairSchema3 = external_exports.object({
+  dark: codeThemeNameSchema3,
+  light: codeThemeNameSchema3
 }).strict();
-var vscodeThemeJsonSchema2 = jsonObjectSchema2.refine(
+var vscodeThemeJsonSchema3 = jsonObjectSchema3.refine(
   (value) => typeof value.name === "string" && value.name.length > 0,
   { message: "Code theme JSON must include a non-empty name" }
 );
-var resolvedCodeThemeSchema2 = external_exports.object({
-  dark: codeThemeNameSchema2,
-  light: codeThemeNameSchema2,
-  files: external_exports.record(external_exports.string(), jsonObjectSchema2)
+var resolvedCodeThemeSchema3 = external_exports.object({
+  dark: codeThemeNameSchema3,
+  light: codeThemeNameSchema3,
+  files: external_exports.record(external_exports.string(), jsonObjectSchema3)
 }).strict();
-var defaultResolvedCodeTheme2 = {
-  dark: DEFAULT_CODE_THEME_DARK2,
-  light: DEFAULT_CODE_THEME_LIGHT2,
+var defaultResolvedCodeTheme3 = {
+  dark: DEFAULT_CODE_THEME_DARK3,
+  light: DEFAULT_CODE_THEME_LIGHT3,
   files: {}
 };
-var uiCodeThemeDeclarationSchema2 = external_exports.object({
+var uiCodeThemeDeclarationSchema3 = external_exports.object({
   dark: external_exports.string().min(1).max(256).optional(),
   light: external_exports.string().min(1).max(256).optional()
 }).strict();
-var builtInThemeIdSchema2 = external_exports.enum([
+var builtInThemeIdSchema3 = external_exports.enum([
   "default",
   "nord",
   "dracula",
@@ -34224,19 +38760,19 @@ var builtInThemeIdSchema2 = external_exports.enum([
   "gruvbox",
   "catppuccin"
 ]);
-var BUILTIN_THEME_IDS2 = builtInThemeIdSchema2.options;
-function isBuiltInThemeId2(id2) {
-  return BUILTIN_THEME_IDS2.includes(id2);
+var BUILTIN_THEME_IDS3 = builtInThemeIdSchema3.options;
+function isBuiltInThemeId3(id2) {
+  return BUILTIN_THEME_IDS3.includes(id2);
 }
-var customThemeNameSchema2 = external_exports.string().min(1).max(64).regex(
+var customThemeNameSchema3 = external_exports.string().min(1).max(64).regex(
   /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/,
   "Custom theme names may use letters, digits, '.', '_', and '-' and cannot start with '.'"
 ).refine((name) => name !== "." && name !== "..", "Invalid custom theme name").refine(
-  (name) => !isBuiltInThemeId2(name),
+  (name) => !isBuiltInThemeId3(name),
   "Custom theme name collides with a built-in palette id"
 );
-var CUSTOM_THEME_CSS_MAX_LENGTH2 = 256e3;
-var FAVICON_COLORS2 = [
+var CUSTOM_THEME_CSS_MAX_LENGTH3 = 256e3;
+var FAVICON_COLORS3 = [
   "red",
   "orange",
   "yellow",
@@ -34246,33 +38782,33 @@ var FAVICON_COLORS2 = [
   "purple",
   "pink"
 ];
-var faviconColorPreferenceSchema2 = external_exports.enum([
+var faviconColorPreferenceSchema3 = external_exports.enum([
   "default",
-  ...FAVICON_COLORS2
+  ...FAVICON_COLORS3
 ]);
-var appThemeSchema2 = external_exports.object({
+var appThemeSchema3 = external_exports.object({
   themeId: external_exports.string().min(1),
   /** Resolved CSS for a custom palette; null for built-ins. */
-  customCss: external_exports.string().max(CUSTOM_THEME_CSS_MAX_LENGTH2).nullable(),
+  customCss: external_exports.string().max(CUSTOM_THEME_CSS_MAX_LENGTH3).nullable(),
   /** Browser tab icon tint; "default" leaves the glyph untinted. */
-  faviconColor: faviconColorPreferenceSchema2,
+  faviconColor: faviconColorPreferenceSchema3,
   /**
    * Pierre / Shiki names (and any custom JSON) derived from the active
    * palette. Always filled at the server boundary.
    */
-  resolvedCodeTheme: resolvedCodeThemeSchema2.default(defaultResolvedCodeTheme2)
+  resolvedCodeTheme: resolvedCodeThemeSchema3.default(defaultResolvedCodeTheme3)
 });
-var pluginThemeMetaSchema2 = external_exports.object({
+var pluginThemeMetaSchema3 = external_exports.object({
   id: external_exports.string().min(1),
   pluginId: external_exports.string().min(1),
   name: external_exports.string().min(1),
   description: external_exports.string().nullable()
 });
-var appThemeSelectionSchema2 = external_exports.object({
+var appThemeSelectionSchema3 = external_exports.object({
   themeId: external_exports.string().min(1),
-  faviconColor: faviconColorPreferenceSchema2
+  faviconColor: faviconColorPreferenceSchema3
 });
-var backgroundTaskStatusValues2 = [
+var backgroundTaskStatusValues3 = [
   "pending",
   "running",
   "paused",
@@ -34281,20 +38817,20 @@ var backgroundTaskStatusValues2 = [
   "killed",
   "stopped"
 ];
-var backgroundTaskStatusSchema2 = external_exports.enum(backgroundTaskStatusValues2);
-var workflowAgentStateValues2 = [
+var backgroundTaskStatusSchema3 = external_exports.enum(backgroundTaskStatusValues3);
+var workflowAgentStateValues3 = [
   "queued",
   "running",
   "done",
   "failed",
   "skipped"
 ];
-var workflowAgentStateSchema2 = external_exports.enum(workflowAgentStateValues2);
-var workflowAgentSnapshotSchema2 = external_exports.object({
+var workflowAgentStateSchema3 = external_exports.enum(workflowAgentStateValues3);
+var workflowAgentSnapshotSchema3 = external_exports.object({
   /** 1-based agent counter; the stable identity for fold/replace semantics. */
   index: external_exports.number().int().positive(),
   label: external_exports.string(),
-  state: workflowAgentStateSchema2,
+  state: workflowAgentStateSchema3,
   model: external_exports.string(),
   attempt: external_exports.number().int().positive(),
   cached: external_exports.boolean(),
@@ -34314,56 +38850,56 @@ var workflowAgentSnapshotSchema2 = external_exports.object({
   toolCalls: external_exports.number().optional(),
   durationMs: external_exports.number().optional()
 });
-var workflowPhaseSnapshotSchema2 = external_exports.object({
+var workflowPhaseSnapshotSchema3 = external_exports.object({
   /** 1-based phase counter; meta.phases are seeded before any agent runs. */
   index: external_exports.number().int().positive(),
   title: external_exports.string(),
   /** "child" marks a nested workflow() sub-run group. */
   kind: external_exports.string().optional()
 });
-var workflowProgressSnapshotSchema2 = external_exports.object({
-  phases: external_exports.array(workflowPhaseSnapshotSchema2),
-  agents: external_exports.array(workflowAgentSnapshotSchema2)
+var workflowProgressSnapshotSchema3 = external_exports.object({
+  phases: external_exports.array(workflowPhaseSnapshotSchema3),
+  agents: external_exports.array(workflowAgentSnapshotSchema3)
 });
-var backgroundTaskUsageSchema2 = external_exports.object({
+var backgroundTaskUsageSchema3 = external_exports.object({
   totalTokens: external_exports.number(),
   toolUses: external_exports.number(),
   durationMs: external_exports.number()
 });
-var PLUGIN_INTERACTION_MAX_TITLE_LENGTH2 = 160;
-var PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES2 = 64 * 1024;
-var PLUGIN_INTERACTION_MAX_TIMEOUT_MS2 = 7 * 24 * 60 * 60 * 1e3;
-function jsonByteLength2(value) {
+var PLUGIN_INTERACTION_MAX_TITLE_LENGTH3 = 160;
+var PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES3 = 64 * 1024;
+var PLUGIN_INTERACTION_MAX_TIMEOUT_MS3 = 7 * 24 * 60 * 60 * 1e3;
+function jsonByteLength3(value) {
   return new TextEncoder().encode(JSON.stringify(value)).length;
 }
-var THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH2 = 280;
-var threadEventItemPresentationLabelSchema2 = external_exports.object({
+var THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH3 = 280;
+var threadEventItemPresentationLabelSchema3 = external_exports.object({
   /** Present-tense row title while the item is in flight ("Reading file"). */
   pending: external_exports.string().min(1),
   /** Past-tense row title once the item settled ("Read file"). */
   completed: external_exports.string().min(1)
 });
-var threadEventItemPresentationIconSchema2 = external_exports.object({
+var threadEventItemPresentationIconSchema3 = external_exports.object({
   glyph: external_exports.string().min(1)
 });
-var threadEventItemPresentationTintSchema2 = external_exports.object({
+var threadEventItemPresentationTintSchema3 = external_exports.object({
   light: external_exports.string().min(1),
   dark: external_exports.string().min(1)
 });
-var threadEventItemPresentationSchema2 = external_exports.object({
-  label: threadEventItemPresentationLabelSchema2,
-  icon: threadEventItemPresentationIconSchema2,
+var threadEventItemPresentationSchema3 = external_exports.object({
+  label: threadEventItemPresentationLabelSchema3,
+  icon: threadEventItemPresentationIconSchema3,
   /** Row headline beside the label (a path, a query, a child thread title). */
   title: external_exports.string().optional(),
   /**
    * Short Markdown summary shown in the row body. Length-capped here so a
    * bridge cannot turn the persisted row into a transcript.
    */
-  detail: external_exports.string().max(THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH2).optional(),
+  detail: external_exports.string().max(THREAD_EVENT_ITEM_PRESENTATION_DETAIL_MAX_LENGTH3).optional(),
   /** Low-value rows (TodoWrite, ToolSearch) clients collapse by default. */
   suppress: external_exports.boolean().optional(),
   /** Accent colour per theme; omitted rows use the neutral row tint. */
-  tint: threadEventItemPresentationTintSchema2.optional(),
+  tint: threadEventItemPresentationTintSchema3.optional(),
   /** Optional status badge (sandbox escape, approval, etc.). */
   badge: external_exports.object({
     glyph: external_exports.string().min(1),
@@ -34372,20 +38908,20 @@ var threadEventItemPresentationSchema2 = external_exports.object({
     tone: external_exports.string().min(1).optional()
   }).optional()
 });
-var EXTENSION_KIND_PATTERN2 = /^[a-z0-9-]+\/[a-z0-9-]+$/u;
-function isExtensionKind2(value) {
-  return EXTENSION_KIND_PATTERN2.test(value);
+var EXTENSION_KIND_PATTERN3 = /^[a-z0-9-]+\/[a-z0-9-]+$/u;
+function isExtensionKind3(value) {
+  return EXTENSION_KIND_PATTERN3.test(value);
 }
-var extensionKindSchema2 = external_exports.string().refine(isExtensionKind2, {
+var extensionKindSchema3 = external_exports.string().refine(isExtensionKind3, {
   message: 'extension kinds are "<pluginId>/<name>" (lowercase letters, digits, and "-")'
 });
-var pendingInteractionStatusSchema2 = external_exports.enum([
+var pendingInteractionStatusSchema3 = external_exports.enum([
   "pending",
   "resolving",
   "resolved",
   "interrupted"
 ]);
-var pendingInteractionCommandActionSchema2 = external_exports.discriminatedUnion(
+var pendingInteractionCommandActionSchema3 = external_exports.discriminatedUnion(
   "type",
   [
     external_exports.object({
@@ -34411,24 +38947,24 @@ var pendingInteractionCommandActionSchema2 = external_exports.discriminatedUnion
     })
   ]
 );
-var pendingInteractionNetworkPermissionsSchema2 = external_exports.object({
+var pendingInteractionNetworkPermissionsSchema3 = external_exports.object({
   enabled: external_exports.boolean().nullable()
 });
-var pendingInteractionFileSystemPermissionsSchema2 = external_exports.object({
+var pendingInteractionFileSystemPermissionsSchema3 = external_exports.object({
   read: external_exports.array(external_exports.string()),
   write: external_exports.array(external_exports.string())
 });
-var pendingInteractionMacOsPreferencesPermissionSchema2 = external_exports.enum([
+var pendingInteractionMacOsPreferencesPermissionSchema3 = external_exports.enum([
   "none",
   "read_only",
   "read_write"
 ]);
-var pendingInteractionMacOsContactsPermissionSchema2 = external_exports.enum([
+var pendingInteractionMacOsContactsPermissionSchema3 = external_exports.enum([
   "none",
   "read_only",
   "read_write"
 ]);
-var pendingInteractionMacOsAutomationPermissionSchema2 = external_exports.union([
+var pendingInteractionMacOsAutomationPermissionSchema3 = external_exports.union([
   external_exports.literal("none"),
   external_exports.literal("all"),
   external_exports.object({
@@ -34436,52 +38972,52 @@ var pendingInteractionMacOsAutomationPermissionSchema2 = external_exports.union(
     bundleIds: external_exports.array(external_exports.string())
   })
 ]);
-var pendingInteractionMacOsPermissionsSchema2 = external_exports.object({
-  preferences: pendingInteractionMacOsPreferencesPermissionSchema2,
-  automations: pendingInteractionMacOsAutomationPermissionSchema2,
+var pendingInteractionMacOsPermissionsSchema3 = external_exports.object({
+  preferences: pendingInteractionMacOsPreferencesPermissionSchema3,
+  automations: pendingInteractionMacOsAutomationPermissionSchema3,
   launchServices: external_exports.boolean(),
   accessibility: external_exports.boolean(),
   calendar: external_exports.boolean(),
   reminders: external_exports.boolean(),
-  contacts: pendingInteractionMacOsContactsPermissionSchema2
+  contacts: pendingInteractionMacOsContactsPermissionSchema3
 });
-var pendingInteractionRequestedPermissionProfileSchema2 = external_exports.object({
-  network: pendingInteractionNetworkPermissionsSchema2.nullable(),
-  fileSystem: pendingInteractionFileSystemPermissionsSchema2.nullable(),
-  macos: pendingInteractionMacOsPermissionsSchema2.nullable()
+var pendingInteractionRequestedPermissionProfileSchema3 = external_exports.object({
+  network: pendingInteractionNetworkPermissionsSchema3.nullable(),
+  fileSystem: pendingInteractionFileSystemPermissionsSchema3.nullable(),
+  macos: pendingInteractionMacOsPermissionsSchema3.nullable()
 });
-var pendingInteractionGrantablePermissionProfileSchema2 = external_exports.object({
-  network: pendingInteractionNetworkPermissionsSchema2.nullable(),
-  fileSystem: pendingInteractionFileSystemPermissionsSchema2.nullable()
+var pendingInteractionGrantablePermissionProfileSchema3 = external_exports.object({
+  network: pendingInteractionNetworkPermissionsSchema3.nullable(),
+  fileSystem: pendingInteractionFileSystemPermissionsSchema3.nullable()
 }).strict();
-var pendingInteractionGrantedPermissionProfileSchema2 = pendingInteractionGrantablePermissionProfileSchema2;
-var pendingInteractionApprovalDecisionSchema2 = external_exports.enum([
+var pendingInteractionGrantedPermissionProfileSchema3 = pendingInteractionGrantablePermissionProfileSchema3;
+var pendingInteractionApprovalDecisionSchema3 = external_exports.enum([
   "allow_once",
   "allow_for_session",
   "deny"
 ]);
-var pendingInteractionFileChangeWriteScopeSchema2 = external_exports.string().min(1);
-var pendingInteractionCommandApprovalSubjectSchema2 = external_exports.object({
+var pendingInteractionFileChangeWriteScopeSchema3 = external_exports.string().min(1);
+var pendingInteractionCommandApprovalSubjectSchema3 = external_exports.object({
   kind: external_exports.literal("command"),
   itemId: external_exports.string().min(1),
   command: external_exports.string().min(1),
   cwd: external_exports.string().nullable(),
-  actions: external_exports.array(pendingInteractionCommandActionSchema2),
-  sessionGrant: pendingInteractionGrantablePermissionProfileSchema2.nullable()
+  actions: external_exports.array(pendingInteractionCommandActionSchema3),
+  sessionGrant: pendingInteractionGrantablePermissionProfileSchema3.nullable()
 });
-var pendingInteractionFileChangeApprovalSubjectSchema2 = external_exports.object({
+var pendingInteractionFileChangeApprovalSubjectSchema3 = external_exports.object({
   kind: external_exports.literal("file_change"),
   itemId: external_exports.string().min(1),
-  writeScope: pendingInteractionFileChangeWriteScopeSchema2.nullable(),
-  sessionGrant: pendingInteractionGrantablePermissionProfileSchema2.nullable()
+  writeScope: pendingInteractionFileChangeWriteScopeSchema3.nullable(),
+  sessionGrant: pendingInteractionGrantablePermissionProfileSchema3.nullable()
 });
-var pendingInteractionPermissionGrantApprovalSubjectSchema2 = external_exports.object({
+var pendingInteractionPermissionGrantApprovalSubjectSchema3 = external_exports.object({
   kind: external_exports.literal("permission_grant"),
   itemId: external_exports.string().min(1),
   toolName: external_exports.string().nullable(),
-  permissions: pendingInteractionGrantablePermissionProfileSchema2
+  permissions: pendingInteractionGrantablePermissionProfileSchema3
 });
-var pendingInteractionPlanApprovalSubjectSchema2 = external_exports.object({
+var pendingInteractionPlanApprovalSubjectSchema3 = external_exports.object({
   kind: external_exports.literal("plan"),
   itemId: external_exports.string().min(1),
   /** The plan body, as Markdown. */
@@ -34489,66 +39025,66 @@ var pendingInteractionPlanApprovalSubjectSchema2 = external_exports.object({
   /** Where the provider saved the plan, or null when it kept it in memory. */
   planFilePath: external_exports.string().min(1).nullable()
 });
-var pendingInteractionToolUseApprovalSubjectSchema2 = external_exports.object({
+var pendingInteractionToolUseApprovalSubjectSchema3 = external_exports.object({
   kind: external_exports.literal("tool_use"),
   itemId: external_exports.string().min(1),
   tool: external_exports.string().min(1),
-  presentation: threadEventItemPresentationSchema2
+  presentation: threadEventItemPresentationSchema3
 });
-var pendingInteractionApprovalSubjectSchema2 = external_exports.discriminatedUnion("kind", [
-  pendingInteractionCommandApprovalSubjectSchema2,
-  pendingInteractionFileChangeApprovalSubjectSchema2,
-  pendingInteractionPermissionGrantApprovalSubjectSchema2,
-  pendingInteractionPlanApprovalSubjectSchema2,
-  pendingInteractionToolUseApprovalSubjectSchema2
+var pendingInteractionApprovalSubjectSchema3 = external_exports.discriminatedUnion("kind", [
+  pendingInteractionCommandApprovalSubjectSchema3,
+  pendingInteractionFileChangeApprovalSubjectSchema3,
+  pendingInteractionPermissionGrantApprovalSubjectSchema3,
+  pendingInteractionPlanApprovalSubjectSchema3,
+  pendingInteractionToolUseApprovalSubjectSchema3
 ]);
-var approvalPendingInteractionPayloadSchema2 = external_exports.object({
+var approvalPendingInteractionPayloadSchema3 = external_exports.object({
   kind: external_exports.literal("approval"),
-  subject: pendingInteractionApprovalSubjectSchema2,
+  subject: pendingInteractionApprovalSubjectSchema3,
   reason: external_exports.string().nullable(),
-  availableDecisions: external_exports.array(pendingInteractionApprovalDecisionSchema2).min(1)
+  availableDecisions: external_exports.array(pendingInteractionApprovalDecisionSchema3).min(1)
 });
-var USER_QUESTION_MAX_QUESTIONS2 = 4;
-var USER_QUESTION_MAX_OPTIONS2 = 4;
-var USER_QUESTION_MAX_SELECTED2 = 4;
-var USER_QUESTION_MAX_FREE_TEXT_LENGTH2 = 4096;
-var pendingInteractionUserQuestionIdSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var USER_QUESTION_MAX_QUESTIONS3 = 4;
+var USER_QUESTION_MAX_OPTIONS3 = 4;
+var USER_QUESTION_MAX_SELECTED3 = 4;
+var USER_QUESTION_MAX_FREE_TEXT_LENGTH3 = 4096;
+var pendingInteractionUserQuestionIdSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question ids cannot be blank"
 });
-var pendingInteractionUserQuestionPromptSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var pendingInteractionUserQuestionPromptSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question prompts cannot be blank"
 });
-var pendingInteractionUserQuestionShortLabelSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var pendingInteractionUserQuestionShortLabelSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question short labels cannot be blank"
 });
-var pendingInteractionUserQuestionOptionValueSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var pendingInteractionUserQuestionOptionValueSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question option values cannot be blank"
 });
-var pendingInteractionUserQuestionOptionLabelSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var pendingInteractionUserQuestionOptionLabelSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question option labels cannot be blank"
 });
-var pendingInteractionUserQuestionOptionDescriptionSchema2 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
+var pendingInteractionUserQuestionOptionDescriptionSchema3 = external_exports.string().min(1).refine((value) => value.trim().length > 0, {
   message: "User question option descriptions cannot be blank"
 });
-var pendingInteractionUserQuestionFreeTextSchema2 = external_exports.string().min(1).max(
-  USER_QUESTION_MAX_FREE_TEXT_LENGTH2,
-  `User question free text cannot exceed ${USER_QUESTION_MAX_FREE_TEXT_LENGTH2} characters`
+var pendingInteractionUserQuestionFreeTextSchema3 = external_exports.string().min(1).max(
+  USER_QUESTION_MAX_FREE_TEXT_LENGTH3,
+  `User question free text cannot exceed ${USER_QUESTION_MAX_FREE_TEXT_LENGTH3} characters`
 ).refine((value) => value.trim().length > 0, {
   message: "User question free text cannot be blank"
 });
-var pendingInteractionUserQuestionOptionSchema2 = external_exports.object({
-  value: pendingInteractionUserQuestionOptionValueSchema2,
-  label: pendingInteractionUserQuestionOptionLabelSchema2,
-  description: pendingInteractionUserQuestionOptionDescriptionSchema2.optional()
+var pendingInteractionUserQuestionOptionSchema3 = external_exports.object({
+  value: pendingInteractionUserQuestionOptionValueSchema3,
+  label: pendingInteractionUserQuestionOptionLabelSchema3,
+  description: pendingInteractionUserQuestionOptionDescriptionSchema3.optional()
 });
-var pendingInteractionUserQuestionQuestionSchema2 = external_exports.object({
-  id: pendingInteractionUserQuestionIdSchema2,
-  prompt: pendingInteractionUserQuestionPromptSchema2,
-  shortLabel: pendingInteractionUserQuestionShortLabelSchema2.optional(),
+var pendingInteractionUserQuestionQuestionSchema3 = external_exports.object({
+  id: pendingInteractionUserQuestionIdSchema3,
+  prompt: pendingInteractionUserQuestionPromptSchema3,
+  shortLabel: pendingInteractionUserQuestionShortLabelSchema3.optional(),
   multiSelect: external_exports.boolean(),
-  options: external_exports.array(pendingInteractionUserQuestionOptionSchema2).max(
-    USER_QUESTION_MAX_OPTIONS2,
-    `User questions cannot include more than ${USER_QUESTION_MAX_OPTIONS2} options`
+  options: external_exports.array(pendingInteractionUserQuestionOptionSchema3).max(
+    USER_QUESTION_MAX_OPTIONS3,
+    `User questions cannot include more than ${USER_QUESTION_MAX_OPTIONS3} options`
   ).optional(),
   allowFreeText: external_exports.boolean()
 }).superRefine((question, context) => {
@@ -34571,11 +39107,11 @@ var pendingInteractionUserQuestionQuestionSchema2 = external_exports.object({
     path: ["options"]
   }
 );
-var userQuestionPendingInteractionPayloadSchema2 = external_exports.object({
+var userQuestionPendingInteractionPayloadSchema3 = external_exports.object({
   kind: external_exports.literal("user_question"),
-  questions: external_exports.array(pendingInteractionUserQuestionQuestionSchema2).min(1).max(
-    USER_QUESTION_MAX_QUESTIONS2,
-    `User questions cannot include more than ${USER_QUESTION_MAX_QUESTIONS2} questions`
+  questions: external_exports.array(pendingInteractionUserQuestionQuestionSchema3).min(1).max(
+    USER_QUESTION_MAX_QUESTIONS3,
+    `User questions cannot include more than ${USER_QUESTION_MAX_QUESTIONS3} questions`
   )
 }).superRefine((payload, context) => {
   const questionIds = /* @__PURE__ */ new Set();
@@ -34591,193 +39127,193 @@ var userQuestionPendingInteractionPayloadSchema2 = external_exports.object({
     questionIds.add(question.id);
   });
 });
-var pluginPendingInteractionPayloadSchema2 = external_exports.object({
+var pluginPendingInteractionPayloadSchema3 = external_exports.object({
   kind: external_exports.literal("plugin"),
-  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH2),
-  data: jsonValueSchema2
+  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH3),
+  data: jsonValueSchema3
 });
-var pluginExtensionInteractionRequestPayloadSchema2 = external_exports.object({
-  kind: extensionKindSchema2,
-  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH2),
-  data: jsonValueSchema2.refine(
-    (value) => jsonByteLength2(value) <= PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES2,
+var pluginExtensionInteractionRequestPayloadSchema3 = external_exports.object({
+  kind: extensionKindSchema3,
+  title: external_exports.string().trim().min(1).max(PLUGIN_INTERACTION_MAX_TITLE_LENGTH3),
+  data: jsonValueSchema3.refine(
+    (value) => jsonByteLength3(value) <= PLUGIN_INTERACTION_MAX_PAYLOAD_BYTES3,
     { message: "Plugin request data exceeds 64 KiB" }
   )
 });
-var interactionRequestPayloadSchema2 = external_exports.union([
-  userQuestionPendingInteractionPayloadSchema2,
-  pluginExtensionInteractionRequestPayloadSchema2
+var interactionRequestPayloadSchema3 = external_exports.union([
+  userQuestionPendingInteractionPayloadSchema3,
+  pluginExtensionInteractionRequestPayloadSchema3
 ]);
-var pendingInteractionPayloadSchema2 = external_exports.union([
-  approvalPendingInteractionPayloadSchema2,
-  userQuestionPendingInteractionPayloadSchema2,
-  pluginExtensionInteractionRequestPayloadSchema2
+var pendingInteractionPayloadSchema3 = external_exports.union([
+  approvalPendingInteractionPayloadSchema3,
+  userQuestionPendingInteractionPayloadSchema3,
+  pluginExtensionInteractionRequestPayloadSchema3
 ]);
-var approvalDecisionDiscriminatorError2 = "Invalid discriminator value. Expected 'allow_once' | 'allow_for_session' | 'deny'";
-var approvalPendingInteractionResolutionSchema2 = external_exports.discriminatedUnion(
+var approvalDecisionDiscriminatorError3 = "Invalid discriminator value. Expected 'allow_once' | 'allow_for_session' | 'deny'";
+var approvalPendingInteractionResolutionSchema3 = external_exports.discriminatedUnion(
   "decision",
   [
     external_exports.object({
       decision: external_exports.literal("allow_once"),
-      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema2.nullable()
+      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema3.nullable()
     }),
     external_exports.object({
       decision: external_exports.literal("allow_for_session"),
-      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema2.nullable()
+      grantedPermissions: pendingInteractionGrantedPermissionProfileSchema3.nullable()
     }),
     external_exports.object({
       decision: external_exports.literal("deny")
     })
   ],
-  approvalDecisionDiscriminatorError2
+  approvalDecisionDiscriminatorError3
 );
-var pendingInteractionUserAnswerSchema2 = external_exports.object({
+var pendingInteractionUserAnswerSchema3 = external_exports.object({
   selected: external_exports.array(external_exports.string().min(1)).max(
-    USER_QUESTION_MAX_SELECTED2,
-    `User question selected choices cannot exceed ${USER_QUESTION_MAX_SELECTED2}`
+    USER_QUESTION_MAX_SELECTED3,
+    `User question selected choices cannot exceed ${USER_QUESTION_MAX_SELECTED3}`
   ),
-  freeText: pendingInteractionUserQuestionFreeTextSchema2.optional()
+  freeText: pendingInteractionUserQuestionFreeTextSchema3.optional()
 });
-var userQuestionPendingInteractionResolutionSchema2 = external_exports.object({
+var userQuestionPendingInteractionResolutionSchema3 = external_exports.object({
   kind: external_exports.literal("user_answer"),
-  answers: external_exports.record(external_exports.string().min(1), pendingInteractionUserAnswerSchema2)
+  answers: external_exports.record(external_exports.string().min(1), pendingInteractionUserAnswerSchema3)
 });
-var pluginPendingInteractionResolutionSchema2 = external_exports.object({
+var pluginPendingInteractionResolutionSchema3 = external_exports.object({
   kind: external_exports.literal("plugin_submitted")
 });
-var pluginExtensionInteractionResolutionSchema2 = external_exports.object({
+var pluginExtensionInteractionResolutionSchema3 = external_exports.object({
   kind: external_exports.literal("request_answer"),
-  value: jsonValueSchema2
+  value: jsonValueSchema3
 });
-var pendingInteractionResolutionSchema2 = external_exports.union(
+var pendingInteractionResolutionSchema3 = external_exports.union(
   [
-    approvalPendingInteractionResolutionSchema2,
-    userQuestionPendingInteractionResolutionSchema2,
-    pluginPendingInteractionResolutionSchema2,
-    pluginExtensionInteractionResolutionSchema2
+    approvalPendingInteractionResolutionSchema3,
+    userQuestionPendingInteractionResolutionSchema3,
+    pluginPendingInteractionResolutionSchema3,
+    pluginExtensionInteractionResolutionSchema3
   ],
-  approvalDecisionDiscriminatorError2
+  approvalDecisionDiscriminatorError3
 );
-var approvalInteractionOutcomeSchema2 = external_exports.object({
-  payload: approvalPendingInteractionPayloadSchema2,
-  resolution: approvalPendingInteractionResolutionSchema2
+var approvalInteractionOutcomeSchema3 = external_exports.object({
+  payload: approvalPendingInteractionPayloadSchema3,
+  resolution: approvalPendingInteractionResolutionSchema3
 });
-var userQuestionInteractionOutcomeSchema2 = external_exports.object({
-  payload: userQuestionPendingInteractionPayloadSchema2,
-  resolution: userQuestionPendingInteractionResolutionSchema2
+var userQuestionInteractionOutcomeSchema3 = external_exports.object({
+  payload: userQuestionPendingInteractionPayloadSchema3,
+  resolution: userQuestionPendingInteractionResolutionSchema3
 });
-var pluginExtensionInteractionOutcomeSchema2 = external_exports.object({
-  payload: pluginExtensionInteractionRequestPayloadSchema2,
-  resolution: pluginExtensionInteractionResolutionSchema2
+var pluginExtensionInteractionOutcomeSchema3 = external_exports.object({
+  payload: pluginExtensionInteractionRequestPayloadSchema3,
+  resolution: pluginExtensionInteractionResolutionSchema3
 });
-var providerInteractionOutcomeSchema2 = external_exports.union([
-  approvalInteractionOutcomeSchema2,
-  userQuestionInteractionOutcomeSchema2,
-  pluginExtensionInteractionOutcomeSchema2
+var providerInteractionOutcomeSchema3 = external_exports.union([
+  approvalInteractionOutcomeSchema3,
+  userQuestionInteractionOutcomeSchema3,
+  pluginExtensionInteractionOutcomeSchema3
 ]);
-var pendingInteractionProviderOriginSchema2 = external_exports.object({
+var pendingInteractionProviderOriginSchema3 = external_exports.object({
   kind: external_exports.literal("provider"),
   providerId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
   providerRequestId: external_exports.string().min(1)
 });
-var pendingInteractionPluginOriginSchema2 = external_exports.object({
+var pendingInteractionPluginOriginSchema3 = external_exports.object({
   kind: external_exports.literal("plugin"),
   pluginId: external_exports.string().min(1),
   rendererId: external_exports.string().min(1)
 });
-var pendingInteractionCreateSchema2 = external_exports.object({
+var pendingInteractionCreateSchema3 = external_exports.object({
   threadId: external_exports.string().min(1),
   turnId: external_exports.string().min(1),
   providerId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
   providerRequestId: external_exports.string().min(1),
-  payload: pendingInteractionPayloadSchema2
+  payload: pendingInteractionPayloadSchema3
 });
-var pendingInteractionBaseSchema2 = external_exports.object({
+var pendingInteractionBaseSchema3 = external_exports.object({
   id: external_exports.string().min(1),
   threadId: external_exports.string().min(1),
-  status: pendingInteractionStatusSchema2,
+  status: pendingInteractionStatusSchema3,
   statusReason: external_exports.string().nullable(),
   createdAt: external_exports.number().int().nonnegative(),
   expiresAt: external_exports.number().int().nonnegative().nullable().optional(),
   resolvedAt: external_exports.number().int().nonnegative().nullable()
 });
-var providerPendingInteractionBaseSchema2 = pendingInteractionBaseSchema2.extend({
+var providerPendingInteractionBaseSchema3 = pendingInteractionBaseSchema3.extend({
   turnId: external_exports.string().min(1),
   providerId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
   providerRequestId: external_exports.string().min(1),
-  origin: pendingInteractionProviderOriginSchema2.optional()
+  origin: pendingInteractionProviderOriginSchema3.optional()
 });
-var approvalPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
-  payload: approvalPendingInteractionPayloadSchema2,
-  resolution: approvalPendingInteractionResolutionSchema2.nullable()
+var approvalPendingInteractionSchema3 = providerPendingInteractionBaseSchema3.extend({
+  payload: approvalPendingInteractionPayloadSchema3,
+  resolution: approvalPendingInteractionResolutionSchema3.nullable()
 });
-var userQuestionPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
-  payload: userQuestionPendingInteractionPayloadSchema2,
-  resolution: userQuestionPendingInteractionResolutionSchema2.nullable()
+var userQuestionPendingInteractionSchema3 = providerPendingInteractionBaseSchema3.extend({
+  payload: userQuestionPendingInteractionPayloadSchema3,
+  resolution: userQuestionPendingInteractionResolutionSchema3.nullable()
 });
-var pluginExtensionPendingInteractionSchema2 = providerPendingInteractionBaseSchema2.extend({
-  payload: pluginExtensionInteractionRequestPayloadSchema2,
-  resolution: pluginExtensionInteractionResolutionSchema2.nullable()
+var pluginExtensionPendingInteractionSchema3 = providerPendingInteractionBaseSchema3.extend({
+  payload: pluginExtensionInteractionRequestPayloadSchema3,
+  resolution: pluginExtensionInteractionResolutionSchema3.nullable()
 });
-var providerPendingInteractionSchema2 = external_exports.union([
-  approvalPendingInteractionSchema2,
-  userQuestionPendingInteractionSchema2,
-  pluginExtensionPendingInteractionSchema2
+var providerPendingInteractionSchema3 = external_exports.union([
+  approvalPendingInteractionSchema3,
+  userQuestionPendingInteractionSchema3,
+  pluginExtensionPendingInteractionSchema3
 ]);
-var pluginPendingInteractionSchema2 = pendingInteractionBaseSchema2.extend({
+var pluginPendingInteractionSchema3 = pendingInteractionBaseSchema3.extend({
   turnId: external_exports.string().min(1).nullable(),
-  origin: pendingInteractionPluginOriginSchema2,
-  payload: pluginPendingInteractionPayloadSchema2,
-  resolution: pluginPendingInteractionResolutionSchema2.nullable()
+  origin: pendingInteractionPluginOriginSchema3,
+  payload: pluginPendingInteractionPayloadSchema3,
+  resolution: pluginPendingInteractionResolutionSchema3.nullable()
 });
-var pendingInteractionSchema2 = external_exports.union([
-  providerPendingInteractionSchema2,
-  pluginPendingInteractionSchema2
+var pendingInteractionSchema3 = external_exports.union([
+  providerPendingInteractionSchema3,
+  pluginPendingInteractionSchema3
 ]);
-var interactionLifecycleRecordBaseSchema2 = external_exports.object({
+var interactionLifecycleRecordBaseSchema3 = external_exports.object({
   id: external_exports.string().min(1),
-  status: pendingInteractionStatusSchema2,
+  status: pendingInteractionStatusSchema3,
   statusReason: external_exports.string().nullable()
 });
-var interactionLifecycleProviderOriginSchema2 = external_exports.object({
+var interactionLifecycleProviderOriginSchema3 = external_exports.object({
   kind: external_exports.literal("provider"),
   providerId: external_exports.string().min(1),
   providerRequestId: external_exports.string().min(1)
 });
-var approvalInteractionLifecycleRecordPayloadSchema2 = approvalPendingInteractionPayloadSchema2.omit({ availableDecisions: true });
-var approvalInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
-  origin: interactionLifecycleProviderOriginSchema2,
-  payload: approvalInteractionLifecycleRecordPayloadSchema2,
-  resolution: approvalPendingInteractionResolutionSchema2.nullable()
+var approvalInteractionLifecycleRecordPayloadSchema3 = approvalPendingInteractionPayloadSchema3.omit({ availableDecisions: true });
+var approvalInteractionLifecycleSchema3 = interactionLifecycleRecordBaseSchema3.extend({
+  origin: interactionLifecycleProviderOriginSchema3,
+  payload: approvalInteractionLifecycleRecordPayloadSchema3,
+  resolution: approvalPendingInteractionResolutionSchema3.nullable()
 });
-var userQuestionInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
-  origin: interactionLifecycleProviderOriginSchema2,
-  payload: userQuestionPendingInteractionPayloadSchema2,
-  resolution: userQuestionPendingInteractionResolutionSchema2.nullable()
+var userQuestionInteractionLifecycleSchema3 = interactionLifecycleRecordBaseSchema3.extend({
+  origin: interactionLifecycleProviderOriginSchema3,
+  payload: userQuestionPendingInteractionPayloadSchema3,
+  resolution: userQuestionPendingInteractionResolutionSchema3.nullable()
 });
-var pluginInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
-  origin: pendingInteractionPluginOriginSchema2,
-  payload: pluginPendingInteractionPayloadSchema2.omit({ data: true }),
-  resolution: pluginPendingInteractionResolutionSchema2.nullable()
+var pluginInteractionLifecycleSchema3 = interactionLifecycleRecordBaseSchema3.extend({
+  origin: pendingInteractionPluginOriginSchema3,
+  payload: pluginPendingInteractionPayloadSchema3.omit({ data: true }),
+  resolution: pluginPendingInteractionResolutionSchema3.nullable()
 });
-var pluginExtensionInteractionLifecycleSchema2 = interactionLifecycleRecordBaseSchema2.extend({
-  origin: interactionLifecycleProviderOriginSchema2,
-  payload: pluginExtensionInteractionRequestPayloadSchema2.omit({
+var pluginExtensionInteractionLifecycleSchema3 = interactionLifecycleRecordBaseSchema3.extend({
+  origin: interactionLifecycleProviderOriginSchema3,
+  payload: pluginExtensionInteractionRequestPayloadSchema3.omit({
     data: true
   }),
-  resolution: pluginExtensionInteractionResolutionSchema2.omit({ value: true }).nullable()
+  resolution: pluginExtensionInteractionResolutionSchema3.omit({ value: true }).nullable()
 });
-var interactionLifecycleSchema2 = external_exports.union([
-  approvalInteractionLifecycleSchema2,
-  userQuestionInteractionLifecycleSchema2,
-  pluginInteractionLifecycleSchema2,
-  pluginExtensionInteractionLifecycleSchema2
+var interactionLifecycleSchema3 = external_exports.union([
+  approvalInteractionLifecycleSchema3,
+  userQuestionInteractionLifecycleSchema3,
+  pluginInteractionLifecycleSchema3,
+  pluginExtensionInteractionLifecycleSchema3
 ]);
-var clientTurnRequestIdSchema2 = external_exports.string().regex(/^creq_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
-var systemMessageKindValues2 = [
+var clientTurnRequestIdSchema3 = external_exports.string().regex(/^creq_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/u);
+var systemMessageKindValues3 = [
   "ownership-assigned",
   "ownership-removed",
   "child-needs-attention",
@@ -34787,8 +39323,8 @@ var systemMessageKindValues2 = [
   "child-outcome-batch",
   "unlabeled"
 ];
-var systemMessageKindSchema2 = external_exports.enum(systemMessageKindValues2);
-var systemMessageSubjectSchema2 = external_exports.discriminatedUnion("kind", [
+var systemMessageKindSchema3 = external_exports.enum(systemMessageKindValues3);
+var systemMessageSubjectSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("thread"),
     threadId: external_exports.string(),
@@ -34799,7 +39335,7 @@ var systemMessageSubjectSchema2 = external_exports.discriminatedUnion("kind", [
     count: external_exports.number()
   })
 ]);
-var systemEventTypeValues2 = [
+var systemEventTypeValues3 = [
   "client/thread/start",
   "client/turn/requested",
   "client/turn/rejected",
@@ -34822,10 +39358,10 @@ var systemEventTypeValues2 = [
   // only, with no current producer.
   "system/provider-turn-watchdog"
 ];
-var threadTurnInitiatorValues2 = ["user", "agent", "system"];
-var threadTurnInitiatorSchema2 = external_exports.enum(threadTurnInitiatorValues2);
-var turnRequestOptionsSchema2 = recordedThreadExecutionOptionsSchema2;
-var turnRequestTargetSchema2 = external_exports.discriminatedUnion("kind", [
+var threadTurnInitiatorValues3 = ["user", "agent", "system"];
+var threadTurnInitiatorSchema3 = external_exports.enum(threadTurnInitiatorValues3);
+var turnRequestOptionsSchema3 = recordedThreadExecutionOptionsSchema3;
+var turnRequestTargetSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("thread-start") }),
   external_exports.object({ kind: external_exports.literal("new-turn") }),
   external_exports.object({
@@ -34837,22 +39373,22 @@ var turnRequestTargetSchema2 = external_exports.discriminatedUnion("kind", [
     expectedTurnId: external_exports.string().nullable()
   })
 ]);
-var clientTurnLifecycleEventDataSchema2 = external_exports.object({
+var clientTurnLifecycleEventDataSchema3 = external_exports.object({
   direction: external_exports.literal("outbound"),
   source: external_exports.enum(["spawn", "tell"]),
-  initiator: threadTurnInitiatorSchema2,
+  initiator: threadTurnInitiatorSchema3,
   request: external_exports.object({
     method: external_exports.enum(["thread/start", "turn/start"]),
     params: external_exports.record(external_exports.string(), external_exports.unknown())
   })
 });
-var turnRequestEventDataSchema2 = external_exports.object({
+var turnRequestEventDataSchema3 = external_exports.object({
   direction: external_exports.literal("outbound"),
-  requestId: clientTurnRequestIdSchema2,
+  requestId: clientTurnRequestIdSchema3,
   /** Failed request resumed by a guarded system continuation, when present. */
-  continuationOfRequestId: clientTurnRequestIdSchema2.optional(),
+  continuationOfRequestId: clientTurnRequestIdSchema3.optional(),
   source: external_exports.enum(["spawn", "tell"]),
-  initiator: threadTurnInitiatorSchema2,
+  initiator: threadTurnInitiatorSchema3,
   // Non-null only when initiator === "agent". The invariant is enforced by
   // writer typings rather than a schema refine so legacy persisted events
   // (initiator: "agent", senderThreadId: null from before the field
@@ -34861,23 +39397,23 @@ var turnRequestEventDataSchema2 = external_exports.object({
   // Family-B system-message taxonomy fields. Optional at the persisted-event
   // level: legacy events (pre-taxonomy) lack them and must still parse. The
   // projection defaults absent values to `unlabeled` / `null`.
-  systemMessageKind: systemMessageKindSchema2.optional(),
-  systemMessageSubject: systemMessageSubjectSchema2.nullable().optional(),
-  input: external_exports.array(promptInputSchema2),
-  inputGroups: external_exports.array(external_exports.array(promptInputSchema2).min(1)).min(1).optional(),
-  target: turnRequestTargetSchema2,
+  systemMessageKind: systemMessageKindSchema3.optional(),
+  systemMessageSubject: systemMessageSubjectSchema3.nullable().optional(),
+  input: external_exports.array(promptInputSchema3),
+  inputGroups: external_exports.array(external_exports.array(promptInputSchema3).min(1)).min(1).optional(),
+  target: turnRequestTargetSchema3,
   request: external_exports.object({
     method: external_exports.enum(["thread/start", "turn/start"]),
     params: external_exports.record(external_exports.string(), external_exports.unknown())
   }),
-  execution: turnRequestOptionsSchema2
+  execution: turnRequestOptionsSchema3
 });
-var turnRequestRejectedEventDataSchema2 = external_exports.object({
-  requestId: clientTurnRequestIdSchema2,
+var turnRequestRejectedEventDataSchema3 = external_exports.object({
+  requestId: clientTurnRequestIdSchema3,
   reason: external_exports.string().min(1),
   message: external_exports.string().min(1)
 });
-var systemErrorEventDataSchema2 = external_exports.object({
+var systemErrorEventDataSchema3 = external_exports.object({
   code: external_exports.string().optional(),
   message: external_exports.string(),
   detail: external_exports.string().optional(),
@@ -34900,63 +39436,63 @@ var systemErrorEventDataSchema2 = external_exports.object({
     });
   }
 });
-var ownershipChangeOperationActionValues2 = [
+var ownershipChangeOperationActionValues3 = [
   "assign",
   "release",
   "transfer"
 ];
-var ownershipChangeOperationActionSchema2 = external_exports.enum(
-  ownershipChangeOperationActionValues2
+var ownershipChangeOperationActionSchema3 = external_exports.enum(
+  ownershipChangeOperationActionValues3
 );
-var ownershipChangeOperationMetadataSchema2 = external_exports.object({
-  action: ownershipChangeOperationActionSchema2,
+var ownershipChangeOperationMetadataSchema3 = external_exports.object({
+  action: ownershipChangeOperationActionSchema3,
   nextParentThreadId: external_exports.string().nullable(),
   nextParentThreadTitle: external_exports.string().nullable(),
   previousParentThreadId: external_exports.string().nullable(),
   previousParentThreadTitle: external_exports.string().nullable()
 });
-var systemOperationEventDataSchema2 = external_exports.object({
+var systemOperationEventDataSchema3 = external_exports.object({
   operation: external_exports.string(),
   status: external_exports.string(),
   message: external_exports.string(),
   operationId: external_exports.string(),
-  metadata: external_exports.record(external_exports.string(), jsonValueSchema2).optional()
+  metadata: external_exports.record(external_exports.string(), jsonValueSchema3).optional()
 });
-var systemInteractionLifecycleEventDataSchema2 = external_exports.object({
-  interaction: interactionLifecycleSchema2
+var systemInteractionLifecycleEventDataSchema3 = external_exports.object({
+  interaction: interactionLifecycleSchema3
 });
-var systemPermissionGrantLifecycleEventDataSchema2 = external_exports.object({
+var systemPermissionGrantLifecycleEventDataSchema3 = external_exports.object({
   interactionId: external_exports.string(),
   providerId: external_exports.string(),
   providerRequestId: external_exports.string(),
-  status: pendingInteractionStatusSchema2,
-  resolution: approvalPendingInteractionResolutionSchema2.nullable().default(null),
+  status: pendingInteractionStatusSchema3,
+  resolution: approvalPendingInteractionResolutionSchema3.nullable().default(null),
   statusReason: external_exports.string().nullable().default(null),
-  subject: pendingInteractionPermissionGrantApprovalSubjectSchema2
+  subject: pendingInteractionPermissionGrantApprovalSubjectSchema3
 });
-var systemUserQuestionLifecycleEventDataSchema2 = external_exports.object({
+var systemUserQuestionLifecycleEventDataSchema3 = external_exports.object({
   interactionId: external_exports.string(),
   providerId: external_exports.string(),
   providerRequestId: external_exports.string(),
-  status: pendingInteractionStatusSchema2,
-  resolution: userQuestionPendingInteractionResolutionSchema2.nullable().default(null),
+  status: pendingInteractionStatusSchema3,
+  resolution: userQuestionPendingInteractionResolutionSchema3.nullable().default(null),
   statusReason: external_exports.string().nullable().default(null),
-  payload: userQuestionPendingInteractionPayloadSchema2
+  payload: userQuestionPendingInteractionPayloadSchema3
 });
-var systemThreadInterruptedReasonValues2 = [
+var systemThreadInterruptedReasonValues3 = [
   "manual-stop",
   "host-daemon-restarted",
   // Legacy persisted watchdog interruption; retained for read/replay only,
   // with no current producer.
   "provider-turn-idle"
 ];
-var systemThreadInterruptedReasonSchema2 = external_exports.enum(
-  systemThreadInterruptedReasonValues2
+var systemThreadInterruptedReasonSchema3 = external_exports.enum(
+  systemThreadInterruptedReasonValues3
 );
-var systemThreadInterruptedEventDataSchema2 = external_exports.object({
-  reason: systemThreadInterruptedReasonSchema2
+var systemThreadInterruptedEventDataSchema3 = external_exports.object({
+  reason: systemThreadInterruptedReasonSchema3
 });
-var provisioningTranscriptEntrySchema2 = external_exports.object({
+var provisioningTranscriptEntrySchema3 = external_exports.object({
   type: external_exports.enum(["step", "output"]),
   key: external_exports.string(),
   text: external_exports.string(),
@@ -34964,27 +39500,27 @@ var provisioningTranscriptEntrySchema2 = external_exports.object({
   status: external_exports.enum(["started", "completed", "failed"]).optional(),
   metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
 });
-var systemThreadProvisioningStatusValues2 = [
+var systemThreadProvisioningStatusValues3 = [
   "active",
   "completed",
   "failed",
   "cancelled"
 ];
-var systemThreadProvisioningStatusSchema2 = external_exports.enum(
-  systemThreadProvisioningStatusValues2
+var systemThreadProvisioningStatusSchema3 = external_exports.enum(
+  systemThreadProvisioningStatusValues3
 );
-var systemThreadProvisioningEventDataSchema2 = external_exports.object({
+var systemThreadProvisioningEventDataSchema3 = external_exports.object({
   provisioningId: external_exports.string(),
-  status: systemThreadProvisioningStatusSchema2,
+  status: systemThreadProvisioningStatusSchema3,
   environmentId: external_exports.string(),
-  entries: external_exports.array(provisioningTranscriptEntrySchema2)
+  entries: external_exports.array(provisioningTranscriptEntrySchema3)
 });
-var systemLegacyUserMessageEventDataSchema2 = external_exports.object({
+var systemLegacyUserMessageEventDataSchema3 = external_exports.object({
   text: external_exports.string(),
   toolCallId: external_exports.string().optional(),
   turnId: external_exports.string().optional()
 });
-var systemProviderTurnWatchdogEventDataSchema2 = external_exports.object({
+var systemProviderTurnWatchdogEventDataSchema3 = external_exports.object({
   reason: external_exports.literal("provider-turn-idle"),
   thresholdMs: external_exports.number().int().positive(),
   elapsedMs: external_exports.number().int().nonnegative(),
@@ -35002,21 +39538,21 @@ var systemProviderTurnWatchdogEventDataSchema2 = external_exports.object({
   providerThreadId: external_exports.string().min(1).nullable(),
   firedAt: external_exports.number().int().nonnegative()
 });
-var threadEventScopeKindValues2 = ["thread", "turn"];
-var threadEventScopeKindSchema2 = external_exports.enum(threadEventScopeKindValues2);
-var threadEventScopeSchema2 = external_exports.discriminatedUnion("kind", [
+var threadEventScopeKindValues3 = ["thread", "turn"];
+var threadEventScopeKindSchema3 = external_exports.enum(threadEventScopeKindValues3);
+var threadEventScopeSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("thread") }),
   external_exports.object({ kind: external_exports.literal("turn"), turnId: external_exports.string().min(1) })
 ]);
-var threadEventScopePolicyValues2 = [
+var threadEventScopePolicyValues3 = [
   "thread",
   "turn",
   "thread-or-turn"
 ];
-var threadEventScopePolicySchema2 = external_exports.enum(
-  threadEventScopePolicyValues2
+var threadEventScopePolicySchema3 = external_exports.enum(
+  threadEventScopePolicyValues3
 );
-var threadEventScopeDefinitionByType2 = {
+var threadEventScopeDefinitionByType3 = {
   "thread/started": {
     policy: "thread",
     rationale: "Thread lifecycle event; it creates the thread timeline itself."
@@ -35140,43 +39676,43 @@ var threadEventScopeDefinitionByType2 = {
     rationale: "Legacy persisted watchdog diagnostics are decoded for old timelines only; there is no current producer."
   }
 };
-function getThreadEventScopePolicyDefinitionEntries2() {
-  return Object.entries(threadEventScopeDefinitionByType2).map(
+function getThreadEventScopePolicyDefinitionEntries3() {
+  return Object.entries(threadEventScopeDefinitionByType3).map(
     ([type, definition]) => ({
       type,
       definition
     })
   );
 }
-function getThreadEventTypesForScopePolicy2(policy) {
-  return getThreadEventScopePolicyDefinitionEntries2().filter((entry) => entry.definition.policy === policy).map((entry) => entry.type);
+function getThreadEventTypesForScopePolicy3(policy) {
+  return getThreadEventScopePolicyDefinitionEntries3().filter((entry) => entry.definition.policy === policy).map((entry) => entry.type);
 }
-function buildThreadEventScopePolicyByType2() {
+function buildThreadEventScopePolicyByType3() {
   const policies = {};
-  for (const entry of getThreadEventScopePolicyDefinitionEntries2()) {
+  for (const entry of getThreadEventScopePolicyDefinitionEntries3()) {
     policies[entry.type] = entry.definition.policy;
   }
   return policies;
 }
-function buildThreadScopeRationaleByType2() {
+function buildThreadScopeRationaleByType3() {
   const rationales = {};
-  for (const entry of getThreadEventScopePolicyDefinitionEntries2()) {
+  for (const entry of getThreadEventScopePolicyDefinitionEntries3()) {
     if (entry.definition.rationale) {
       rationales[entry.type] = entry.definition.rationale;
     }
   }
   return rationales;
 }
-var turnOnlyThreadEventTypes2 = getThreadEventTypesForScopePolicy2("turn");
-var threadOnlyThreadEventTypes2 = getThreadEventTypesForScopePolicy2("thread");
-var threadOrTurnThreadEventTypes2 = getThreadEventTypesForScopePolicy2("thread-or-turn");
-var threadEventScopePolicyByType2 = buildThreadEventScopePolicyByType2();
-var threadScopeRationaleByType2 = buildThreadScopeRationaleByType2();
-function getThreadEventScopeTurnId2(scope) {
+var turnOnlyThreadEventTypes3 = getThreadEventTypesForScopePolicy3("turn");
+var threadOnlyThreadEventTypes3 = getThreadEventTypesForScopePolicy3("thread");
+var threadOrTurnThreadEventTypes3 = getThreadEventTypesForScopePolicy3("thread-or-turn");
+var threadEventScopePolicyByType3 = buildThreadEventScopePolicyByType3();
+var threadScopeRationaleByType3 = buildThreadScopeRationaleByType3();
+function getThreadEventScopeTurnId3(scope) {
   return scope.kind === "turn" ? scope.turnId : void 0;
 }
-function validateThreadEventScope2(args) {
-  const policy = threadEventScopePolicyByType2[args.type];
+function validateThreadEventScope3(args) {
+  const policy = threadEventScopePolicyByType3[args.type];
   if (policy === "thread-or-turn") {
     return { valid: true };
   }
@@ -35188,34 +39724,34 @@ function validateThreadEventScope2(args) {
   }
   return { valid: true };
 }
-var threadTimelineGoalStatusSchema2 = external_exports.enum([
+var threadTimelineGoalStatusSchema3 = external_exports.enum([
   "active",
   "paused",
   "budgetLimited",
   "complete"
 ]);
-var threadTimelineGoalSchema2 = external_exports.object({
+var threadTimelineGoalSchema3 = external_exports.object({
   sourceSeq: external_exports.number().int().nonnegative(),
   updatedAt: external_exports.number(),
   objective: external_exports.string(),
-  status: threadTimelineGoalStatusSchema2,
+  status: threadTimelineGoalStatusSchema3,
   tokenBudget: external_exports.number().nullable(),
   tokensUsed: external_exports.number(),
   timeUsedSeconds: external_exports.number()
 });
-var threadEventItemStatusSchema2 = external_exports.enum([
+var threadEventItemStatusSchema3 = external_exports.enum([
   "pending",
   "completed",
   "failed",
   "interrupted"
 ]);
-var threadEventItemApprovalStatusSchema2 = external_exports.enum(["waiting_for_approval", "denied"]).nullable();
-var threadEventTurnStatusSchema2 = external_exports.enum([
+var threadEventItemApprovalStatusSchema3 = external_exports.enum(["waiting_for_approval", "denied"]).nullable();
+var threadEventTurnStatusSchema3 = external_exports.enum([
   "completed",
   "failed",
   "interrupted"
 ]);
-var providerErrorCategoryValues2 = [
+var providerErrorCategoryValues3 = [
   "active-turn-not-steerable",
   "bad-request",
   "connection-failed",
@@ -35236,166 +39772,166 @@ var providerErrorCategoryValues2 = [
   "unauthorized",
   "unknown"
 ];
-var providerErrorCategorySchema2 = external_exports.enum(providerErrorCategoryValues2);
-var providerErrorInfoSchema2 = external_exports.object({
-  category: providerErrorCategorySchema2,
+var providerErrorCategorySchema3 = external_exports.enum(providerErrorCategoryValues3);
+var providerErrorInfoSchema3 = external_exports.object({
+  category: providerErrorCategorySchema3,
   providerCode: external_exports.string().nullable(),
   httpStatusCode: external_exports.number().nullable()
 });
-var providerRateLimitStatusSchema2 = external_exports.enum([
+var providerRateLimitStatusSchema3 = external_exports.enum([
   "allowed",
   "warning",
   "blocked",
   "unknown"
 ]);
-var providerRateLimitWindowSchema2 = external_exports.object({
+var providerRateLimitWindowSchema3 = external_exports.object({
   /** Opaque provider-issued key. New provider windows must not break parsing. */
   providerKey: external_exports.string().min(1).nullable(),
   label: external_exports.string().min(1).nullable(),
-  status: providerRateLimitStatusSchema2,
+  status: providerRateLimitStatusSchema3,
   resetsAtMs: external_exports.number().int().nonnegative().nullable()
 });
-var providerRateLimitStateSchema2 = external_exports.object({
+var providerRateLimitStateSchema3 = external_exports.object({
   providerId: external_exports.string().min(1),
-  status: providerRateLimitStatusSchema2,
+  status: providerRateLimitStatusSchema3,
   kind: external_exports.enum(["subscription-window", "credits", "spend-control", "unknown"]),
-  windows: external_exports.array(providerRateLimitWindowSchema2),
+  windows: external_exports.array(providerRateLimitWindowSchema3),
   reachedReason: external_exports.string().min(1).nullable(),
   overageStatus: external_exports.enum(["allowed", "warning", "rejected", "unavailable"]).nullable(),
   overageReason: external_exports.string().min(1).nullable()
 });
-var threadEventFileChangeKindSchema2 = external_exports.enum(["add", "delete", "update"]);
-var threadEventFileChangeSchema2 = external_exports.object({
+var threadEventFileChangeKindSchema3 = external_exports.enum(["add", "delete", "update"]);
+var threadEventFileChangeSchema3 = external_exports.object({
   path: external_exports.string(),
-  kind: threadEventFileChangeKindSchema2,
+  kind: threadEventFileChangeKindSchema3,
   movePath: external_exports.string().optional(),
   diff: external_exports.string().optional()
 });
-var threadEventPlanStepStatusSchema2 = external_exports.enum([
+var threadEventPlanStepStatusSchema3 = external_exports.enum([
   "pending",
   "active",
   "completed",
   "failed"
 ]);
-var threadEventPlanStepSchema2 = external_exports.object({
+var threadEventPlanStepSchema3 = external_exports.object({
   step: external_exports.string(),
-  status: threadEventPlanStepStatusSchema2.optional()
+  status: threadEventPlanStepStatusSchema3.optional()
 });
-var itemPresentationField2 = {
-  presentation: threadEventItemPresentationSchema2.optional()
+var itemPresentationField3 = {
+  presentation: threadEventItemPresentationSchema3.optional()
 };
-var threadEventWebSearchItemSchema2 = external_exports.object({
+var threadEventWebSearchItemSchema3 = external_exports.object({
   type: external_exports.literal("webSearch"),
   id: external_exports.string(),
   queries: external_exports.array(external_exports.string()).min(1),
   resultText: external_exports.string().nullable(),
-  ...itemPresentationField2,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventWebFetchItemSchema2 = external_exports.object({
+var threadEventWebFetchItemSchema3 = external_exports.object({
   type: external_exports.literal("webFetch"),
   id: external_exports.string(),
   url: external_exports.string(),
   prompt: external_exports.string().nullable(),
   pattern: external_exports.string().nullable(),
   resultText: external_exports.string().nullable(),
-  ...itemPresentationField2,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventImageViewItemSchema2 = external_exports.object({
+var threadEventImageViewItemSchema3 = external_exports.object({
   type: external_exports.literal("imageView"),
   id: external_exports.string(),
   path: external_exports.string(),
-  ...itemPresentationField2,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventFileReadItemSchema2 = external_exports.object({
+var threadEventFileReadItemSchema3 = external_exports.object({
   type: external_exports.literal("fileRead"),
   id: external_exports.string(),
   path: external_exports.string(),
   cmd: external_exports.string().optional(),
-  status: threadEventItemStatusSchema2,
-  ...itemPresentationField2,
+  status: threadEventItemStatusSchema3,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventSearchModeSchema2 = external_exports.enum(["content", "path", "list"]);
-var threadEventSearchItemSchema2 = external_exports.object({
+var threadEventSearchModeSchema3 = external_exports.enum(["content", "path", "list"]);
+var threadEventSearchItemSchema3 = external_exports.object({
   type: external_exports.literal("search"),
   id: external_exports.string(),
-  mode: threadEventSearchModeSchema2,
+  mode: threadEventSearchModeSchema3,
   query: external_exports.string(),
   path: external_exports.string().optional(),
   cmd: external_exports.string().optional(),
-  status: threadEventItemStatusSchema2,
-  ...itemPresentationField2,
+  status: threadEventItemStatusSchema3,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventDelegationItemSchema2 = external_exports.object({
+var threadEventDelegationItemSchema3 = external_exports.object({
   type: external_exports.literal("delegation"),
   id: external_exports.string(),
   childRef: external_exports.string().min(1),
   /** Human label for the delegated work (the child's description). */
   label: external_exports.string(),
-  status: threadEventItemStatusSchema2,
+  status: threadEventItemStatusSchema3,
   background: external_exports.boolean(),
   /** Terminal summary from the child; absent while it runs. */
   summary: external_exports.string().optional(),
-  ...itemPresentationField2,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventPlanStepsItemSchema2 = external_exports.object({
+var threadEventPlanStepsItemSchema3 = external_exports.object({
   type: external_exports.literal("planSteps"),
   id: external_exports.string(),
-  steps: external_exports.array(threadEventPlanStepSchema2),
+  steps: external_exports.array(threadEventPlanStepSchema3),
   explanation: external_exports.string().optional(),
-  status: threadEventItemStatusSchema2,
-  ...itemPresentationField2,
+  status: threadEventItemStatusSchema3,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventExtensionItemSchema2 = external_exports.object({
+var threadEventExtensionItemSchema3 = external_exports.object({
   type: external_exports.literal("extension"),
   id: external_exports.string(),
-  kind: extensionKindSchema2,
-  payload: jsonValueSchema2,
-  status: threadEventItemStatusSchema2,
-  presentation: threadEventItemPresentationSchema2,
+  kind: extensionKindSchema3,
+  payload: jsonValueSchema3,
+  status: threadEventItemStatusSchema3,
+  presentation: threadEventItemPresentationSchema3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventTextTruncationSchema2 = external_exports.object({
+var threadEventTextTruncationSchema3 = external_exports.object({
   originalLength: external_exports.number(),
   retainedHeadLength: external_exports.number(),
   retainedTailLength: external_exports.number(),
   truncatedAt: external_exports.number()
 });
-var threadEventItemTruncationSchema2 = external_exports.object({
-  aggregatedOutput: threadEventTextTruncationSchema2.optional(),
-  result: threadEventTextTruncationSchema2.optional(),
-  resultText: threadEventTextTruncationSchema2.optional()
+var threadEventItemTruncationSchema3 = external_exports.object({
+  aggregatedOutput: threadEventTextTruncationSchema3.optional(),
+  result: threadEventTextTruncationSchema3.optional(),
+  resultText: threadEventTextTruncationSchema3.optional()
 });
-var threadEventUserContentSchema2 = external_exports.discriminatedUnion("type", [
+var threadEventUserContentSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({ type: external_exports.literal("text"), text: external_exports.string() }),
   external_exports.object({ type: external_exports.literal("image"), url: external_exports.string() }),
   external_exports.object({ type: external_exports.literal("localImage"), path: external_exports.string() }),
   external_exports.object({ type: external_exports.literal("localFile"), path: external_exports.string() })
 ]);
-var threadEventTokenUsageBreakdownSchema2 = external_exports.object({
+var threadEventTokenUsageBreakdownSchema3 = external_exports.object({
   totalTokens: external_exports.number(),
   inputTokens: external_exports.number(),
   cachedInputTokens: external_exports.number(),
   outputTokens: external_exports.number(),
   reasoningOutputTokens: external_exports.number()
 });
-var threadEventContextWindowUsageSchema2 = external_exports.object({
+var threadEventContextWindowUsageSchema3 = external_exports.object({
   usedTokens: external_exports.number().nullable(),
   modelContextWindow: external_exports.number().nullable(),
   estimated: external_exports.boolean()
 });
-var threadEventTokenUsageSchema2 = external_exports.object({
-  total: threadEventTokenUsageBreakdownSchema2,
-  last: threadEventTokenUsageBreakdownSchema2,
+var threadEventTokenUsageSchema3 = external_exports.object({
+  total: threadEventTokenUsageBreakdownSchema3,
+  last: threadEventTokenUsageBreakdownSchema3,
   modelContextWindow: external_exports.number().nullable()
 });
-var threadEventWarningCategorySchema2 = external_exports.enum([
+var threadEventWarningCategorySchema3 = external_exports.enum([
   "deprecation",
   "config",
   "general",
@@ -35405,22 +39941,22 @@ var threadEventWarningCategorySchema2 = external_exports.enum([
    */
   "compaction-skipped"
 ]);
-var providerRawEventSchema2 = external_exports.object({
+var providerRawEventSchema3 = external_exports.object({
   jsonrpc: external_exports.literal("2.0"),
   id: external_exports.union([external_exports.string(), external_exports.number()]).optional(),
   method: external_exports.string(),
-  params: jsonValueSchema2.optional()
+  params: jsonValueSchema3.optional()
 });
-var providerUnhandledEventSchema2 = external_exports.object({
+var providerUnhandledEventSchema3 = external_exports.object({
   type: external_exports.literal("provider/unhandled"),
   threadId: external_exports.string(),
   providerThreadId: external_exports.string(),
   providerId: external_exports.string(),
   rawType: external_exports.string(),
-  rawEvent: providerRawEventSchema2,
+  rawEvent: providerRawEventSchema3,
   parentToolCallId: external_exports.string().optional()
 });
-var toolCallProgressEventSchema2 = external_exports.object({
+var toolCallProgressEventSchema3 = external_exports.object({
   type: external_exports.literal("item/toolCall/progress"),
   threadId: external_exports.string(),
   providerThreadId: external_exports.string(),
@@ -35428,7 +39964,7 @@ var toolCallProgressEventSchema2 = external_exports.object({
   message: external_exports.string().optional(),
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventBackgroundTaskItemSchema2 = external_exports.object({
+var threadEventBackgroundTaskItemSchema3 = external_exports.object({
   type: external_exports.literal("backgroundTask"),
   id: external_exports.string(),
   /**
@@ -35442,37 +39978,37 @@ var threadEventBackgroundTaskItemSchema2 = external_exports.object({
   /** Raw SDK task discriminant (e.g. "local_workflow"); "unknown" when the provider omitted it. */
   taskType: external_exports.string(),
   description: external_exports.string(),
-  status: threadEventItemStatusSchema2,
-  taskStatus: backgroundTaskStatusSchema2,
+  status: threadEventItemStatusSchema3,
+  taskStatus: backgroundTaskStatusSchema3,
   /** Ambient/housekeeping task; consumers hide it from the inline transcript. */
   skipTranscript: external_exports.boolean(),
   /** meta.name of the workflow script; only present for workflow tasks. */
   workflowName: external_exports.string().optional(),
   /** Merged workflow tree; absent until the provider reports progress records. */
-  workflow: workflowProgressSnapshotSchema2.optional(),
+  workflow: workflowProgressSnapshotSchema3.optional(),
   /** Absent until the provider reports usage. */
-  usage: backgroundTaskUsageSchema2.optional(),
+  usage: backgroundTaskUsageSchema3.optional(),
   /** Terminal summary from the provider; absent while the task runs. */
   summary: external_exports.string().optional(),
   error: external_exports.string().optional(),
   outputFile: external_exports.string().optional(),
-  ...itemPresentationField2,
+  ...itemPresentationField3,
   parentToolCallId: external_exports.string().optional()
 });
-var threadEventItemSchema2 = external_exports.discriminatedUnion("type", [
+var threadEventItemSchema3 = external_exports.discriminatedUnion("type", [
   // bb authors user messages itself, so they carry no bridge presentation.
   external_exports.object({
     type: external_exports.literal("userMessage"),
     id: external_exports.string(),
-    content: external_exports.array(threadEventUserContentSchema2),
-    clientRequestId: clientTurnRequestIdSchema2.optional(),
+    content: external_exports.array(threadEventUserContentSchema3),
+    clientRequestId: clientTurnRequestIdSchema3.optional(),
     parentToolCallId: external_exports.string().optional()
   }).strict(),
   external_exports.object({
     type: external_exports.literal("agentMessage"),
     id: external_exports.string(),
     text: external_exports.string(),
-    ...itemPresentationField2,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
   external_exports.object({
@@ -35480,8 +40016,8 @@ var threadEventItemSchema2 = external_exports.discriminatedUnion("type", [
     id: external_exports.string(),
     command: external_exports.string(),
     cwd: external_exports.string(),
-    status: threadEventItemStatusSchema2,
-    approvalStatus: threadEventItemApprovalStatusSchema2,
+    status: threadEventItemStatusSchema3,
+    approvalStatus: threadEventItemApprovalStatusSchema3,
     /**
      * Omitted when the process produced no stdout/stderr. Adapters should omit
      * this field instead of emitting an empty string placeholder.
@@ -35489,40 +40025,40 @@ var threadEventItemSchema2 = external_exports.discriminatedUnion("type", [
     aggregatedOutput: external_exports.string().optional(),
     exitCode: external_exports.number().optional(),
     durationMs: external_exports.number().optional(),
-    truncation: threadEventItemTruncationSchema2.optional(),
-    ...itemPresentationField2,
+    truncation: threadEventItemTruncationSchema3.optional(),
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
   external_exports.object({
     type: external_exports.literal("fileChange"),
     id: external_exports.string(),
-    changes: external_exports.array(threadEventFileChangeSchema2),
-    status: threadEventItemStatusSchema2,
-    approvalStatus: threadEventItemApprovalStatusSchema2,
-    ...itemPresentationField2,
+    changes: external_exports.array(threadEventFileChangeSchema3),
+    status: threadEventItemStatusSchema3,
+    approvalStatus: threadEventItemApprovalStatusSchema3,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
-  threadEventWebSearchItemSchema2,
-  threadEventWebFetchItemSchema2,
-  threadEventImageViewItemSchema2,
-  threadEventFileReadItemSchema2,
-  threadEventSearchItemSchema2,
+  threadEventWebSearchItemSchema3,
+  threadEventWebFetchItemSchema3,
+  threadEventImageViewItemSchema3,
+  threadEventFileReadItemSchema3,
+  threadEventSearchItemSchema3,
   external_exports.object({
     type: external_exports.literal("toolCall"),
     id: external_exports.string(),
     server: external_exports.string().optional(),
     tool: external_exports.string(),
     arguments: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
-    status: threadEventItemStatusSchema2,
+    status: threadEventItemStatusSchema3,
     result: external_exports.unknown().optional(),
     error: external_exports.string().optional(),
     durationMs: external_exports.number().optional(),
-    truncation: threadEventItemTruncationSchema2.optional(),
+    truncation: threadEventItemTruncationSchema3.optional(),
     /**
      * The escape hatch for tools with no core kind: the bridge says how the
      * row reads (label, glyph, headline, suppression).
      */
-    ...itemPresentationField2,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
   external_exports.object({
@@ -35530,28 +40066,28 @@ var threadEventItemSchema2 = external_exports.discriminatedUnion("type", [
     id: external_exports.string(),
     summary: external_exports.array(external_exports.string()),
     content: external_exports.array(external_exports.string()),
-    ...itemPresentationField2,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
   external_exports.object({
     type: external_exports.literal("plan"),
     id: external_exports.string(),
     text: external_exports.string(),
-    ...itemPresentationField2,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
-  threadEventPlanStepsItemSchema2,
+  threadEventPlanStepsItemSchema3,
   external_exports.object({
     type: external_exports.literal("contextCompaction"),
     id: external_exports.string(),
-    ...itemPresentationField2,
+    ...itemPresentationField3,
     parentToolCallId: external_exports.string().optional()
   }),
-  threadEventBackgroundTaskItemSchema2,
-  threadEventDelegationItemSchema2,
-  threadEventExtensionItemSchema2
+  threadEventBackgroundTaskItemSchema3,
+  threadEventDelegationItemSchema3,
+  threadEventExtensionItemSchema3
 ]);
-var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
+var unscopedProviderEventSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("thread/started"),
     threadId: external_exports.string()
@@ -35573,7 +40109,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     // Server reconciliation can synthesize interrupted completions when the
     // original provider thread id was never persisted.
     providerThreadId: external_exports.string().nullable(),
-    status: threadEventTurnStatusSchema2,
+    status: threadEventTurnStatusSchema3,
     error: external_exports.object({ message: external_exports.string() }).optional(),
     /** Provider-native point through which a replacement branch should retain history. */
     providerCheckpointId: external_exports.string().min(1).optional()
@@ -35582,8 +40118,8 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("turn/input/accepted"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    clientRequestId: clientTurnRequestIdSchema2,
-    scope: threadEventScopeSchema2
+    clientRequestId: clientTurnRequestIdSchema3,
+    scope: threadEventScopeSchema3
   }).strict(),
   external_exports.object({
     type: external_exports.literal("thread/name/updated"),
@@ -35606,7 +40142,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
     objective: external_exports.string(),
-    status: threadTimelineGoalStatusSchema2,
+    status: threadTimelineGoalStatusSchema3,
     tokenBudget: external_exports.number().nullable(),
     tokensUsed: external_exports.number(),
     timeUsedSeconds: external_exports.number()
@@ -35620,13 +40156,13 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("item/started"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventItemSchema2
+    item: threadEventItemSchema3
   }),
   external_exports.object({
     type: external_exports.literal("item/completed"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventItemSchema2
+    item: threadEventItemSchema3
   }),
   external_exports.object({
     type: external_exports.literal("item/agentMessage/delta"),
@@ -35689,7 +40225,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     message: external_exports.string().optional(),
     parentToolCallId: external_exports.string().optional()
   }),
-  toolCallProgressEventSchema2,
+  toolCallProgressEventSchema3,
   /**
    * Superseding state snapshot for an in-flight background task. Thread-scoped
    * (not turn-scoped) because tasks outlive their spawning turn: late events
@@ -35701,7 +40237,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("item/backgroundTask/progress"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventBackgroundTaskItemSchema2
+    item: threadEventBackgroundTaskItemSchema3
   }),
   /**
    * Terminal state for a background task, carrying the full final item
@@ -35712,7 +40248,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("item/backgroundTask/completed"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventBackgroundTaskItemSchema2
+    item: threadEventBackgroundTaskItemSchema3
   }),
   /**
    * Superseding snapshot for an in-flight background delegation (`background:
@@ -35725,7 +40261,7 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("item/delegation/progress"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventDelegationItemSchema2
+    item: threadEventDelegationItemSchema3
   }),
   /**
    * Terminal state for a background delegation, carrying the full final item.
@@ -35737,25 +40273,25 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("item/delegation/completed"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    item: threadEventDelegationItemSchema2
+    item: threadEventDelegationItemSchema3
   }),
   external_exports.object({
     type: external_exports.literal("thread/tokenUsage/updated"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    tokenUsage: threadEventTokenUsageSchema2
+    tokenUsage: threadEventTokenUsageSchema3
   }),
   external_exports.object({
     type: external_exports.literal("thread/contextWindowUsage/updated"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    contextWindowUsage: threadEventContextWindowUsageSchema2
+    contextWindowUsage: threadEventContextWindowUsageSchema3
   }),
   external_exports.object({
     type: external_exports.literal("turn/plan/updated"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    plan: external_exports.array(threadEventPlanStepSchema2),
+    plan: external_exports.array(threadEventPlanStepSchema3),
     explanation: external_exports.string().optional()
   }),
   external_exports.object({
@@ -35771,13 +40307,13 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     message: external_exports.string(),
     detail: external_exports.string().optional(),
     willRetry: external_exports.boolean().optional(),
-    errorInfo: providerErrorInfoSchema2.optional()
+    errorInfo: providerErrorInfoSchema3.optional()
   }),
   external_exports.object({
     type: external_exports.literal("provider/rateLimits/updated"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    rateLimits: providerRateLimitStateSchema2
+    rateLimits: providerRateLimitStateSchema3
   }),
   /**
    * Plugin-declared thread state (grammar v3): a `"<pluginId>/<name>"` kind
@@ -35793,14 +40329,14 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     type: external_exports.literal("thread/extensionState/updated"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    kind: extensionKindSchema2,
-    payload: jsonValueSchema2
+    kind: extensionKindSchema3,
+    payload: jsonValueSchema3
   }),
   external_exports.object({
     type: external_exports.literal("provider/warning"),
     threadId: external_exports.string(),
     providerThreadId: external_exports.string(),
-    category: threadEventWarningCategorySchema2,
+    category: threadEventWarningCategorySchema3,
     summary: external_exports.string().optional(),
     details: external_exports.string().optional()
   }),
@@ -35813,99 +40349,99 @@ var unscopedProviderEventSchema2 = external_exports.discriminatedUnion("type", [
     reason: external_exports.enum(["refusal", "provider"]),
     message: external_exports.string()
   }),
-  providerUnhandledEventSchema2
+  providerUnhandledEventSchema3
 ]);
-var scopedEventDataSchema2 = external_exports.object({
-  scope: threadEventScopeSchema2
+var scopedEventDataSchema3 = external_exports.object({
+  scope: threadEventScopeSchema3
 });
-var providerEventSchema2 = unscopedProviderEventSchema2.and(
-  scopedEventDataSchema2
+var providerEventSchema3 = unscopedProviderEventSchema3.and(
+  scopedEventDataSchema3
 );
-var providerEventTypeValues2 = unscopedProviderEventSchema2.options.map(
+var providerEventTypeValues3 = unscopedProviderEventSchema3.options.map(
   (option) => option.shape.type.value
 );
-var unscopedSystemEventSchema2 = external_exports.discriminatedUnion("type", [
+var unscopedSystemEventSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("client/thread/start"),
     threadId: external_exports.string()
-  }).merge(clientTurnLifecycleEventDataSchema2),
+  }).merge(clientTurnLifecycleEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("client/turn/requested"),
     threadId: external_exports.string()
-  }).merge(turnRequestEventDataSchema2),
+  }).merge(turnRequestEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("client/turn/rejected"),
     threadId: external_exports.string()
-  }).merge(turnRequestRejectedEventDataSchema2),
+  }).merge(turnRequestRejectedEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("client/turn/start"),
     threadId: external_exports.string()
-  }).merge(clientTurnLifecycleEventDataSchema2),
+  }).merge(clientTurnLifecycleEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/error"),
     threadId: external_exports.string()
-  }).merge(systemErrorEventDataSchema2),
+  }).merge(systemErrorEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/manager/user_message"),
     threadId: external_exports.string()
-  }).merge(systemLegacyUserMessageEventDataSchema2),
+  }).merge(systemLegacyUserMessageEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/thread/interrupted"),
     threadId: external_exports.string()
-  }).merge(systemThreadInterruptedEventDataSchema2),
+  }).merge(systemThreadInterruptedEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/operation"),
     threadId: external_exports.string()
-  }).merge(systemOperationEventDataSchema2),
+  }).merge(systemOperationEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/interaction/lifecycle"),
     threadId: external_exports.string()
-  }).merge(systemInteractionLifecycleEventDataSchema2),
+  }).merge(systemInteractionLifecycleEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/permissionGrant/lifecycle"),
     threadId: external_exports.string()
-  }).merge(systemPermissionGrantLifecycleEventDataSchema2),
+  }).merge(systemPermissionGrantLifecycleEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/userQuestion/lifecycle"),
     threadId: external_exports.string()
-  }).merge(systemUserQuestionLifecycleEventDataSchema2),
+  }).merge(systemUserQuestionLifecycleEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/thread-provisioning"),
     threadId: external_exports.string()
-  }).merge(systemThreadProvisioningEventDataSchema2),
+  }).merge(systemThreadProvisioningEventDataSchema3),
   external_exports.object({
     type: external_exports.literal("system/provider-turn-watchdog"),
     threadId: external_exports.string()
-  }).merge(systemProviderTurnWatchdogEventDataSchema2)
+  }).merge(systemProviderTurnWatchdogEventDataSchema3)
 ]);
-var systemEventSchema2 = unscopedSystemEventSchema2.and(scopedEventDataSchema2);
-var legacyClientRequestKey2 = ["clientRequest", "Sequence"].join("");
-function isEventPropertyBag2(value) {
+var systemEventSchema3 = unscopedSystemEventSchema3.and(scopedEventDataSchema3);
+var legacyClientRequestKey3 = ["clientRequest", "Sequence"].join("");
+function isEventPropertyBag3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-var rejectLegacyClientRequestSequenceSchema2 = external_exports.unknown().superRefine((value, ctx) => {
-  if (!isEventPropertyBag2(value)) {
+var rejectLegacyClientRequestSequenceSchema3 = external_exports.unknown().superRefine((value, ctx) => {
+  if (!isEventPropertyBag3(value)) {
     return;
   }
-  if (Object.hasOwn(value, legacyClientRequestKey2)) {
+  if (Object.hasOwn(value, legacyClientRequestKey3)) {
     ctx.addIssue({
       code: external_exports.ZodIssueCode.custom,
       message: "legacy request sequence field is no longer accepted",
-      path: [legacyClientRequestKey2]
+      path: [legacyClientRequestKey3]
     });
   }
   const item = value.item;
-  if (isEventPropertyBag2(item) && item.type === "userMessage" && Object.hasOwn(item, legacyClientRequestKey2)) {
+  if (isEventPropertyBag3(item) && item.type === "userMessage" && Object.hasOwn(item, legacyClientRequestKey3)) {
     ctx.addIssue({
       code: external_exports.ZodIssueCode.custom,
       message: "legacy user-message request sequence field is no longer accepted",
-      path: ["item", legacyClientRequestKey2]
+      path: ["item", legacyClientRequestKey3]
     });
   }
 });
-var threadEventSchema2 = rejectLegacyClientRequestSequenceSchema2.pipe(
-  external_exports.union([providerEventSchema2, systemEventSchema2]).superRefine((event, ctx) => {
-    const result = validateThreadEventScope2({
+var threadEventSchema3 = rejectLegacyClientRequestSequenceSchema3.pipe(
+  external_exports.union([providerEventSchema3, systemEventSchema3]).superRefine((event, ctx) => {
+    const result = validateThreadEventScope3({
       type: event.type,
       scope: event.scope
     });
@@ -35919,16 +40455,16 @@ var threadEventSchema2 = rejectLegacyClientRequestSequenceSchema2.pipe(
     }
   })
 );
-var threadEventTypeValues2 = [
-  ...providerEventTypeValues2,
-  ...systemEventTypeValues2
+var threadEventTypeValues3 = [
+  ...providerEventTypeValues3,
+  ...systemEventTypeValues3
 ];
-var threadEventTypeSet2 = new Set(threadEventTypeValues2);
-var threadEventTypeSchema2 = external_exports.string().refine(
-  (value) => threadEventTypeSet2.has(value),
+var threadEventTypeSet3 = new Set(threadEventTypeValues3);
+var threadEventTypeSchema3 = external_exports.string().refine(
+  (value) => threadEventTypeSet3.has(value),
   "Invalid thread event type"
 );
-var THREAD_CHANGE_KINDS2 = [
+var THREAD_CHANGE_KINDS3 = [
   "thread-created",
   "thread-deleted",
   "events-appended",
@@ -35946,7 +40482,7 @@ var THREAD_CHANGE_KINDS2 = [
   "tabs-changed",
   "terminals-changed"
 ];
-var PROJECT_CHANGE_KINDS2 = [
+var PROJECT_CHANGE_KINDS3 = [
   "project-created",
   "project-updated",
   "project-deleted",
@@ -35954,7 +40490,7 @@ var PROJECT_CHANGE_KINDS2 = [
   "threads-changed",
   "project-order-changed"
 ];
-var ENVIRONMENT_CHANGE_KINDS2 = [
+var ENVIRONMENT_CHANGE_KINDS3 = [
   "environment-created",
   "environment-deleted",
   "metadata-changed",
@@ -35963,20 +40499,20 @@ var ENVIRONMENT_CHANGE_KINDS2 = [
   "git-refs-changed",
   "thread-storage-changed"
 ];
-var HOST_CHANGE_KINDS2 = [
+var HOST_CHANGE_KINDS3 = [
   "host-connected",
   "host-disconnected"
 ];
-var SYSTEM_CHANGE_KINDS2 = [
+var SYSTEM_CHANGE_KINDS3 = [
   "config-changed",
   "plugins-changed"
 ];
-var threadChangeKindSchema2 = external_exports.enum(THREAD_CHANGE_KINDS2);
-var projectChangeKindSchema2 = external_exports.enum(PROJECT_CHANGE_KINDS2);
-var environmentChangeKindSchema2 = external_exports.enum(ENVIRONMENT_CHANGE_KINDS2);
-var hostChangeKindSchema2 = external_exports.enum(HOST_CHANGE_KINDS2);
-var systemChangeKindSchema2 = external_exports.enum(SYSTEM_CHANGE_KINDS2);
-var realtimeSubscriptionTargetSchema2 = external_exports.discriminatedUnion("kind", [
+var threadChangeKindSchema3 = external_exports.enum(THREAD_CHANGE_KINDS3);
+var projectChangeKindSchema3 = external_exports.enum(PROJECT_CHANGE_KINDS3);
+var environmentChangeKindSchema3 = external_exports.enum(ENVIRONMENT_CHANGE_KINDS3);
+var hostChangeKindSchema3 = external_exports.enum(HOST_CHANGE_KINDS3);
+var systemChangeKindSchema3 = external_exports.enum(SYSTEM_CHANGE_KINDS3);
+var realtimeSubscriptionTargetSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("thread-detail"),
     threadId: external_exports.string().min(1)
@@ -36009,198 +40545,198 @@ var realtimeSubscriptionTargetSchema2 = external_exports.discriminatedUnion("kin
     kind: external_exports.literal("system")
   }).strict()
 ]);
-var subscribeMessageSchema2 = external_exports.object({
+var subscribeMessageSchema3 = external_exports.object({
   type: external_exports.literal("subscribe"),
-  target: realtimeSubscriptionTargetSchema2
+  target: realtimeSubscriptionTargetSchema3
 });
-var unsubscribeMessageSchema2 = external_exports.object({
+var unsubscribeMessageSchema3 = external_exports.object({
   type: external_exports.literal("unsubscribe"),
-  target: realtimeSubscriptionTargetSchema2
+  target: realtimeSubscriptionTargetSchema3
 });
-var pingMessageSchema2 = external_exports.object({
+var pingMessageSchema3 = external_exports.object({
   type: external_exports.literal("ping")
 });
-var clientMessageSchema2 = external_exports.discriminatedUnion("type", [
-  subscribeMessageSchema2,
-  unsubscribeMessageSchema2,
-  pingMessageSchema2
+var clientMessageSchema3 = external_exports.discriminatedUnion("type", [
+  subscribeMessageSchema3,
+  unsubscribeMessageSchema3,
+  pingMessageSchema3
 ]);
-var pongMessageSchema2 = external_exports.object({
+var pongMessageSchema3 = external_exports.object({
   type: external_exports.literal("pong")
 }).strict();
-var pongMessageLenientSchema2 = external_exports.object({
+var pongMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("pong")
 });
-var threadChangeMetadataSchema2 = external_exports.object({
+var threadChangeMetadataSchema3 = external_exports.object({
   backgroundActivityChanged: external_exports.boolean().optional(),
-  eventTypes: external_exports.array(threadEventTypeSchema2).readonly().optional(),
+  eventTypes: external_exports.array(threadEventTypeSchema3).readonly().optional(),
   hasPendingInteraction: external_exports.boolean().optional(),
   projectId: external_exports.string().optional()
 }).strict();
-var threadChangedMessageSchema2 = external_exports.object({
+var threadChangedMessageSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("thread"),
   id: external_exports.string().optional(),
-  metadata: threadChangeMetadataSchema2.optional(),
-  changes: external_exports.array(threadChangeKindSchema2).readonly()
+  metadata: threadChangeMetadataSchema3.optional(),
+  changes: external_exports.array(threadChangeKindSchema3).readonly()
 }).strict();
-var projectChangedMessageSchema2 = external_exports.object({
+var projectChangedMessageSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("project"),
   id: external_exports.string().optional(),
-  changes: external_exports.array(projectChangeKindSchema2).readonly()
+  changes: external_exports.array(projectChangeKindSchema3).readonly()
 }).strict();
-var environmentChangedMessageSchema2 = external_exports.object({
+var environmentChangedMessageSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("environment"),
   id: external_exports.string().optional(),
-  changes: external_exports.array(environmentChangeKindSchema2).readonly()
+  changes: external_exports.array(environmentChangeKindSchema3).readonly()
 }).strict();
-var hostChangedMessageSchema2 = external_exports.object({
+var hostChangedMessageSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("host"),
   id: external_exports.string().optional(),
-  changes: external_exports.array(hostChangeKindSchema2).readonly()
+  changes: external_exports.array(hostChangeKindSchema3).readonly()
 }).strict();
-var systemChangedMessageSchema2 = external_exports.object({
+var systemChangedMessageSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("system"),
-  changes: external_exports.array(systemChangeKindSchema2).readonly()
+  changes: external_exports.array(systemChangeKindSchema3).readonly()
 }).strict();
-var changedMessageSchema2 = external_exports.discriminatedUnion("entity", [
-  threadChangedMessageSchema2,
-  projectChangedMessageSchema2,
-  environmentChangedMessageSchema2,
-  hostChangedMessageSchema2,
-  systemChangedMessageSchema2
+var changedMessageSchema3 = external_exports.discriminatedUnion("entity", [
+  threadChangedMessageSchema3,
+  projectChangedMessageSchema3,
+  environmentChangedMessageSchema3,
+  hostChangedMessageSchema3,
+  systemChangedMessageSchema3
 ]);
-function lenientKinds2(kinds) {
+function lenientKinds3(kinds) {
   const known = new Set(kinds);
   return external_exports.array(external_exports.string()).transform(
     (values) => values.filter((value) => known.has(value))
   );
 }
-var knownThreadEventTypes2 = new Set(
-  threadEventTypeValues2
+var knownThreadEventTypes3 = new Set(
+  threadEventTypeValues3
 );
-var threadChangeMetadataLenientSchema2 = external_exports.object({
+var threadChangeMetadataLenientSchema3 = external_exports.object({
   backgroundActivityChanged: external_exports.boolean().optional(),
   eventTypes: external_exports.array(external_exports.string()).transform(
     (values) => values.filter(
-      (value) => knownThreadEventTypes2.has(value)
+      (value) => knownThreadEventTypes3.has(value)
     )
   ).optional(),
   hasPendingInteraction: external_exports.boolean().optional(),
   projectId: external_exports.string().optional()
 });
-var threadChangedMessageLenientSchema2 = external_exports.object({
+var threadChangedMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("thread"),
   id: external_exports.string().optional(),
-  metadata: threadChangeMetadataLenientSchema2.optional(),
-  changes: lenientKinds2(THREAD_CHANGE_KINDS2)
+  metadata: threadChangeMetadataLenientSchema3.optional(),
+  changes: lenientKinds3(THREAD_CHANGE_KINDS3)
 });
-var projectChangedMessageLenientSchema2 = external_exports.object({
+var projectChangedMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("project"),
   id: external_exports.string().optional(),
-  changes: lenientKinds2(PROJECT_CHANGE_KINDS2)
+  changes: lenientKinds3(PROJECT_CHANGE_KINDS3)
 });
-var environmentChangedMessageLenientSchema2 = external_exports.object({
+var environmentChangedMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("environment"),
   id: external_exports.string().optional(),
-  changes: lenientKinds2(ENVIRONMENT_CHANGE_KINDS2)
+  changes: lenientKinds3(ENVIRONMENT_CHANGE_KINDS3)
 });
-var hostChangedMessageLenientSchema2 = external_exports.object({
+var hostChangedMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("host"),
   id: external_exports.string().optional(),
-  changes: lenientKinds2(HOST_CHANGE_KINDS2)
+  changes: lenientKinds3(HOST_CHANGE_KINDS3)
 });
-var systemChangedMessageLenientSchema2 = external_exports.object({
+var systemChangedMessageLenientSchema3 = external_exports.object({
   type: external_exports.literal("changed"),
   entity: external_exports.literal("system"),
-  changes: lenientKinds2(SYSTEM_CHANGE_KINDS2)
+  changes: lenientKinds3(SYSTEM_CHANGE_KINDS3)
 });
-var changedMessageLenientSchema2 = external_exports.discriminatedUnion("entity", [
-  threadChangedMessageLenientSchema2,
-  projectChangedMessageLenientSchema2,
-  environmentChangedMessageLenientSchema2,
-  hostChangedMessageLenientSchema2,
-  systemChangedMessageLenientSchema2
+var changedMessageLenientSchema3 = external_exports.discriminatedUnion("entity", [
+  threadChangedMessageLenientSchema3,
+  projectChangedMessageLenientSchema3,
+  environmentChangedMessageLenientSchema3,
+  hostChangedMessageLenientSchema3,
+  systemChangedMessageLenientSchema3
 ]);
-var claudeTaskToolNameValues2 = [
+var claudeTaskToolNameValues3 = [
   "TaskCreate",
   "TaskGet",
   "TaskList",
   "TaskUpdate"
 ];
-var claudeTaskToolNameSchema2 = external_exports.enum(claudeTaskToolNameValues2);
-var claudeTaskStatusValues2 = [
+var claudeTaskToolNameSchema3 = external_exports.enum(claudeTaskToolNameValues3);
+var claudeTaskStatusValues3 = [
   "pending",
   "in_progress",
   "completed"
 ];
-var claudeTaskStatusSchema2 = external_exports.enum(claudeTaskStatusValues2);
-var claudeTaskUpdateStatusValues2 = [
-  ...claudeTaskStatusValues2,
+var claudeTaskStatusSchema3 = external_exports.enum(claudeTaskStatusValues3);
+var claudeTaskUpdateStatusValues3 = [
+  ...claudeTaskStatusValues3,
   "deleted"
 ];
-var claudeTaskUpdateStatusSchema2 = external_exports.enum(
-  claudeTaskUpdateStatusValues2
+var claudeTaskUpdateStatusSchema3 = external_exports.enum(
+  claudeTaskUpdateStatusValues3
 );
-var claudeTaskListStatusValues2 = [
-  ...claudeTaskStatusValues2,
+var claudeTaskListStatusValues3 = [
+  ...claudeTaskStatusValues3,
   "deleted"
 ];
-var claudeTaskListStatusSchema2 = external_exports.enum(claudeTaskListStatusValues2);
-var claudeTaskCreateArgsSchema2 = external_exports.object({
+var claudeTaskListStatusSchema3 = external_exports.enum(claudeTaskListStatusValues3);
+var claudeTaskCreateArgsSchema3 = external_exports.object({
   activeForm: external_exports.string().optional(),
   subject: external_exports.string()
 }).passthrough();
-var claudeTaskGetArgsSchema2 = external_exports.object({
+var claudeTaskGetArgsSchema3 = external_exports.object({
   taskId: external_exports.string()
 }).passthrough();
-var claudeTaskUpdateArgsSchema2 = external_exports.object({
+var claudeTaskUpdateArgsSchema3 = external_exports.object({
   activeForm: external_exports.string().optional(),
-  status: claudeTaskUpdateStatusSchema2.optional(),
+  status: claudeTaskUpdateStatusSchema3.optional(),
   subject: external_exports.string().optional(),
   taskId: external_exports.string()
 }).passthrough();
-var claudeTaskCreateOutputSchema2 = external_exports.object({
+var claudeTaskCreateOutputSchema3 = external_exports.object({
   task: external_exports.object({
     id: external_exports.string(),
     subject: external_exports.string()
   }).passthrough()
 }).passthrough();
-var claudeTaskGetOutputTaskSchema2 = external_exports.object({
+var claudeTaskGetOutputTaskSchema3 = external_exports.object({
   id: external_exports.string(),
-  status: claudeTaskStatusSchema2,
+  status: claudeTaskStatusSchema3,
   subject: external_exports.string()
 }).passthrough();
-var claudeTaskGetOutputSchema2 = external_exports.object({
-  task: claudeTaskGetOutputTaskSchema2.nullable()
+var claudeTaskGetOutputSchema3 = external_exports.object({
+  task: claudeTaskGetOutputTaskSchema3.nullable()
 }).passthrough();
-var claudeTaskUpdateOutputSchema2 = external_exports.object({
+var claudeTaskUpdateOutputSchema3 = external_exports.object({
   success: external_exports.boolean(),
   taskId: external_exports.string()
 }).passthrough();
-var claudeTaskListItemSchema2 = external_exports.object({
+var claudeTaskListItemSchema3 = external_exports.object({
   id: external_exports.string(),
-  status: claudeTaskListStatusSchema2,
+  status: claudeTaskListStatusSchema3,
   subject: external_exports.string()
 }).passthrough();
-var claudeTaskListOutputSchema2 = external_exports.object({
+var claudeTaskListOutputSchema3 = external_exports.object({
   tasks: external_exports.array(external_exports.unknown())
 }).passthrough();
-var claudeTaskToolOutputSchema2 = external_exports.union([
-  claudeTaskCreateOutputSchema2,
-  claudeTaskGetOutputSchema2,
-  claudeTaskListOutputSchema2,
-  claudeTaskUpdateOutputSchema2
+var claudeTaskToolOutputSchema3 = external_exports.union([
+  claudeTaskCreateOutputSchema3,
+  claudeTaskGetOutputSchema3,
+  claudeTaskListOutputSchema3,
+  claudeTaskUpdateOutputSchema3
 ]);
-var environmentStatusValues2 = [
+var environmentStatusValues3 = [
   "provisioning",
   "ready",
   "retiring",
@@ -36208,29 +40744,29 @@ var environmentStatusValues2 = [
   "destroying",
   "destroyed"
 ];
-var environmentStatusSchema2 = external_exports.enum(environmentStatusValues2);
-var WORKSPACE_PROVISION_TYPES2 = [
+var environmentStatusSchema3 = external_exports.enum(environmentStatusValues3);
+var WORKSPACE_PROVISION_TYPES3 = [
   "unmanaged",
   "managed-worktree",
   "personal"
 ];
-var workspaceProvisionTypeSchema2 = external_exports.enum(WORKSPACE_PROVISION_TYPES2);
-var environmentWorkspaceDisplayKindValues2 = [
+var workspaceProvisionTypeSchema3 = external_exports.enum(WORKSPACE_PROVISION_TYPES3);
+var environmentWorkspaceDisplayKindValues3 = [
   "managed-worktree",
   "unmanaged-worktree",
   "other"
 ];
-var environmentWorkspaceDisplayKindSchema2 = external_exports.enum(
-  environmentWorkspaceDisplayKindValues2
+var environmentWorkspaceDisplayKindSchema3 = external_exports.enum(
+  environmentWorkspaceDisplayKindValues3
 );
-var discoveredWorkspacePropertiesSchema2 = external_exports.object({
+var discoveredWorkspacePropertiesSchema3 = external_exports.object({
   path: external_exports.string().min(1),
   isGitRepo: external_exports.boolean(),
   isWorktree: external_exports.boolean(),
   branchName: external_exports.string().nullable(),
   defaultBranch: external_exports.string().nullable()
 });
-var environmentSchema2 = external_exports.object({
+var environmentSchema3 = external_exports.object({
   id: external_exports.string(),
   name: external_exports.string().nullable(),
   projectId: external_exports.string(),
@@ -36239,23 +40775,23 @@ var environmentSchema2 = external_exports.object({
   managed: external_exports.boolean(),
   isGitRepo: external_exports.boolean(),
   isWorktree: external_exports.boolean(),
-  workspaceProvisionType: workspaceProvisionTypeSchema2,
+  workspaceProvisionType: workspaceProvisionTypeSchema3,
   branchName: external_exports.string().nullable(),
   baseBranch: external_exports.string().nullable(),
   defaultBranch: external_exports.string().nullable(),
   mergeBaseBranch: external_exports.string().nullable(),
-  status: environmentStatusSchema2,
+  status: environmentStatusSchema3,
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var experimentKeys2 = [
+var experimentKeys3 = [
   "claudeCodeMockCliTraffic",
   "newOnboarding",
   "providerSessionReaping"
 ];
-var experimentKeySchema2 = external_exports.enum(experimentKeys2);
-var experimentsSchema2 = external_exports.record(experimentKeySchema2, external_exports.boolean());
-var featureFlagsSchema2 = external_exports.object({
+var experimentKeySchema3 = external_exports.enum(experimentKeys3);
+var experimentsSchema3 = external_exports.record(experimentKeySchema3, external_exports.boolean());
+var featureFlagsSchema3 = external_exports.object({
   placeholder: external_exports.boolean(),
   /**
    * Max events a single thread-timeline window may span.
@@ -36271,9 +40807,9 @@ var featureFlagsSchema2 = external_exports.object({
    */
   timelineWindowEventBudget: external_exports.number().int().positive()
 });
-var gitBranchForbiddenCharacterPattern2 = /[\u0000-\u001f\u007f\\:~^?*\[]/u;
-var gitBranchWhitespacePattern2 = /[ \t]/u;
-var gitReservedBranchNames2 = /* @__PURE__ */ new Set([
+var gitBranchForbiddenCharacterPattern3 = /[\u0000-\u001f\u007f\\:~^?*\[]/u;
+var gitBranchWhitespacePattern3 = /[ \t]/u;
+var gitReservedBranchNames3 = /* @__PURE__ */ new Set([
   "AUTO_MERGE",
   "BISECT_HEAD",
   "CHERRY_PICK_HEAD",
@@ -36283,14 +40819,14 @@ var gitReservedBranchNames2 = /* @__PURE__ */ new Set([
   "ORIG_HEAD",
   "REVERT_HEAD"
 ]);
-function isValidGitBranchName2(name) {
+function isValidGitBranchName3(name) {
   const components = name.split("/");
-  return name.length > 0 && name.trim().length > 0 && !name.startsWith("-") && !name.startsWith("/") && name !== "@" && !gitReservedBranchNames2.has(name) && !gitBranchForbiddenCharacterPattern2.test(name) && !gitBranchWhitespacePattern2.test(name) && !name.includes("..") && !name.includes("@{") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".") && components.every(
+  return name.length > 0 && name.trim().length > 0 && !name.startsWith("-") && !name.startsWith("/") && name !== "@" && !gitReservedBranchNames3.has(name) && !gitBranchForbiddenCharacterPattern3.test(name) && !gitBranchWhitespacePattern3.test(name) && !name.includes("..") && !name.includes("@{") && !name.includes("//") && !name.endsWith("/") && !name.endsWith(".") && components.every(
     (component) => component.length > 0 && !component.startsWith(".") && !component.endsWith(".lock")
   );
 }
-var gitBranchNameSchema2 = external_exports.string().refine(isValidGitBranchName2, { message: "Invalid git branch name" });
-var gitCheckoutRefSchema2 = external_exports.discriminatedUnion("kind", [
+var gitBranchNameSchema3 = external_exports.string().refine(isValidGitBranchName3, { message: "Invalid git branch name" });
+var gitCheckoutRefSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("branch"),
     branchName: external_exports.string().min(1),
@@ -36309,7 +40845,7 @@ var gitCheckoutRefSchema2 = external_exports.discriminatedUnion("kind", [
     reason: external_exports.string().min(1)
   })
 ]);
-var workspaceGitOperationSchema2 = external_exports.discriminatedUnion("kind", [
+var workspaceGitOperationSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("none") }),
   external_exports.object({
     kind: external_exports.literal("merge"),
@@ -36333,26 +40869,26 @@ var workspaceGitOperationSchema2 = external_exports.discriminatedUnion("kind", [
     hasConflicts: external_exports.boolean()
   })
 ]);
-var gitBranchRefClassificationSchema2 = external_exports.object({
+var gitBranchRefClassificationSchema3 = external_exports.object({
   name: external_exports.string().min(1),
   kind: external_exports.enum(["local", "remote", "missing"])
 });
-var defaultBranchRelationSchema2 = external_exports.enum([
+var defaultBranchRelationSchema3 = external_exports.enum([
   "equal",
   "local-behind",
   "local-ahead",
   "diverged",
   "unknown"
 ]);
-var projectSourceCheckoutSchema2 = external_exports.object({
+var projectSourceCheckoutSchema3 = external_exports.object({
   /** Local branches under refs/heads, safe for checkout and write targets. */
   branches: external_exports.array(external_exports.string()),
   branchesTruncated: external_exports.boolean(),
-  checkout: gitCheckoutRefSchema2,
+  checkout: gitCheckoutRefSchema3,
   defaultBranch: external_exports.string().min(1).nullable(),
-  defaultBranchRelation: defaultBranchRelationSchema2.nullable(),
+  defaultBranchRelation: defaultBranchRelationSchema3.nullable(),
   hasUncommittedChanges: external_exports.boolean(),
-  operation: workspaceGitOperationSchema2,
+  operation: workspaceGitOperationSchema3,
   originDefaultBranch: external_exports.string().min(1).nullable(),
   /** Remote-tracking branches under refs/remotes, for base/diff selection. */
   remoteBranches: external_exports.array(external_exports.string()),
@@ -36362,28 +40898,28 @@ var projectSourceCheckoutSchema2 = external_exports.object({
    * list pagination so callers can validate selected refs even when they are
    * not present in the current page.
    */
-  selectedBranch: gitBranchRefClassificationSchema2.nullable()
+  selectedBranch: gitBranchRefClassificationSchema3.nullable()
 });
 var FILE_LIST_QUERY_MAX_LENGTH = 256;
 var FILE_LIST_LIMIT_MAX = 1e4;
 var BRANCH_LIST_QUERY_MAX_LENGTH = 256;
 var BRANCH_LIST_LIMIT_MAX = 1e3;
-var hostTypeValues2 = ["persistent"];
-var hostTypeSchema2 = external_exports.enum(hostTypeValues2);
-var hostStatusValues2 = ["connected", "disconnected"];
-var hostStatusSchema2 = external_exports.enum(hostStatusValues2);
-var hostSchema2 = external_exports.object({
+var hostTypeValues3 = ["persistent"];
+var hostTypeSchema3 = external_exports.enum(hostTypeValues3);
+var hostStatusValues3 = ["connected", "disconnected"];
+var hostStatusSchema3 = external_exports.enum(hostStatusValues3);
+var hostSchema3 = external_exports.object({
   id: external_exports.string(),
   name: external_exports.string(),
-  type: hostTypeSchema2,
-  status: hostStatusSchema2,
+  type: hostTypeSchema3,
+  status: hostStatusSchema3,
   /**
    * Permission ceiling for work that runs on this machine. Threads resolve
    * down to this mode, so a sandbox machine can stay at "full" while a
    * personal laptop refuses to go above "accept-edits". Only an owner session
    * changes it; machine credentials cannot (see the hosts routes).
    */
-  maxPermissionMode: permissionModeSchema2,
+  maxPermissionMode: permissionModeSchema3,
   lastSeenAt: external_exports.number().nullable(),
   lastRejectedProtocolVersion: external_exports.number().int().positive().nullable(),
   /** True for the co-started local daemon. It cannot be removed. */
@@ -36410,7 +40946,7 @@ var hostSchema2 = external_exports.object({
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-function isAbsoluteProviderSkillRootPath2(value) {
+function isAbsoluteProviderSkillRootPath3(value) {
   if (value.length === 0) {
     return false;
   }
@@ -36422,32 +40958,32 @@ function isAbsoluteProviderSkillRootPath2(value) {
   }
   return rest.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 }
-function isRelativeProviderSkillRootPath2(value) {
+function isRelativeProviderSkillRootPath3(value) {
   if (value.length === 0) {
     return false;
   }
   const normalized = value.replaceAll("\\", "/");
   return !normalized.startsWith("/") && !/^[a-zA-Z]:\//u.test(normalized) && normalized.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
 }
-var PROVIDER_NATIVE_ROOTS_MAX2 = 32;
-var PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN2 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}:$/u;
-var nativeRootNamePrefixSchema2 = external_exports.string().refine(
-  (value) => value === "" || PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN2.test(value),
+var PROVIDER_NATIVE_ROOTS_MAX3 = 32;
+var PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN3 = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}:$/u;
+var nativeRootNamePrefixSchema3 = external_exports.string().refine(
+  (value) => value === "" || PROVIDER_NATIVE_ROOT_NAME_PREFIX_PATTERN3.test(value),
   "A root name prefix is a plugin-name-like token ending in ':'"
 );
-var nativeRootManifestPathSchema2 = external_exports.string().min(1).refine(
-  isRelativeProviderSkillRootPath2,
+var nativeRootManifestPathSchema3 = external_exports.string().min(1).refine(
+  isRelativeProviderSkillRootPath3,
   "A manifest marker is a relative path without dot segments"
 );
-var relativeNativeRootPathSchema2 = external_exports.string().min(1).refine(
-  isRelativeProviderSkillRootPath2,
+var relativeNativeRootPathSchema3 = external_exports.string().min(1).refine(
+  isRelativeProviderSkillRootPath3,
   "Roots must be relative paths without dot segments"
 );
-var absoluteNativeRootPathSchema2 = external_exports.string().min(1).refine(
-  isAbsoluteProviderSkillRootPath2,
+var absoluteNativeRootPathSchema3 = external_exports.string().min(1).refine(
+  isAbsoluteProviderSkillRootPath3,
   "Absolute roots must be absolute paths without dot segments"
 );
-var providerNativeRootInputSchema2 = external_exports.union([
+var providerNativeRootInputSchema3 = external_exports.union([
   external_exports.string().min(1),
   external_exports.object({
     path: external_exports.string().min(1),
@@ -36462,34 +40998,34 @@ var providerNativeRootInputSchema2 = external_exports.union([
      * Prepended to every name under the root, a vendor plugin's
      * `plugin-name:`; a prefixed root is listed as a plugin root.
      */
-    namePrefix: nativeRootNamePrefixSchema2.optional(),
+    namePrefix: nativeRootNamePrefixSchema3.optional(),
     /**
      * A file, relative to a skill directory under this root, that marks the
      * directory as a vendor plugin rather than a skill (Claude's
      * `.claude-plugin/plugin.json`): bb skips such a directory. The plugin
      * that knows the vendor layout declares it; core names no vendor path.
      */
-    skipIfManifest: nativeRootManifestPathSchema2.optional()
+    skipIfManifest: nativeRootManifestPathSchema3.optional()
   }).strict()
 ]);
-var providerNativeRootsInputSchema2 = external_exports.object({
-  user: external_exports.array(providerNativeRootInputSchema2).optional(),
-  project: external_exports.array(providerNativeRootInputSchema2).optional()
+var providerNativeRootsInputSchema3 = external_exports.object({
+  user: external_exports.array(providerNativeRootInputSchema3).optional(),
+  project: external_exports.array(providerNativeRootInputSchema3).optional()
 }).strict();
-var providerNativeRootSchema2 = external_exports.object({
+var providerNativeRootSchema3 = external_exports.object({
   path: external_exports.string().min(1),
   recursive: external_exports.boolean(),
   ancestors: external_exports.boolean(),
-  namePrefix: nativeRootNamePrefixSchema2,
+  namePrefix: nativeRootNamePrefixSchema3,
   /** Absent: every skill-shaped directory under the root is a skill. */
-  skipIfManifest: nativeRootManifestPathSchema2.optional()
+  skipIfManifest: nativeRootManifestPathSchema3.optional()
 }).strict();
-function uniqueByPath2(roots) {
+function uniqueByPath3(roots) {
   return new Set(roots.map((root) => root.path)).size === roots.length;
 }
-function nativeRootSideSchema2(side) {
+function nativeRootSideSchema3(side) {
   return external_exports.array(
-    providerNativeRootSchema2.extend({ path: relativeNativeRootPathSchema2 }).superRefine((root, context) => {
+    providerNativeRootSchema3.extend({ path: relativeNativeRootPathSchema3 }).superRefine((root, context) => {
       if (root.ancestors && side !== "project") {
         context.addIssue({
           code: "custom",
@@ -36497,31 +41033,31 @@ function nativeRootSideSchema2(side) {
         });
       }
     })
-  ).max(PROVIDER_NATIVE_ROOTS_MAX2).refine(uniqueByPath2, "Roots must not repeat a path");
+  ).max(PROVIDER_NATIVE_ROOTS_MAX3).refine(uniqueByPath3, "Roots must not repeat a path");
 }
-var providerNativeRootsSchema2 = external_exports.object({
-  user: nativeRootSideSchema2("user"),
-  project: nativeRootSideSchema2("project")
+var providerNativeRootsSchema3 = external_exports.object({
+  user: nativeRootSideSchema3("user"),
+  project: nativeRootSideSchema3("project")
 }).strict();
-var EMPTY_PROVIDER_NATIVE_ROOTS2 = Object.freeze({
+var EMPTY_PROVIDER_NATIVE_ROOTS3 = Object.freeze({
   user: Object.freeze([]),
   project: Object.freeze([])
 });
-var providerResolvedNativeRootShapeSchema2 = external_exports.enum([
+var providerResolvedNativeRootShapeSchema3 = external_exports.enum([
   "skills",
   "skill",
   "skill-file",
   "commands",
   "command-file"
 ]);
-var resolvedNativeRootFieldsSchema2 = external_exports.object({
-  path: absoluteNativeRootPathSchema2,
+var resolvedNativeRootFieldsSchema3 = external_exports.object({
+  path: absoluteNativeRootPathSchema3,
   origin: external_exports.enum(["user", "project"]),
   recursive: external_exports.boolean(),
   /** Only with origin `project`, for a path inside the workspace. */
   ancestors: external_exports.boolean(),
-  namePrefix: nativeRootNamePrefixSchema2,
-  shape: providerResolvedNativeRootShapeSchema2,
+  namePrefix: nativeRootNamePrefixSchema3,
+  shape: providerResolvedNativeRootShapeSchema3,
   /**
    * `skill-file` only: the skill name when the file's frontmatter names
    * none. A vendor plugin's root SKILL.md takes the plugin's name; absent
@@ -36533,9 +41069,9 @@ var resolvedNativeRootFieldsSchema2 = external_exports.object({
    * that marks the directory as a vendor plugin rather than a skill; the
    * daemon skips such a directory (see the declared root's `skipIfManifest`).
    */
-  skipIfManifest: nativeRootManifestPathSchema2.optional()
+  skipIfManifest: nativeRootManifestPathSchema3.optional()
 }).strict();
-var providerResolvedNativeRootSchema2 = resolvedNativeRootFieldsSchema2.superRefine((root, context) => {
+var providerResolvedNativeRootSchema3 = resolvedNativeRootFieldsSchema3.superRefine((root, context) => {
   if (root.skipIfManifest !== void 0 && root.shape !== "skills") {
     context.addIssue({
       code: "custom",
@@ -36555,57 +41091,57 @@ var providerResolvedNativeRootSchema2 = resolvedNativeRootFieldsSchema2.superRef
     });
   }
 });
-var providerResolvedNativeRootInputSchema2 = resolvedNativeRootFieldsSchema2.partial({
+var providerResolvedNativeRootInputSchema3 = resolvedNativeRootFieldsSchema3.partial({
   recursive: true,
   ancestors: true,
   namePrefix: true,
   shape: true
 });
-var resolvedSkillShapes2 = /* @__PURE__ */ new Set([
+var resolvedSkillShapes3 = /* @__PURE__ */ new Set([
   "skills",
   "skill",
   "skill-file"
 ]);
-var resolvedCommandShapes2 = /* @__PURE__ */ new Set([
+var resolvedCommandShapes3 = /* @__PURE__ */ new Set([
   "commands",
   "command-file"
 ]);
-var PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2 = 256;
-var providerResolvedNativeRootsSchema2 = external_exports.object({
+var PROVIDER_RESOLVED_NATIVE_ROOTS_MAX3 = 256;
+var providerResolvedNativeRootsSchema3 = external_exports.object({
   skills: external_exports.array(
-    providerResolvedNativeRootSchema2.refine(
-      (root) => resolvedSkillShapes2.has(root.shape),
+    providerResolvedNativeRootSchema3.refine(
+      (root) => resolvedSkillShapes3.has(root.shape),
       "A skills root needs a skill shape"
     )
-  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2),
+  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX3),
   commands: external_exports.array(
-    providerResolvedNativeRootSchema2.refine(
-      (root) => resolvedCommandShapes2.has(root.shape),
+    providerResolvedNativeRootSchema3.refine(
+      (root) => resolvedCommandShapes3.has(root.shape),
       "A commands root needs a command shape"
     )
-  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX2)
+  ).max(PROVIDER_RESOLVED_NATIVE_ROOTS_MAX3)
 }).strict();
-var EMPTY_PROVIDER_RESOLVED_NATIVE_ROOTS2 = Object.freeze({
+var EMPTY_PROVIDER_RESOLVED_NATIVE_ROOTS3 = Object.freeze({
   skills: Object.freeze([]),
   commands: Object.freeze([])
 });
-var providerNativeRootSetSchema2 = external_exports.object({
-  skills: providerNativeRootsSchema2,
-  commands: providerNativeRootsSchema2,
-  resolved: providerResolvedNativeRootsSchema2
+var providerNativeRootSetSchema3 = external_exports.object({
+  skills: providerNativeRootsSchema3,
+  commands: providerNativeRootsSchema3,
+  resolved: providerResolvedNativeRootsSchema3
 }).strict();
-var LEGACY_CODEX_GOAL_EXTENSION_KIND2 = "provider-codex/goal";
-var LEGACY_THREAD_EVENT_TYPES2 = [
+var LEGACY_CODEX_GOAL_EXTENSION_KIND3 = "provider-codex/goal";
+var LEGACY_THREAD_EVENT_TYPES3 = [
   "thread/goal/updated",
   "thread/goal/cleared",
   "turn/plan/updated",
   "system/permissionGrant/lifecycle",
   "system/userQuestion/lifecycle"
 ];
-var legacyThreadEventTypeSet2 = new Set(
-  LEGACY_THREAD_EVENT_TYPES2
+var legacyThreadEventTypeSet3 = new Set(
+  LEGACY_THREAD_EVENT_TYPES3
 );
-function legacyItemId2(prefix, turnId, payload) {
+function legacyItemId3(prefix, turnId, payload) {
   const text = JSON.stringify(payload);
   let hash2 = 5381;
   for (let index = 0; index < text.length; index += 1) {
@@ -36613,18 +41149,18 @@ function legacyItemId2(prefix, turnId, payload) {
   }
   return `${prefix}:${turnId ?? "thread"}:${(hash2 >>> 0).toString(36)}`;
 }
-var GOAL_FIELDS2 = [
+var GOAL_FIELDS3 = [
   "objective",
   "status",
   "tokenBudget",
   "tokensUsed",
   "timeUsedSeconds"
 ];
-function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
+function convertLegacyStoredThreadEvent3(stored, scope = { turnId: null }) {
   switch (stored.type) {
     case "item/started":
     case "item/completed": {
-      const upgraded = upgradeLegacyToolItem2(stored.data.item);
+      const upgraded = upgradeLegacyToolItem3(stored.data.item);
       return upgraded === stored.data.item ? stored : { type: stored.type, data: { ...stored.data, item: upgraded } };
     }
     case "turn/plan/updated": {
@@ -36636,7 +41172,7 @@ function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
           ...rest,
           item: {
             type: "planSteps",
-            id: legacyItemId2("legacy-plan", scope.turnId, {
+            id: legacyItemId3("legacy-plan", scope.turnId, {
               steps,
               explanation
             }),
@@ -36649,14 +41185,14 @@ function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
     }
     case "thread/goal/updated": {
       const payload = {};
-      for (const field of GOAL_FIELDS2) {
+      for (const field of GOAL_FIELDS3) {
         payload[field] = stored.data[field];
       }
       return {
         type: "thread/extensionState/updated",
         data: {
-          ...withoutGoalFields2(stored.data),
-          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND2,
+          ...withoutGoalFields3(stored.data),
+          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND3,
           payload
         }
       };
@@ -36666,7 +41202,7 @@ function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
         type: "thread/extensionState/updated",
         data: {
           ...stored.data,
-          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND2,
+          kind: LEGACY_CODEX_GOAL_EXTENSION_KIND3,
           payload: null
         }
       };
@@ -36681,7 +41217,7 @@ function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
       return {
         type: "system/interaction/lifecycle",
         data: {
-          interaction: legacyInteractionLifecycleRecord2(rest, {
+          interaction: legacyInteractionLifecycleRecord3(rest, {
             kind: "approval",
             subject,
             reason: null
@@ -36693,14 +41229,14 @@ function convertLegacyStoredThreadEvent2(stored, scope = { turnId: null }) {
       const { payload, ...rest } = stored.data;
       return {
         type: "system/interaction/lifecycle",
-        data: { interaction: legacyInteractionLifecycleRecord2(rest, payload) }
+        data: { interaction: legacyInteractionLifecycleRecord3(rest, payload) }
       };
     }
     default:
       return stored;
   }
 }
-function legacyInteractionLifecycleRecord2(data, payload) {
+function legacyInteractionLifecycleRecord3(data, payload) {
   return {
     id: data.interactionId,
     status: data.status,
@@ -36714,27 +41250,27 @@ function legacyInteractionLifecycleRecord2(data, payload) {
     resolution: data.resolution ?? null
   };
 }
-function withoutGoalFields2(data) {
+function withoutGoalFields3(data) {
   const rest = {};
   for (const [key, value] of Object.entries(data)) {
-    if (!GOAL_FIELDS2.includes(key)) {
+    if (!GOAL_FIELDS3.includes(key)) {
       rest[key] = value;
     }
   }
   return rest;
 }
-var LEGACY_READ_TOOL_NAMES2 = /* @__PURE__ */ new Set(["Read", "read"]);
-var LEGACY_CONTENT_SEARCH_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+var LEGACY_READ_TOOL_NAMES3 = /* @__PURE__ */ new Set(["Read", "read"]);
+var LEGACY_CONTENT_SEARCH_TOOL_NAMES3 = /* @__PURE__ */ new Set([
   "Grep",
   "grep"
 ]);
-var LEGACY_PATH_SEARCH_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+var LEGACY_PATH_SEARCH_TOOL_NAMES3 = /* @__PURE__ */ new Set([
   "Glob",
   "glob",
   "find"
 ]);
-var LEGACY_LIST_TOOL_NAMES2 = /* @__PURE__ */ new Set(["ls"]);
-var LEGACY_SUPPRESSED_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+var LEGACY_LIST_TOOL_NAMES3 = /* @__PURE__ */ new Set(["ls"]);
+var LEGACY_SUPPRESSED_TOOL_NAMES3 = /* @__PURE__ */ new Set([
   "TaskCreate",
   "TaskGet",
   "TaskList",
@@ -36745,22 +41281,22 @@ var LEGACY_SUPPRESSED_TOOL_NAMES2 = /* @__PURE__ */ new Set([
   // Fully represented by its own question row; the tool row would duplicate it.
   "AskUserQuestion"
 ]);
-var LEGACY_AGENT_RESULT_TOOL_NAMES2 = /* @__PURE__ */ new Set([
+var LEGACY_AGENT_RESULT_TOOL_NAMES3 = /* @__PURE__ */ new Set([
   "Agent",
   "Task"
 ]);
-function legacyBaseToolName2(tool) {
+function legacyBaseToolName3(tool) {
   const segments = tool.split(":");
   return segments[segments.length - 1] ?? tool;
 }
-function firstStringField2(args, keys) {
+function firstStringField3(args, keys) {
   for (const key of keys) {
     const value = args?.[key];
     if (typeof value === "string" && value.length > 0) return value;
   }
   return void 0;
 }
-function legacyToolCallCommand2(tool, args) {
+function legacyToolCallCommand3(tool, args) {
   if (!args) return tool;
   const entries = Object.entries(args).filter(([, v]) => v !== void 0);
   if (entries.length === 0) return tool;
@@ -36771,80 +41307,80 @@ function legacyToolCallCommand2(tool, args) {
   }).join(", ");
   return `${tool} { ${compact} }`;
 }
-function stripLegacyAgentResultMetadata2(result) {
+function stripLegacyAgentResultMetadata3(result) {
   return result.split("\n").map((line) => line.trimEnd()).filter(
     (line) => !line.startsWith("agentId:") && !line.startsWith("<usage>")
   ).join("\n").trim();
 }
-function isLegacyToolItem2(item) {
+function isLegacyToolItem3(item) {
   if (item === null || typeof item !== "object") return false;
   const record2 = item;
   return record2.type === "toolCall" && typeof record2.id === "string" && typeof record2.tool === "string" && typeof record2.status === "string" && // The whole point: a row the bridge already presented is not legacy data.
   record2.presentation === void 0;
 }
-function isRecord3(value) {
+function isRecord4(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function sharedLegacyItemFields2(item) {
+function sharedLegacyItemFields3(item) {
   return {
     id: item.id,
     status: item.status,
     ...item.parentToolCallId === void 0 ? {} : { parentToolCallId: item.parentToolCallId }
   };
 }
-function upgradeLegacyToolItem2(item) {
-  if (!isLegacyToolItem2(item)) return item;
-  const tool = legacyBaseToolName2(item.tool);
-  const args = isRecord3(item.arguments) ? item.arguments : void 0;
-  if (LEGACY_READ_TOOL_NAMES2.has(tool)) {
-    const path22 = firstStringField2(args, ["file_path", "file", "path"]);
+function upgradeLegacyToolItem3(item) {
+  if (!isLegacyToolItem3(item)) return item;
+  const tool = legacyBaseToolName3(item.tool);
+  const args = isRecord4(item.arguments) ? item.arguments : void 0;
+  if (LEGACY_READ_TOOL_NAMES3.has(tool)) {
+    const path22 = firstStringField3(args, ["file_path", "file", "path"]);
     if (path22 === void 0) return item;
     return {
       type: "fileRead",
-      ...sharedLegacyItemFields2(item),
+      ...sharedLegacyItemFields3(item),
       path: path22,
-      cmd: legacyToolCallCommand2(item.tool, args)
+      cmd: legacyToolCallCommand3(item.tool, args)
     };
   }
-  if (LEGACY_CONTENT_SEARCH_TOOL_NAMES2.has(tool)) {
-    const query = firstStringField2(args, ["pattern", "query"]);
+  if (LEGACY_CONTENT_SEARCH_TOOL_NAMES3.has(tool)) {
+    const query = firstStringField3(args, ["pattern", "query"]);
     if (query === void 0) return item;
-    const path22 = firstStringField2(args, ["path"]);
+    const path22 = firstStringField3(args, ["path"]);
     return {
       type: "search",
-      ...sharedLegacyItemFields2(item),
+      ...sharedLegacyItemFields3(item),
       mode: "content",
       query,
       ...path22 === void 0 ? {} : { path: path22 },
-      cmd: legacyToolCallCommand2(item.tool, args)
+      cmd: legacyToolCallCommand3(item.tool, args)
     };
   }
-  if (LEGACY_PATH_SEARCH_TOOL_NAMES2.has(tool)) {
-    const query = firstStringField2(args, ["pattern"]);
-    const path22 = firstStringField2(args, ["path"]);
+  if (LEGACY_PATH_SEARCH_TOOL_NAMES3.has(tool)) {
+    const query = firstStringField3(args, ["pattern"]);
+    const path22 = firstStringField3(args, ["path"]);
     if (query === void 0 && path22 === void 0) return item;
     return {
       type: "search",
-      ...sharedLegacyItemFields2(item),
+      ...sharedLegacyItemFields3(item),
       mode: "path",
       query: query ?? "",
       ...path22 === void 0 ? {} : { path: path22 },
-      cmd: legacyToolCallCommand2(item.tool, args)
+      cmd: legacyToolCallCommand3(item.tool, args)
     };
   }
-  if (LEGACY_LIST_TOOL_NAMES2.has(tool)) {
-    const path22 = firstStringField2(args, ["path"]);
+  if (LEGACY_LIST_TOOL_NAMES3.has(tool)) {
+    const path22 = firstStringField3(args, ["path"]);
     if (path22 === void 0) return item;
     return {
       type: "search",
-      ...sharedLegacyItemFields2(item),
+      ...sharedLegacyItemFields3(item),
       mode: "list",
       query: "",
       path: path22,
-      cmd: legacyToolCallCommand2(item.tool, args)
+      cmd: legacyToolCallCommand3(item.tool, args)
     };
   }
-  if (LEGACY_SUPPRESSED_TOOL_NAMES2.has(tool)) {
+  if (LEGACY_SUPPRESSED_TOOL_NAMES3.has(tool)) {
     if (item.status !== "pending" && item.status !== "completed") return item;
     const presentation = {
       label: { pending: `Running ${tool}`, completed: `Ran ${tool}` },
@@ -36853,25 +41389,25 @@ function upgradeLegacyToolItem2(item) {
     };
     return { ...item, presentation };
   }
-  if (LEGACY_AGENT_RESULT_TOOL_NAMES2.has(tool) && typeof item.result === "string") {
-    const stripped = stripLegacyAgentResultMetadata2(item.result);
+  if (LEGACY_AGENT_RESULT_TOOL_NAMES3.has(tool) && typeof item.result === "string") {
+    const stripped = stripLegacyAgentResultMetadata3(item.result);
     return stripped === item.result ? item : { ...item, result: stripped };
   }
   return item;
 }
-var PLUGIN_CATALOG_CATEGORY_ID_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
-var pluginCatalogCategoryIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
-var pluginMarketplaceCollectionIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
-var pluginMarketplaceCollectionPluginIdSchema2 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN2);
-var pluginMarketplaceCategorySchema2 = external_exports.object({
-  id: pluginCatalogCategoryIdSchema2,
+var PLUGIN_CATALOG_CATEGORY_ID_PATTERN3 = /^[a-z0-9][a-z0-9-]*$/u;
+var pluginCatalogCategoryIdSchema3 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN3);
+var pluginMarketplaceCollectionIdSchema3 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN3);
+var pluginMarketplaceCollectionPluginIdSchema3 = external_exports.string().regex(PLUGIN_CATALOG_CATEGORY_ID_PATTERN3);
+var pluginMarketplaceCategorySchema3 = external_exports.object({
+  id: pluginCatalogCategoryIdSchema3,
   displayName: external_exports.string().min(1),
   description: external_exports.string().min(1)
 });
-var pluginMarketplaceCollectionSchema2 = external_exports.object({
-  id: pluginMarketplaceCollectionIdSchema2,
+var pluginMarketplaceCollectionSchema3 = external_exports.object({
+  id: pluginMarketplaceCollectionIdSchema3,
   displayName: external_exports.string().min(1),
-  pluginIds: external_exports.array(pluginMarketplaceCollectionPluginIdSchema2).superRefine((pluginIds, ctx) => {
+  pluginIds: external_exports.array(pluginMarketplaceCollectionPluginIdSchema3).superRefine((pluginIds, ctx) => {
     const seen = /* @__PURE__ */ new Set();
     pluginIds.forEach((pluginId, index) => {
       if (seen.has(pluginId)) {
@@ -36885,7 +41421,7 @@ var pluginMarketplaceCollectionSchema2 = external_exports.object({
     });
   })
 });
-var PLUGIN_CATALOG_CATEGORIES2 = [
+var PLUGIN_CATALOG_CATEGORIES3 = [
   {
     id: "themes-and-appearance",
     displayName: "Themes & Appearance",
@@ -36962,65 +41498,65 @@ var PLUGIN_CATALOG_CATEGORIES2 = [
     description: "Plan, track, route, schedule, or automate work."
   }
 ];
-var pluginCatalogCategoryById2 = new Map(PLUGIN_CATALOG_CATEGORIES2.map((category) => [category.id, category]));
-function isPluginOwnedIconPath2(icon) {
+var pluginCatalogCategoryById3 = new Map(PLUGIN_CATALOG_CATEGORIES3.map((category) => [category.id, category]));
+function isPluginOwnedIconPath3(icon) {
   return icon.startsWith("./");
 }
-var PLUGIN_ICON_NAME_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
-var PLUGIN_ICON_NAME_MAX_LENGTH2 = 48;
-var PLUGIN_ICON_MAX_BYTES2 = 32 * 1024;
-var PLUGIN_ICONS_MAX_COUNT2 = 64;
-var NAMESPACED_GLYPH_PATTERN2 = /^[a-z0-9-]+\/[a-z0-9][a-z0-9-]*$/u;
-function isNamespacedGlyph2(glyph) {
-  return NAMESPACED_GLYPH_PATTERN2.test(glyph);
+var PLUGIN_ICON_NAME_PATTERN3 = /^[a-z0-9][a-z0-9-]*$/u;
+var PLUGIN_ICON_NAME_MAX_LENGTH3 = 48;
+var PLUGIN_ICON_MAX_BYTES3 = 32 * 1024;
+var PLUGIN_ICONS_MAX_COUNT3 = 64;
+var NAMESPACED_GLYPH_PATTERN3 = /^[a-z0-9-]+\/[a-z0-9][a-z0-9-]*$/u;
+function isNamespacedGlyph3(glyph) {
+  return NAMESPACED_GLYPH_PATTERN3.test(glyph);
 }
-var pluginIdSchema2 = external_exports.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
-var PLUGIN_METADATA_MAX_BYTES2 = 256 * 1024;
-function exceedsPluginMetadataLimit2(metadataJson) {
-  return new TextEncoder().encode(metadataJson).byteLength > PLUGIN_METADATA_MAX_BYTES2;
+var pluginIdSchema3 = external_exports.string().regex(/^[a-z0-9][a-z0-9-]*$/u);
+var PLUGIN_METADATA_MAX_BYTES3 = 256 * 1024;
+function exceedsPluginMetadataLimit3(metadataJson) {
+  return new TextEncoder().encode(metadataJson).byteLength > PLUGIN_METADATA_MAX_BYTES3;
 }
-var pluginMetadataSchema2 = jsonObjectSchema2.superRefine((value, ctx) => {
-  if (exceedsPluginMetadataLimit2(JSON.stringify(value))) {
+var pluginMetadataSchema3 = jsonObjectSchema3.superRefine((value, ctx) => {
+  if (exceedsPluginMetadataLimit3(JSON.stringify(value))) {
     ctx.addIssue({
       code: "custom",
       message: "pluginMetadata exceeds 256 KiB"
     });
   }
 });
-var requiredManifestString2 = external_exports.string().trim().min(1);
-var pluginBrandingIconsSchema2 = external_exports.record(
+var requiredManifestString3 = external_exports.string().trim().min(1);
+var pluginBrandingIconsSchema3 = external_exports.record(
   external_exports.string().max(
-    PLUGIN_ICON_NAME_MAX_LENGTH2,
-    `icon names are at most ${PLUGIN_ICON_NAME_MAX_LENGTH2} characters`
+    PLUGIN_ICON_NAME_MAX_LENGTH3,
+    `icon names are at most ${PLUGIN_ICON_NAME_MAX_LENGTH3} characters`
   ).regex(
-    PLUGIN_ICON_NAME_PATTERN2,
+    PLUGIN_ICON_NAME_PATTERN3,
     'icon names use lowercase letters, digits and "-", starting with a letter or digit'
   ),
-  requiredManifestString2.refine(
-    (path22) => isPluginOwnedIconPath2(path22) && path22.toLowerCase().endsWith(".svg"),
+  requiredManifestString3.refine(
+    (path22) => isPluginOwnedIconPath3(path22) && path22.toLowerCase().endsWith(".svg"),
     {
       message: 'icon paths are plugin-relative .svg files starting with "./" (for example "./icons/receipt.svg")'
     }
   )
-).refine((icons) => Object.keys(icons).length <= PLUGIN_ICONS_MAX_COUNT2, {
-  message: `a plugin declares at most ${PLUGIN_ICONS_MAX_COUNT2} icons`
+).refine((icons) => Object.keys(icons).length <= PLUGIN_ICONS_MAX_COUNT3, {
+  message: `a plugin declares at most ${PLUGIN_ICONS_MAX_COUNT3} icons`
 });
-var pluginBrandingSchema2 = external_exports.object({
-  icon: requiredManifestString2.optional(),
+var pluginBrandingSchema3 = external_exports.object({
+  icon: requiredManifestString3.optional(),
   logo: external_exports.object({
-    light: requiredManifestString2,
-    dark: requiredManifestString2.optional()
+    light: requiredManifestString3,
+    dark: requiredManifestString3.optional()
   }).strict().optional(),
-  experimental_icons: pluginBrandingIconsSchema2.optional()
+  experimental_icons: pluginBrandingIconsSchema3.optional()
 }).strict().superRefine((branding, context) => {
-  if (branding.icon !== void 0 && isPluginOwnedIconPath2(branding.icon) && !branding.icon.toLowerCase().endsWith(".svg")) {
+  if (branding.icon !== void 0 && isPluginOwnedIconPath3(branding.icon) && !branding.icon.toLowerCase().endsWith(".svg")) {
     context.addIssue({
       code: "custom",
       path: ["icon"],
       message: 'plugin-owned branding.icon paths must point at an .svg file (for example "./assets/icon.svg")'
     });
   }
-  if (branding.icon !== void 0 && isNamespacedGlyph2(branding.icon)) {
+  if (branding.icon !== void 0 && isNamespacedGlyph3(branding.icon)) {
     context.addIssue({
       code: "custom",
       path: ["icon"],
@@ -37033,69 +41569,69 @@ var pluginBrandingSchema2 = external_exports.object({
     message: "must declare at least branding.icon or branding.logo.light"
   }
 );
-var pluginBbManifestSchema2 = external_exports.object({
-  name: requiredManifestString2,
-  description: requiredManifestString2,
-  branding: pluginBrandingSchema2,
-  server: requiredManifestString2,
-  app: requiredManifestString2.optional(),
-  host: requiredManifestString2.optional(),
+var pluginBbManifestSchema3 = external_exports.object({
+  name: requiredManifestString3,
+  description: requiredManifestString3,
+  branding: pluginBrandingSchema3,
+  server: requiredManifestString3,
+  app: requiredManifestString3.optional(),
+  host: requiredManifestString3.optional(),
   peers: external_exports.boolean().optional(),
-  skills: external_exports.array(requiredManifestString2).optional(),
+  skills: external_exports.array(requiredManifestString3).optional(),
   themes: external_exports.array(
     external_exports.object({
       id: external_exports.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/).max(64),
-      name: requiredManifestString2,
-      description: requiredManifestString2.optional(),
-      css: requiredManifestString2,
-      codeTheme: uiCodeThemeDeclarationSchema2.optional()
+      name: requiredManifestString3,
+      description: requiredManifestString3.optional(),
+      css: requiredManifestString3,
+      codeTheme: uiCodeThemeDeclarationSchema3.optional()
     }).strict()
   ).optional()
 }).strict();
-var pluginPackageJsonSchema2 = external_exports.object({
-  name: requiredManifestString2,
-  version: requiredManifestString2,
+var pluginPackageJsonSchema3 = external_exports.object({
+  name: requiredManifestString3,
+  version: requiredManifestString3,
   engines: external_exports.object({
-    bb: requiredManifestString2.optional(),
-    bbPluginSdk: requiredManifestString2.optional()
+    bb: requiredManifestString3.optional(),
+    bbPluginSdk: requiredManifestString3.optional()
   }).optional(),
-  bb: pluginBbManifestSchema2
+  bb: pluginBbManifestSchema3
 }).passthrough();
-var MARKETPLACE_MAX_SCREENSHOTS2 = 6;
-var NAME_PATTERN2 = /^[a-z0-9][a-z0-9-]*$/u;
-var TAG_PATTERN2 = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
-var GITHUB_LOGIN_PATTERN2 = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/u;
-var HOST_ICON_PATTERN2 = /^[A-Za-z][A-Za-z0-9]*$/u;
-var HTTPS_URL_PATTERN2 = /^[Hh][Tt][Tt][Pp][Ss]:\/\//u;
-var ICON_URL_PATTERN2 = /^(?:(?![A-Za-z][A-Za-z0-9+.-]*:)|(?=[Hh][Tt][Tt][Pp][Ss]:))[^\s]*\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])(?:[?#][^\s]*)?$/u;
-var V2_ICON_URL_PATTERN2 = /^(?!http:)(?:[Hh][Tt][Tt][Pp][Ss]:\/\/)?[^\s]+\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])$/u;
-var SCREENSHOT_URL_PATTERN2 = /^(?:[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s]+\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp])|\.\/screenshots\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp]))$/u;
-var NPM_PACKAGE_PATTERN2 = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
-var GIT_SUBDIR_PATTERN2 = /^(?![A-Za-z]:)(?!\/)(?!(?:[^/]+\/)*(?:\.|\.\.|\.git)(?:\/|$))[^/\\]+(?:\/[^/\\]+)*$/u;
-var GIT_REF_PATTERN2 = /^(?!-)(?![\s\S]*\.\.)(?![\s\S]*@)(?![\s\S]*:)[\s\S]+$/u;
-var GIT_TAG_PREFIX_PATTERN2 = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?![^/]*\.lock(?:\/|$))(?!.*\/[^/]*\.lock(?:\/|$))(?!.*\.$)[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
-var DATE_TIME_SEPARATOR_PATTERN2 = /t|\s/iu;
-var TIME_WITH_OFFSET_PATTERN2 = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)$/iu;
-var SEMVER_NUMBER2 = String.raw`(?:0|[1-9]\d*|[xX*])`;
-var SEMVER_PRERELEASE2 = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
-var SEMVER_BUILD2 = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
-var SEMVER_VERSION2 = String.raw`v?${SEMVER_NUMBER2}(?:\.${SEMVER_NUMBER2}(?:\.${SEMVER_NUMBER2})?)?${SEMVER_PRERELEASE2}${SEMVER_BUILD2}`;
-var SEMVER_COMPARATOR2 = String.raw`(?:[<>]=?|==?|~>?|\^)?\s*${SEMVER_VERSION2}`;
-var SEMVER_SET2 = String.raw`(?:\*|${SEMVER_VERSION2}\s+-\s+${SEMVER_VERSION2}|${SEMVER_COMPARATOR2}(?:\s+${SEMVER_COMPARATOR2})*|)`;
-var MARKETPLACE_SEMVER_RANGE_PATTERN2 = new RegExp(
-  String.raw`^\s*${SEMVER_SET2}(?:\s*\|\|\s*${SEMVER_SET2})*\s*$`,
+var MARKETPLACE_MAX_SCREENSHOTS3 = 6;
+var NAME_PATTERN3 = /^[a-z0-9][a-z0-9-]*$/u;
+var TAG_PATTERN3 = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+var GITHUB_LOGIN_PATTERN3 = /^[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}$/u;
+var HOST_ICON_PATTERN3 = /^[A-Za-z][A-Za-z0-9]*$/u;
+var HTTPS_URL_PATTERN3 = /^[Hh][Tt][Tt][Pp][Ss]:\/\//u;
+var ICON_URL_PATTERN3 = /^(?:(?![A-Za-z][A-Za-z0-9+.-]*:)|(?=[Hh][Tt][Tt][Pp][Ss]:))[^\s]*\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])(?:[?#][^\s]*)?$/u;
+var V2_ICON_URL_PATTERN3 = /^(?!http:)(?:[Hh][Tt][Tt][Pp][Ss]:\/\/)?[^\s]+\.(?:[Ss][Vv][Gg]|[Pp][Nn][Gg]|[Ww][Ee][Bb][Pp])$/u;
+var SCREENSHOT_URL_PATTERN3 = /^(?:[Hh][Tt][Tt][Pp][Ss]:\/\/[^\s]+\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp])|\.\/screenshots\/[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:[Pp][Nn][Gg]|[Jj][Pp][Ee]?[Gg]|[Ww][Ee][Bb][Pp]))$/u;
+var NPM_PACKAGE_PATTERN3 = /^(?:@[a-z0-9][a-z0-9._~-]*\/)?[a-z0-9][a-z0-9._~-]*$/u;
+var GIT_SUBDIR_PATTERN3 = /^(?![A-Za-z]:)(?!\/)(?!(?:[^/]+\/)*(?:\.|\.\.|\.git)(?:\/|$))[^/\\]+(?:\/[^/\\]+)*$/u;
+var GIT_REF_PATTERN3 = /^(?!-)(?![\s\S]*\.\.)(?![\s\S]*@)(?![\s\S]*:)[\s\S]+$/u;
+var GIT_TAG_PREFIX_PATTERN3 = /^(?!.*\.\.)(?!.*\/\/)(?!.*\/\.)(?![^/]*\.lock(?:\/|$))(?!.*\/[^/]*\.lock(?:\/|$))(?!.*\.$)[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
+var DATE_TIME_SEPARATOR_PATTERN3 = /t|\s/iu;
+var TIME_WITH_OFFSET_PATTERN3 = /^(\d\d):(\d\d):(\d\d(?:\.\d+)?)(z|([+-])(\d\d)(?::?(\d\d))?)$/iu;
+var SEMVER_NUMBER3 = String.raw`(?:0|[1-9]\d*|[xX*])`;
+var SEMVER_PRERELEASE3 = String.raw`(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+var SEMVER_BUILD3 = String.raw`(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?`;
+var SEMVER_VERSION3 = String.raw`v?${SEMVER_NUMBER3}(?:\.${SEMVER_NUMBER3}(?:\.${SEMVER_NUMBER3})?)?${SEMVER_PRERELEASE3}${SEMVER_BUILD3}`;
+var SEMVER_COMPARATOR3 = String.raw`(?:[<>]=?|==?|~>?|\^)?\s*${SEMVER_VERSION3}`;
+var SEMVER_SET3 = String.raw`(?:\*|${SEMVER_VERSION3}\s+-\s+${SEMVER_VERSION3}|${SEMVER_COMPARATOR3}(?:\s+${SEMVER_COMPARATOR3})*|)`;
+var MARKETPLACE_SEMVER_RANGE_PATTERN3 = new RegExp(
+  String.raw`^\s*${SEMVER_SET3}(?:\s*\|\|\s*${SEMVER_SET3})*\s*$`,
   "u"
 );
-var semverRangeSchema2 = external_exports.string().min(1).regex(MARKETPLACE_SEMVER_RANGE_PATTERN2);
-var semverRangeV2Schema2 = external_exports.string().min(1);
-var httpsUrlSchema2 = external_exports.string().regex(HTTPS_URL_PATTERN2);
-var isoDateSchema2 = external_exports.iso.date();
-var marketplaceDateTimeSchema2 = external_exports.string().refine((value) => {
-  const parts = value.split(DATE_TIME_SEPARATOR_PATTERN2);
-  if (parts.length !== 2 || !isoDateSchema2.safeParse(parts[0]).success) {
+var semverRangeSchema3 = external_exports.string().min(1).regex(MARKETPLACE_SEMVER_RANGE_PATTERN3);
+var semverRangeV2Schema3 = external_exports.string().min(1);
+var httpsUrlSchema3 = external_exports.string().regex(HTTPS_URL_PATTERN3);
+var isoDateSchema3 = external_exports.iso.date();
+var marketplaceDateTimeSchema3 = external_exports.string().refine((value) => {
+  const parts = value.split(DATE_TIME_SEPARATOR_PATTERN3);
+  if (parts.length !== 2 || !isoDateSchema3.safeParse(parts[0]).success) {
     return false;
   }
-  const match = TIME_WITH_OFFSET_PATTERN2.exec(parts[1] ?? "");
+  const match = TIME_WITH_OFFSET_PATTERN3.exec(parts[1] ?? "");
   if (match === null) return false;
   const hour = Number(match[1]);
   const minute = Number(match[2]);
@@ -37109,35 +41645,35 @@ var marketplaceDateTimeSchema2 = external_exports.string().refine((value) => {
   const utcHour = hour - offsetHour * offsetSign - (utcMinute < 0 ? 1 : 0);
   return (utcHour === 23 || utcHour === -1) && (utcMinute === 59 || utcMinute === -1) && second < 61;
 });
-var marketplaceScreenshotSchema2 = external_exports.string().min(1).regex(
-  SCREENSHOT_URL_PATTERN2,
+var marketplaceScreenshotSchema3 = external_exports.string().min(1).regex(
+  SCREENSHOT_URL_PATTERN3,
   "must be an https URL or relative .png, .jpg, .jpeg, or .webp asset"
 );
-function marketplaceIconSchema2(strict) {
+function marketplaceIconSchema3(strict) {
   const url2 = external_exports.string().min(1).regex(
-    strict ? ICON_URL_PATTERN2 : V2_ICON_URL_PATTERN2,
+    strict ? ICON_URL_PATTERN3 : V2_ICON_URL_PATTERN3,
     "must be an https URL or relative .svg, .png, or .webp asset"
   );
   const object2 = external_exports.object({ url: url2 });
   return external_exports.union([
-    external_exports.string().regex(HOST_ICON_PATTERN2),
+    external_exports.string().regex(HOST_ICON_PATTERN3),
     strict ? object2.strict() : object2
   ]);
 }
-function marketplaceAuthorSchema2(strict) {
+function marketplaceAuthorSchema3(strict) {
   const object2 = external_exports.object({
     name: external_exports.string().min(1),
-    github: external_exports.string().regex(GITHUB_LOGIN_PATTERN2).optional(),
-    url: httpsUrlSchema2.optional()
+    github: external_exports.string().regex(GITHUB_LOGIN_PATTERN3).optional(),
+    url: httpsUrlSchema3.optional()
   });
   return strict ? object2.strict() : object2;
 }
-function marketplaceNpmSourceSchema2(strict) {
+function marketplaceNpmSourceSchema3(strict) {
   const npm = external_exports.object({
-    package: external_exports.string().regex(NPM_PACKAGE_PATTERN2, "must be an unambiguous npm package name"),
-    range: (strict ? semverRangeSchema2 : semverRangeV2Schema2).optional(),
+    package: external_exports.string().regex(NPM_PACKAGE_PATTERN3, "must be an unambiguous npm package name"),
+    range: (strict ? semverRangeSchema3 : semverRangeV2Schema3).optional(),
     tag: external_exports.string().regex(/^[A-Za-z][A-Za-z0-9._-]*$/u).optional(),
-    registry: httpsUrlSchema2.optional()
+    registry: httpsUrlSchema3.optional()
   }).refine((value) => value.range === void 0 || value.tag === void 0, {
     message: "range and tag are mutually exclusive"
   });
@@ -37145,100 +41681,100 @@ function marketplaceNpmSourceSchema2(strict) {
   const object2 = external_exports.object({ npm: nested });
   return object2.strict();
 }
-function marketplaceGitSourceSchema2(strict) {
+function marketplaceGitSourceSchema3(strict) {
   const base = {
-    url: httpsUrlSchema2,
-    subdir: external_exports.string().regex(GIT_SUBDIR_PATTERN2).optional()
+    url: httpsUrlSchema3,
+    subdir: external_exports.string().regex(GIT_SUBDIR_PATTERN3).optional()
   };
   const ref = external_exports.object({
     ...base,
-    ref: external_exports.string().regex(GIT_REF_PATTERN2, "git ref must round-trip through install syntax")
+    ref: external_exports.string().regex(GIT_REF_PATTERN3, "git ref must round-trip through install syntax")
   });
   const range = external_exports.object({
     ...base,
-    range: strict ? semverRangeSchema2 : semverRangeV2Schema2,
-    tagPrefix: external_exports.string().max(128).regex(GIT_TAG_PREFIX_PATTERN2).optional()
+    range: strict ? semverRangeSchema3 : semverRangeV2Schema3,
+    tagPrefix: external_exports.string().max(128).regex(GIT_TAG_PREFIX_PATTERN3).optional()
   });
   const refObject = external_exports.object({ git: ref.strict() }).strict();
   const rangeObject = external_exports.object({ git: range.strict() }).strict();
   return external_exports.union([refObject, rangeObject]);
 }
-function marketplaceBundledSourceSchema2() {
+function marketplaceBundledSourceSchema3() {
   return external_exports.object({
     bundled: external_exports.object({
-      plugin: external_exports.string().regex(NAME_PATTERN2)
+      plugin: external_exports.string().regex(NAME_PATTERN3)
     }).strict()
   }).strict();
 }
-function marketplaceSourceSchema2(strict) {
-  const npm = marketplaceNpmSourceSchema2(strict);
-  const git = marketplaceGitSourceSchema2(strict);
-  return strict ? external_exports.union([npm, git]) : external_exports.union([npm, git, marketplaceBundledSourceSchema2()]);
+function marketplaceSourceSchema3(strict) {
+  const npm = marketplaceNpmSourceSchema3(strict);
+  const git = marketplaceGitSourceSchema3(strict);
+  return strict ? external_exports.union([npm, git]) : external_exports.union([npm, git, marketplaceBundledSourceSchema3()]);
 }
-var marketplaceEntryIdentityShape2 = (strict) => ({
-  id: external_exports.string().regex(NAME_PATTERN2),
+var marketplaceEntryIdentityShape3 = (strict) => ({
+  id: external_exports.string().regex(NAME_PATTERN3),
   displayName: external_exports.string().min(1),
   description: external_exports.string().min(1),
-  icon: marketplaceIconSchema2(strict)
+  icon: marketplaceIconSchema3(strict)
 });
-var marketplaceEntryMetadataShape2 = (strict) => ({
-  tags: external_exports.array(external_exports.string().max(32).regex(TAG_PATTERN2)).max(10).optional(),
-  author: marketplaceAuthorSchema2(strict),
-  source: marketplaceSourceSchema2(strict)
+var marketplaceEntryMetadataShape3 = (strict) => ({
+  tags: external_exports.array(external_exports.string().max(32).regex(TAG_PATTERN3)).max(10).optional(),
+  author: marketplaceAuthorSchema3(strict),
+  source: marketplaceSourceSchema3(strict)
 });
-var marketplaceEntryV1Schema2 = external_exports.object({
-  ...marketplaceEntryIdentityShape2(true),
-  ...marketplaceEntryMetadataShape2(true)
+var marketplaceEntryV1Schema3 = external_exports.object({
+  ...marketplaceEntryIdentityShape3(true),
+  ...marketplaceEntryMetadataShape3(true)
 }).strict();
-var marketplaceEntryV2Schema2 = external_exports.object({
-  ...marketplaceEntryIdentityShape2(false),
-  category: pluginCatalogCategoryIdSchema2.optional(),
-  screenshots: external_exports.array(marketplaceScreenshotSchema2).max(MARKETPLACE_MAX_SCREENSHOTS2).optional(),
+var marketplaceEntryV2Schema3 = external_exports.object({
+  ...marketplaceEntryIdentityShape3(false),
+  category: pluginCatalogCategoryIdSchema3.optional(),
+  screenshots: external_exports.array(marketplaceScreenshotSchema3).max(MARKETPLACE_MAX_SCREENSHOTS3).optional(),
   overview: external_exports.string().min(1).optional(),
-  publishedAt: marketplaceDateTimeSchema2.optional(),
-  updatedAt: marketplaceDateTimeSchema2.optional(),
-  ...marketplaceEntryMetadataShape2(false)
+  publishedAt: marketplaceDateTimeSchema3.optional(),
+  updatedAt: marketplaceDateTimeSchema3.optional(),
+  ...marketplaceEntryMetadataShape3(false)
 });
-var PLUGIN_SDK_VERSION2 = "0.4.8";
-var PLUGIN_SDK_MAJOR2 = Number(PLUGIN_SDK_VERSION2.split(".", 1)[0]);
-var projectKindValues2 = ["standard", "personal"];
-var projectKindSchema2 = external_exports.enum(projectKindValues2);
-var projectSchema2 = external_exports.object({
+var PLUGIN_SDK_VERSION3 = "0.4.8";
+var PLUGIN_SDK_MAJOR3 = Number(PLUGIN_SDK_VERSION3.split(".", 1)[0]);
+var projectKindValues3 = ["standard", "personal"];
+var projectKindSchema3 = external_exports.enum(projectKindValues3);
+var projectSchema3 = external_exports.object({
   id: external_exports.string(),
-  kind: projectKindSchema2,
+  kind: projectKindSchema3,
   name: external_exports.string(),
   gitRemoteUrl: external_exports.string().nullable(),
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var projectSourceTypeValues2 = ["local_path"];
-var projectSourceTypeSchema2 = external_exports.enum(projectSourceTypeValues2);
-var baseProjectSourceSchema2 = external_exports.object({
+var projectSourceTypeValues3 = ["local_path"];
+var projectSourceTypeSchema3 = external_exports.enum(projectSourceTypeValues3);
+var baseProjectSourceSchema3 = external_exports.object({
   id: external_exports.string(),
   projectId: external_exports.string(),
   isDefault: external_exports.boolean(),
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var localPathProjectSourceSchema2 = baseProjectSourceSchema2.extend({
+var localPathProjectSourceSchema3 = baseProjectSourceSchema3.extend({
   type: external_exports.literal("local_path"),
   hostId: external_exports.string(),
   path: external_exports.string()
 });
-var promptHistoryScopeValues2 = ["project", "thread"];
-var promptHistoryScopeSchema2 = external_exports.enum(promptHistoryScopeValues2);
-var promptHistoryEntrySchema2 = external_exports.object({
+var promptHistoryScopeValues3 = ["project", "thread"];
+var promptHistoryScopeSchema3 = external_exports.enum(promptHistoryScopeValues3);
+var promptHistoryEntrySchema3 = external_exports.object({
   id: external_exports.string().min(1),
   createdAt: external_exports.number(),
-  input: external_exports.array(promptInputSchema2).min(1)
+  input: external_exports.array(promptInputSchema3).min(1)
 });
-var PROVIDER_FORK_VALUES2 = ["none", "tip", "checkpoint"];
-var providerForkSchema2 = external_exports.enum(PROVIDER_FORK_VALUES2);
-var modelReasoningEffortSchema2 = external_exports.object({
-  reasoningEffort: reasoningLevelSchema2,
+var PROVIDER_FORK_VALUES3 = ["none", "tip", "checkpoint"];
+var providerForkSchema3 = external_exports.enum(PROVIDER_FORK_VALUES3);
+var modelReasoningEffortSchema3 = external_exports.object({
+  reasoningEffort: reasoningLevelSchema3,
   description: external_exports.string()
 });
-var availableModelSchema2 = external_exports.object({
+var availableModelSchema3 = external_exports.object({
   id: external_exports.string(),
   model: external_exports.string(),
   displayName: external_exports.string(),
@@ -37246,12 +41782,12 @@ var availableModelSchema2 = external_exports.object({
    * selected agent provider (for example, a model provider nested under Pi). */
   routeProviderId: external_exports.string().min(1).optional(),
   description: external_exports.string(),
-  supportedReasoningEfforts: external_exports.array(modelReasoningEffortSchema2),
-  defaultReasoningEffort: reasoningLevelSchema2,
+  supportedReasoningEfforts: external_exports.array(modelReasoningEffortSchema3),
+  defaultReasoningEffort: reasoningLevelSchema3,
   isDefault: external_exports.boolean()
 });
-var providerModelCatalogScopeSchema2 = external_exports.enum(["host", "workspace"]);
-var providerCapabilitiesSchema2 = external_exports.object({
+var providerModelCatalogScopeSchema3 = external_exports.enum(["host", "workspace"]);
+var providerCapabilitiesSchema3 = external_exports.object({
   supportsThreadArchive: external_exports.boolean(),
   supportsThreadRename: external_exports.boolean(),
   supportsServiceTier: external_exports.boolean(),
@@ -37263,7 +41799,7 @@ var providerCapabilitiesSchema2 = external_exports.object({
    * whole sessions (tip-only) and cannot stop at a checkpoint.
    */
   supportsSessionRewind: external_exports.boolean(),
-  permissionModes: external_exports.array(permissionModeSchema2).min(1),
+  permissionModes: external_exports.array(permissionModeSchema3).min(1),
   /**
    * How far one `model/list` answer travels: `"host"` when the bridge answers
    * from account or agent state and ignores the workspace path, so bb probes
@@ -37271,28 +41807,28 @@ var providerCapabilitiesSchema2 = external_exports.object({
    * answer. Declared by the provider's plugin — core never infers it from an
    * id.
    */
-  modelCatalogScope: providerModelCatalogScopeSchema2
+  modelCatalogScope: providerModelCatalogScopeSchema3
 });
-var providerComposerCommandSchema2 = external_exports.object({
-  trigger: promptMentionCommandTriggerSchema2,
+var providerComposerCommandSchema3 = external_exports.object({
+  trigger: promptMentionCommandTriggerSchema3,
   name: external_exports.string().min(1).regex(/^[^\s/$]+$/u),
   trailingText: external_exports.string().regex(/^\s*$/u)
 });
-var providerComposerActionSchema2 = external_exports.discriminatedUnion("kind", [
+var providerComposerActionSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("skills"),
-    trigger: promptMentionCommandTriggerSchema2
+    trigger: promptMentionCommandTriggerSchema3
   }),
   external_exports.object({
     kind: external_exports.literal("plan"),
-    command: providerComposerCommandSchema2
+    command: providerComposerCommandSchema3
   }),
   external_exports.object({
     kind: external_exports.literal("goal"),
-    command: providerComposerCommandSchema2
+    command: providerComposerCommandSchema3
   })
 ]);
-var providerStringsSchema2 = external_exports.object({
+var providerStringsSchema3 = external_exports.object({
   /** How to sign in on the host ("Run `claude` on the machine to sign in."). */
   signInHint: external_exports.string().min(1),
   /** Shown when a session's credentials expired. */
@@ -37306,20 +41842,20 @@ var providerStringsSchema2 = external_exports.object({
   /** Per-theme tint for the provider icon. */
   iconTint: external_exports.object({ light: external_exports.string().min(1), dark: external_exports.string().min(1) }).optional()
 });
-var providerOptionDescriptorSchema2 = external_exports.object({
+var providerOptionDescriptorSchema3 = external_exports.object({
   id: external_exports.string().min(1),
   label: external_exports.string().min(1),
   description: external_exports.string().min(1).optional()
 });
-var providerExtensionKindInfoSchema2 = external_exports.object({
+var providerExtensionKindInfoSchema3 = external_exports.object({
   item: external_exports.boolean(),
   state: external_exports.boolean()
 });
-var providerExtensionKindsSchema2 = external_exports.record(
-  extensionKindSchema2,
-  providerExtensionKindInfoSchema2
+var providerExtensionKindsSchema3 = external_exports.record(
+  extensionKindSchema3,
+  providerExtensionKindInfoSchema3
 );
-var providerInfoSchema2 = external_exports.object({
+var providerInfoSchema3 = external_exports.object({
   id: external_exports.string(),
   /**
    * The plugin that registered the provider (`bb.providers.register`). The
@@ -37351,8 +41887,8 @@ var providerInfoSchema2 = external_exports.object({
     usage: external_exports.boolean(),
     installation: external_exports.boolean()
   }),
-  capabilities: providerCapabilitiesSchema2,
-  composerActions: external_exports.array(providerComposerActionSchema2),
+  capabilities: providerCapabilitiesSchema3,
+  composerActions: external_exports.array(providerComposerActionSchema3),
   available: external_exports.boolean(),
   // -------------------------------------------------------------------------
   // Target-state projection (docs/provider-plugin-api.md §1). Optional and
@@ -37361,20 +41897,20 @@ var providerInfoSchema2 = external_exports.object({
   // `capabilities.supports*` fields above stay until WS2a stabilizes the
   // surface as one unit.
   // -------------------------------------------------------------------------
-  strings: providerStringsSchema2.optional(),
-  serviceTiers: external_exports.array(providerOptionDescriptorSchema2).optional(),
-  reasoningLevels: external_exports.array(providerOptionDescriptorSchema2).optional(),
-  extensionKinds: providerExtensionKindsSchema2.optional()
+  strings: providerStringsSchema3.optional(),
+  serviceTiers: external_exports.array(providerOptionDescriptorSchema3).optional(),
+  reasoningLevels: external_exports.array(providerOptionDescriptorSchema3).optional(),
+  extensionKinds: providerExtensionKindsSchema3.optional()
 });
-var providerRecoveryKindValues2 = [
+var providerRecoveryKindValues3 = [
   "sessionArchived",
   "authRequired",
   "restartRecommended",
   "staleTurn",
   "rateLimited"
 ];
-var providerRecoveryKindSchema2 = external_exports.enum(providerRecoveryKindValues2);
-var toolCallOutputItemSchema2 = external_exports.discriminatedUnion("type", [
+var providerRecoveryKindSchema3 = external_exports.enum(providerRecoveryKindValues3);
+var toolCallOutputItemSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("inputText"),
     text: external_exports.string()
@@ -37384,7 +41920,7 @@ var toolCallOutputItemSchema2 = external_exports.discriminatedUnion("type", [
     imageUrl: external_exports.string()
   })
 ]);
-var toolCallRequestSchema2 = external_exports.object({
+var toolCallRequestSchema3 = external_exports.object({
   requestId: external_exports.union([external_exports.string().min(1), external_exports.number()]),
   threadId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
@@ -37393,17 +41929,17 @@ var toolCallRequestSchema2 = external_exports.object({
   tool: external_exports.string().min(1),
   arguments: external_exports.unknown().optional()
 });
-var toolCallResponseSchema2 = external_exports.object({
-  contentItems: external_exports.array(toolCallOutputItemSchema2),
+var toolCallResponseSchema3 = external_exports.object({
+  contentItems: external_exports.array(toolCallOutputItemSchema3),
   success: external_exports.boolean()
 });
-var dynamicToolSchema2 = external_exports.object({
+var dynamicToolSchema3 = external_exports.object({
   name: external_exports.string(),
   description: external_exports.string(),
   inputSchema: external_exports.unknown(),
-  presentation: threadEventItemPresentationSchema2.optional()
+  presentation: threadEventItemPresentationSchema3.optional()
 });
-var queuedMessageWaitingOnKindValues2 = [
+var queuedMessageWaitingOnKindValues3 = [
   "time",
   "thread-busy",
   "turn-starting",
@@ -37412,40 +41948,40 @@ var queuedMessageWaitingOnKindValues2 = [
   "interaction",
   "plugin"
 ];
-var queuedMessageWaitingOnKindSchema2 = external_exports.enum(
-  queuedMessageWaitingOnKindValues2
+var queuedMessageWaitingOnKindSchema3 = external_exports.enum(
+  queuedMessageWaitingOnKindValues3
 );
-var queuedMessageWaitHostNameSchema2 = external_exports.string().min(1).max(200);
-var QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH2 = 200;
-var queuedMessageWaitReasonSchema2 = external_exports.string().min(1).max(QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH2);
-var queuedMessageWaitingOnSchema2 = external_exports.discriminatedUnion("kind", [
+var queuedMessageWaitHostNameSchema3 = external_exports.string().min(1).max(200);
+var QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH3 = 200;
+var queuedMessageWaitReasonSchema3 = external_exports.string().min(1).max(QUEUED_MESSAGE_WAIT_REASON_MAX_LENGTH3);
+var queuedMessageWaitingOnSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("time") }),
   external_exports.object({ kind: external_exports.literal("thread-busy") }),
   external_exports.object({ kind: external_exports.literal("turn-starting") }),
   external_exports.object({ kind: external_exports.literal("provisioning") }),
   external_exports.object({
     kind: external_exports.literal("host-offline"),
-    hostName: queuedMessageWaitHostNameSchema2
+    hostName: queuedMessageWaitHostNameSchema3
   }),
   external_exports.object({ kind: external_exports.literal("interaction") }),
   external_exports.object({
     kind: external_exports.literal("plugin"),
-    pluginId: pluginIdSchema2,
-    reason: queuedMessageWaitReasonSchema2
+    pluginId: pluginIdSchema3,
+    reason: queuedMessageWaitReasonSchema3
   })
 ]);
-var QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH2 = 200;
-var queuedMessageFailureReasonSchema2 = external_exports.string().min(1).max(QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH2);
-var QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX2 = "plugin:";
-var queuedMessageWaitHolderSchema2 = external_exports.templateLiteral([
-  QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX2,
-  pluginIdSchema2
+var QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH3 = 200;
+var queuedMessageFailureReasonSchema3 = external_exports.string().min(1).max(QUEUED_MESSAGE_FAILURE_REASON_MAX_LENGTH3);
+var QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX3 = "plugin:";
+var queuedMessageWaitHolderSchema3 = external_exports.templateLiteral([
+  QUEUED_MESSAGE_PLUGIN_WAIT_HOLDER_PREFIX3,
+  pluginIdSchema3
 ]);
-var queuedMessagePayloadKindValues2 = ["inline", "retry"];
-var queuedMessagePayloadKindSchema2 = external_exports.enum(
-  queuedMessagePayloadKindValues2
+var queuedMessagePayloadKindValues3 = ["inline", "retry"];
+var queuedMessagePayloadKindSchema3 = external_exports.enum(
+  queuedMessagePayloadKindValues3
 );
-var queuedMessagePayloadSchema2 = external_exports.discriminatedUnion("kind", [
+var queuedMessagePayloadSchema3 = external_exports.discriminatedUnion("kind", [
   external_exports.object({ kind: external_exports.literal("inline") }),
   external_exports.object({
     kind: external_exports.literal("retry"),
@@ -37454,7 +41990,7 @@ var queuedMessagePayloadSchema2 = external_exports.discriminatedUnion("kind", [
      * re-submits the same original blocks, so this id is carried forward
      * unchanged across attempts and `attempt` is what distinguishes them.
      */
-    retryOfTurnRequestId: clientTurnRequestIdSchema2,
+    retryOfTurnRequestId: clientTurnRequestIdSchema3,
     /** Which attempt this row will dispatch: 2 is the first retry. */
     attempt: external_exports.number().int().min(2),
     /**
@@ -37466,89 +42002,89 @@ var queuedMessagePayloadSchema2 = external_exports.discriminatedUnion("kind", [
      * outlives all three: it is a fact about the retry, not about what is
      * currently holding it. Filled at the boundary, so every row has one.
      */
-    reason: queuedMessageWaitReasonSchema2
+    reason: queuedMessageWaitReasonSchema3
   })
 ]);
-var queuedMessageSystemNoticeSchema2 = external_exports.object({
-  kind: systemMessageKindSchema2,
-  subject: systemMessageSubjectSchema2.nullable()
+var queuedMessageSystemNoticeSchema3 = external_exports.object({
+  kind: systemMessageKindSchema3,
+  subject: systemMessageSubjectSchema3.nullable()
 });
-var GENERATED_ID_ALPHABET2 = "23456789abcdefghijkmnpqrstuvwxyz";
-var GENERATED_ID_SUFFIX_LENGTH2 = 10;
-var THREAD_ID_PREFIX2 = "thr_";
-var RAW_THREAD_ID_PATTERN_SOURCE2 = `${THREAD_ID_PREFIX2}[${GENERATED_ID_ALPHABET2}]{${GENERATED_ID_SUFFIX_LENGTH2}}`;
-var rawThreadIdPattern2 = new RegExp(`^${RAW_THREAD_ID_PATTERN_SOURCE2}$`, "u");
-var rawThreadIdSchema2 = external_exports.string().regex(rawThreadIdPattern2);
-var threadEventRowInputSchema2 = external_exports.object({
+var GENERATED_ID_ALPHABET3 = "23456789abcdefghijkmnpqrstuvwxyz";
+var GENERATED_ID_SUFFIX_LENGTH3 = 10;
+var THREAD_ID_PREFIX3 = "thr_";
+var RAW_THREAD_ID_PATTERN_SOURCE3 = `${THREAD_ID_PREFIX3}[${GENERATED_ID_ALPHABET3}]{${GENERATED_ID_SUFFIX_LENGTH3}}`;
+var rawThreadIdPattern3 = new RegExp(`^${RAW_THREAD_ID_PATTERN_SOURCE3}$`, "u");
+var rawThreadIdSchema3 = external_exports.string().regex(rawThreadIdPattern3);
+var threadEventRowInputSchema3 = external_exports.object({
   id: external_exports.string(),
-  scope: threadEventScopeSchema2,
+  scope: threadEventScopeSchema3,
   threadId: external_exports.string(),
   seq: external_exports.number(),
-  type: threadEventTypeSchema2,
+  type: threadEventTypeSchema3,
   data: external_exports.record(external_exports.string(), external_exports.unknown()),
   createdAt: external_exports.number()
 });
-var storedTurnRequestTypeSet2 = /* @__PURE__ */ new Set([
+var storedTurnRequestTypeSet3 = /* @__PURE__ */ new Set([
   "client/turn/requested"
 ]);
-var LEGACY_TURN_REQUEST_TARGET2 = {
+var LEGACY_TURN_REQUEST_TARGET3 = {
   kind: "new-turn"
 };
-var storedTurnRequestEventDataSchema2 = turnRequestEventDataSchema2.extend({
+var storedTurnRequestEventDataSchema3 = turnRequestEventDataSchema3.extend({
   senderThreadId: external_exports.string().nullable().default(null),
-  target: turnRequestTargetSchema2.default(LEGACY_TURN_REQUEST_TARGET2),
+  target: turnRequestTargetSchema3.default(LEGACY_TURN_REQUEST_TARGET3),
   // Family-B taxonomy fields are new, so pre-change rows lack them. Default to
   // the generic `unlabeled` / no-subject shape here so old rows load without a
   // backfill migration — same pattern as `senderThreadId`.
-  systemMessageKind: systemMessageKindSchema2.default("unlabeled"),
-  systemMessageSubject: systemMessageSubjectSchema2.nullable().default(null)
+  systemMessageKind: systemMessageKindSchema3.default("unlabeled"),
+  systemMessageSubject: systemMessageSubjectSchema3.nullable().default(null)
 });
-function parseStoredTurnRequestEventData2(args) {
-  return storedTurnRequestEventDataSchema2.parse(args.data);
+function parseStoredTurnRequestEventData3(args) {
+  return storedTurnRequestEventDataSchema3.parse(args.data);
 }
-function toStoredThreadEventData2(event) {
+function toStoredThreadEventData3(event) {
   const { scope: _scope, threadId: _threadId, type: _type, ...data } = event;
   return data;
 }
-function omitStoredScopeFields2(data) {
+function omitStoredScopeFields3(data) {
   const { scope: _scope, turnId: _turnId, ...rest } = data;
   return rest;
 }
-function parseStoredThreadEvent2(args) {
-  const scopeResult = threadEventScopeSchema2.safeParse(args.scope);
+function parseStoredThreadEvent3(args) {
+  const scopeResult = threadEventScopeSchema3.safeParse(args.scope);
   if (!scopeResult.success) {
     throw new Error("Stored thread event is missing valid scope");
   }
   const scope = scopeResult.data;
-  const stored = convertLegacyStoredThreadEvent2(
+  const stored = convertLegacyStoredThreadEvent3(
     { type: args.type, data: args.data },
-    { turnId: getThreadEventScopeTurnId2(scope) ?? null }
+    { turnId: getThreadEventScopeTurnId3(scope) ?? null }
   );
-  const eventData = storedTurnRequestTypeSet2.has(stored.type) ? parseStoredTurnRequestEventData2({ ...args, data: stored.data }) : stored.data;
-  return threadEventSchema2.parse({
-    ...omitStoredScopeFields2(eventData),
+  const eventData = storedTurnRequestTypeSet3.has(stored.type) ? parseStoredTurnRequestEventData3({ ...args, data: stored.data }) : stored.data;
+  return threadEventSchema3.parse({
+    ...omitStoredScopeFields3(eventData),
     ...args.providerThreadId != null ? { providerThreadId: args.providerThreadId } : {},
     scope,
     threadId: args.threadId,
     type: stored.type
   });
 }
-function buildThreadEventRow2(args) {
+function buildThreadEventRow3(args) {
   const { event, ...row } = args;
   return {
     ...row,
     type: event.type,
-    data: toStoredThreadEventData2(event)
+    data: toStoredThreadEventData3(event)
   };
 }
-function parseThreadEventRowInput2(row) {
-  return buildThreadEventRow2({
+function parseThreadEventRowInput3(row) {
+  return buildThreadEventRow3({
     id: row.id,
     scope: row.scope,
     threadId: row.threadId,
     seq: row.seq,
     createdAt: row.createdAt,
-    event: parseStoredThreadEvent2({
+    event: parseStoredThreadEvent3({
       type: row.type,
       data: row.data,
       threadId: row.threadId,
@@ -37556,24 +42092,24 @@ function parseThreadEventRowInput2(row) {
     })
   });
 }
-var threadEventRowSchema2 = threadEventRowInputSchema2.transform(
-  (row) => parseThreadEventRowInput2(row)
+var threadEventRowSchema3 = threadEventRowInputSchema3.transform(
+  (row) => parseThreadEventRowInput3(row)
 );
-var TERMINAL_COLS_MAX2 = 500;
-var TERMINAL_ROWS_MAX2 = 200;
-var TERMINAL_DATA_MAX_BYTES2 = 64 * 1024;
-var TERMINAL_DATA_MAX_BASE64_LENGTH2 = Math.ceil(TERMINAL_DATA_MAX_BYTES2 / 3) * 4;
-var terminalBase64DataPattern2 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
-var terminalSessionStatusValues2 = [
+var TERMINAL_COLS_MAX3 = 500;
+var TERMINAL_ROWS_MAX3 = 200;
+var TERMINAL_DATA_MAX_BYTES3 = 64 * 1024;
+var TERMINAL_DATA_MAX_BASE64_LENGTH3 = Math.ceil(TERMINAL_DATA_MAX_BYTES3 / 3) * 4;
+var terminalBase64DataPattern3 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+var terminalSessionStatusValues3 = [
   "starting",
   "running",
   "disconnected",
   "exited"
 ];
-var terminalSessionStatusSchema2 = external_exports.enum(
-  terminalSessionStatusValues2
+var terminalSessionStatusSchema3 = external_exports.enum(
+  terminalSessionStatusValues3
 );
-var terminalSessionCloseReasonValues2 = [
+var terminalSessionCloseReasonValues3 = [
   "user",
   "process-exit",
   "daemon-disconnect",
@@ -37582,26 +42118,26 @@ var terminalSessionCloseReasonValues2 = [
   "thread-deleted",
   "open-timeout"
 ];
-var terminalSessionCloseReasonSchema2 = external_exports.enum(
-  terminalSessionCloseReasonValues2
+var terminalSessionCloseReasonSchema3 = external_exports.enum(
+  terminalSessionCloseReasonValues3
 );
-function getTerminalBase64DecodedByteLength2(value) {
+function getTerminalBase64DecodedByteLength3(value) {
   const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   return value.length / 4 * 3 - padding;
 }
-var terminalColsSchema2 = external_exports.number().int().positive().max(
-  TERMINAL_COLS_MAX2
+var terminalColsSchema3 = external_exports.number().int().positive().max(
+  TERMINAL_COLS_MAX3
 );
-var terminalRowsSchema2 = external_exports.number().int().positive().max(
-  TERMINAL_ROWS_MAX2
+var terminalRowsSchema3 = external_exports.number().int().positive().max(
+  TERMINAL_ROWS_MAX3
 );
-var terminalDataBase64Schema2 = external_exports.string().min(1).max(TERMINAL_DATA_MAX_BASE64_LENGTH2).regex(terminalBase64DataPattern2).refine(
-  (value) => getTerminalBase64DecodedByteLength2(value) <= TERMINAL_DATA_MAX_BYTES2,
+var terminalDataBase64Schema3 = external_exports.string().min(1).max(TERMINAL_DATA_MAX_BASE64_LENGTH3).regex(terminalBase64DataPattern3).refine(
+  (value) => getTerminalBase64DecodedByteLength3(value) <= TERMINAL_DATA_MAX_BYTES3,
   {
-    message: `Terminal data must decode to ${TERMINAL_DATA_MAX_BYTES2} bytes or less`
+    message: `Terminal data must decode to ${TERMINAL_DATA_MAX_BYTES3} bytes or less`
   }
 );
-var workspaceDiffTargetSchema2 = external_exports.discriminatedUnion("type", [
+var workspaceDiffTargetSchema3 = external_exports.discriminatedUnion("type", [
   external_exports.object({
     type: external_exports.literal("uncommitted")
   }),
@@ -37618,7 +42154,7 @@ var workspaceDiffTargetSchema2 = external_exports.discriminatedUnion("type", [
     sha: external_exports.string().regex(/^[0-9a-f]{4,40}$/iu)
   })
 ]);
-var rawDiffFileStatSchema2 = external_exports.object({
+var rawDiffFileStatSchema3 = external_exports.object({
   path: external_exports.string(),
   previousPath: external_exports.string().nullable(),
   statusLetter: external_exports.enum(["A", "M", "D", "R", "C", "T"]),
@@ -37627,7 +42163,7 @@ var rawDiffFileStatSchema2 = external_exports.object({
   binary: external_exports.boolean(),
   origin: external_exports.enum(["tracked", "untracked"])
 });
-var threadGitDiffResponseSchema2 = external_exports.object({
+var threadGitDiffResponseSchema3 = external_exports.object({
   diff: external_exports.string(),
   truncated: external_exports.boolean(),
   shortstat: external_exports.string(),
@@ -37644,17 +42180,17 @@ var threadGitDiffResponseSchema2 = external_exports.object({
    */
   mergeBaseRef: external_exports.string().nullable()
 });
-var threadSearchSourceKindValues2 = [
+var threadSearchSourceKindValues3 = [
   "title",
   "title_fallback",
   "user_message",
   "assistant_message",
   "system_message"
 ];
-var threadSearchSourceKindSchema2 = external_exports.enum(
-  threadSearchSourceKindValues2
+var threadSearchSourceKindSchema3 = external_exports.enum(
+  threadSearchSourceKindValues3
 );
-var threadTimelineActivePromptModeSchema2 = external_exports.object({
+var threadTimelineActivePromptModeSchema3 = external_exports.object({
   mode: external_exports.literal("plan"),
   /**
    * Any provider id. Eligibility is not this field's job: it comes from the
@@ -37666,7 +42202,7 @@ var threadTimelineActivePromptModeSchema2 = external_exports.object({
   providerId: external_exports.string().min(1),
   prompt: external_exports.string()
 }).strict();
-var threadTimelineModelFallbackSchema2 = external_exports.object({
+var threadTimelineModelFallbackSchema3 = external_exports.object({
   sourceSeq: external_exports.number().int().nonnegative(),
   detectedAt: external_exports.number(),
   originalModel: external_exports.string().min(1),
@@ -37674,24 +42210,24 @@ var threadTimelineModelFallbackSchema2 = external_exports.object({
   reason: external_exports.enum(["refusal", "provider"]),
   message: external_exports.string()
 });
-var threadTimelinePendingTodoItemStatusSchema2 = external_exports.enum([
+var threadTimelinePendingTodoItemStatusSchema3 = external_exports.enum([
   "pending",
   "in_progress",
   "completed"
 ]);
-var threadTimelinePendingTodoItemSchema2 = external_exports.object({
+var threadTimelinePendingTodoItemSchema3 = external_exports.object({
   id: external_exports.string(),
   text: external_exports.string(),
-  status: threadTimelinePendingTodoItemStatusSchema2
+  status: threadTimelinePendingTodoItemStatusSchema3
 });
-var threadTimelinePendingTodosSchema2 = external_exports.object({
+var threadTimelinePendingTodosSchema3 = external_exports.object({
   sourceSeq: external_exports.number().int().nonnegative(),
   updatedAt: external_exports.number(),
-  items: external_exports.array(threadTimelinePendingTodoItemSchema2)
+  items: external_exports.array(threadTimelinePendingTodoItemSchema3)
 });
-var threadVisibilityValues2 = ["visible", "hidden"];
-var threadVisibilitySchema2 = external_exports.enum(threadVisibilityValues2);
-var threadStatusValues2 = [
+var threadVisibilityValues3 = ["visible", "hidden"];
+var threadVisibilitySchema3 = external_exports.enum(threadVisibilityValues3);
+var threadStatusValues3 = [
   "pending",
   "idle",
   "starting",
@@ -37699,38 +42235,38 @@ var threadStatusValues2 = [
   "stopping",
   "error"
 ];
-var threadStatusSchema2 = external_exports.enum(threadStatusValues2);
-var threadOriginKindValues2 = ["fork"];
-var threadOriginKindSchema2 = external_exports.enum(threadOriginKindValues2);
-var threadRuntimeDisplayStatusValues2 = [
-  ...threadStatusValues2,
+var threadStatusSchema3 = external_exports.enum(threadStatusValues3);
+var threadOriginKindValues3 = ["fork"];
+var threadOriginKindSchema3 = external_exports.enum(threadOriginKindValues3);
+var threadRuntimeDisplayStatusValues3 = [
+  ...threadStatusValues3,
   "provisioning",
   "host-reconnecting",
   "waiting-for-host"
 ];
-var threadRuntimeDisplayStatusSchema2 = external_exports.enum(
-  threadRuntimeDisplayStatusValues2
+var threadRuntimeDisplayStatusSchema3 = external_exports.enum(
+  threadRuntimeDisplayStatusValues3
 );
-var threadRuntimeStateSchema2 = external_exports.object({
-  displayStatus: threadRuntimeDisplayStatusSchema2,
+var threadRuntimeStateSchema3 = external_exports.object({
+  displayStatus: threadRuntimeDisplayStatusSchema3,
   hostReconnectGraceExpiresAt: external_exports.number().nullable()
 });
-var threadActivityStateSchema2 = external_exports.object({
+var threadActivityStateSchema3 = external_exports.object({
   activeWorkflowCount: external_exports.number().int().nonnegative(),
   activeBackgroundAgentCount: external_exports.number().int().nonnegative(),
   activeBackgroundCommandCount: external_exports.number().int().nonnegative(),
   activePlanModeCount: external_exports.number().int().nonnegative(),
   activeGoalCount: external_exports.number().int().nonnegative()
 });
-var workspaceStateValues2 = [
+var workspaceStateValues3 = [
   "clean",
   "untracked",
   "dirty_uncommitted",
   "committed_unmerged",
   "dirty_and_committed_unmerged"
 ];
-var workspaceStateSchema2 = external_exports.enum(workspaceStateValues2);
-var workspaceFileStatusKindSchema2 = external_exports.enum([
+var workspaceStateSchema3 = external_exports.enum(workspaceStateValues3);
+var workspaceFileStatusKindSchema3 = external_exports.enum([
   "M",
   "A",
   "D",
@@ -37745,9 +42281,9 @@ var workspaceFileStatusKindSchema2 = external_exports.enum([
    */
   "?"
 ]);
-var workspaceFileStatusSchema2 = external_exports.object({
+var workspaceFileStatusSchema3 = external_exports.object({
   path: external_exports.string(),
-  status: workspaceFileStatusKindSchema2,
+  status: workspaceFileStatusKindSchema3,
   /**
    * Per-file line counts from `git diff --numstat`. Null when the count is
    * unknown — binary files (numstat reports `-`) and untracked files (numstat
@@ -37756,49 +42292,49 @@ var workspaceFileStatusSchema2 = external_exports.object({
   insertions: external_exports.number().nullable(),
   deletions: external_exports.number().nullable()
 });
-var workspaceCommitSummarySchema2 = external_exports.object({
+var workspaceCommitSummarySchema3 = external_exports.object({
   sha: external_exports.string(),
   shortSha: external_exports.string(),
   subject: external_exports.string(),
   authorName: external_exports.string(),
   authoredAt: external_exports.number()
 });
-var workspaceChangeStatsSchema2 = external_exports.object({
+var workspaceChangeStatsSchema3 = external_exports.object({
   insertions: external_exports.number(),
   deletions: external_exports.number(),
   /** False when line totals omit files whose contents were intentionally not read. */
   lineStatsComplete: external_exports.boolean(),
-  files: external_exports.array(workspaceFileStatusSchema2)
+  files: external_exports.array(workspaceFileStatusSchema3)
 });
-var workspaceWorkingTreeSchema2 = workspaceChangeStatsSchema2.extend({
+var workspaceWorkingTreeSchema3 = workspaceChangeStatsSchema3.extend({
   hasUncommittedChanges: external_exports.boolean(),
-  state: workspaceStateSchema2
+  state: workspaceStateSchema3
 });
-var workspaceBranchSchema2 = external_exports.object({
+var workspaceBranchSchema3 = external_exports.object({
   currentBranch: external_exports.string().nullable(),
   defaultBranch: external_exports.string()
 });
-var workspaceMergeBaseSchema2 = workspaceChangeStatsSchema2.extend({
+var workspaceMergeBaseSchema3 = workspaceChangeStatsSchema3.extend({
   mergeBaseBranch: external_exports.string(),
   baseRef: external_exports.string().nullable(),
   aheadCount: external_exports.number(),
   behindCount: external_exports.number(),
   hasCommittedUnmergedChanges: external_exports.boolean(),
-  commits: external_exports.array(workspaceCommitSummarySchema2)
+  commits: external_exports.array(workspaceCommitSummarySchema3)
 });
-var workspaceStatusSchema2 = external_exports.object({
-  workingTree: workspaceWorkingTreeSchema2,
-  checkout: gitCheckoutRefSchema2,
-  branch: workspaceBranchSchema2,
-  mergeBase: workspaceMergeBaseSchema2.nullable()
+var workspaceStatusSchema3 = external_exports.object({
+  workingTree: workspaceWorkingTreeSchema3,
+  checkout: gitCheckoutRefSchema3,
+  branch: workspaceBranchSchema3,
+  mergeBase: workspaceMergeBaseSchema3.nullable()
 });
-var gitHostPullRequestCheckStatusSchema2 = external_exports.enum([
+var gitHostPullRequestCheckStatusSchema3 = external_exports.enum([
   "queued",
   "in_progress",
   "completed",
   "unknown"
 ]);
-var gitHostPullRequestCheckConclusionSchema2 = external_exports.enum([
+var gitHostPullRequestCheckConclusionSchema3 = external_exports.enum([
   "success",
   "failure",
   "cancelled",
@@ -37810,19 +42346,19 @@ var gitHostPullRequestCheckConclusionSchema2 = external_exports.enum([
   "stale",
   "unknown"
 ]);
-var gitHostPullRequestCheckSchema2 = external_exports.object({
+var gitHostPullRequestCheckSchema3 = external_exports.object({
   name: external_exports.string().min(1),
-  status: gitHostPullRequestCheckStatusSchema2,
-  conclusion: gitHostPullRequestCheckConclusionSchema2.nullable(),
+  status: gitHostPullRequestCheckStatusSchema3,
+  conclusion: gitHostPullRequestCheckConclusionSchema3.nullable(),
   url: external_exports.string().url().nullable(),
   startedAt: external_exports.string().datetime().nullable()
 }).strict();
-var gitHostPullRequestReviewDecisionSchema2 = external_exports.enum([
+var gitHostPullRequestReviewDecisionSchema3 = external_exports.enum([
   "APPROVED",
   "CHANGES_REQUESTED",
   "REVIEW_REQUIRED"
 ]);
-var gitHostPullRequestMergeStateStatusSchema2 = external_exports.enum([
+var gitHostPullRequestMergeStateStatusSchema3 = external_exports.enum([
   "BEHIND",
   "BLOCKED",
   "CLEAN",
@@ -37832,12 +42368,12 @@ var gitHostPullRequestMergeStateStatusSchema2 = external_exports.enum([
   "UNKNOWN",
   "UNSTABLE"
 ]);
-var gitHostPullRequestMergeableSchema2 = external_exports.enum([
+var gitHostPullRequestMergeableSchema3 = external_exports.enum([
   "CONFLICTING",
   "MERGEABLE",
   "UNKNOWN"
 ]);
-var gitHostPullRequestSchema2 = external_exports.object({
+var gitHostPullRequestSchema3 = external_exports.object({
   number: external_exports.number().int().positive(),
   title: external_exports.string(),
   state: external_exports.enum(["OPEN", "CLOSED", "MERGED"]),
@@ -37846,56 +42382,56 @@ var gitHostPullRequestSchema2 = external_exports.object({
   baseRefName: external_exports.string(),
   headRefName: external_exports.string(),
   updatedAt: external_exports.string().datetime(),
-  checks: external_exports.array(gitHostPullRequestCheckSchema2),
-  reviewDecision: gitHostPullRequestReviewDecisionSchema2.nullable(),
+  checks: external_exports.array(gitHostPullRequestCheckSchema3),
+  reviewDecision: gitHostPullRequestReviewDecisionSchema3.nullable(),
   reviewRequestCount: external_exports.number().int().nonnegative(),
-  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema2.nullable(),
-  mergeable: gitHostPullRequestMergeableSchema2.nullable()
+  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema3.nullable(),
+  mergeable: gitHostPullRequestMergeableSchema3.nullable()
 }).strict();
-var pullRequestStateSchema2 = external_exports.enum([
+var pullRequestStateSchema3 = external_exports.enum([
   "draft",
   "open",
   "merged",
   "closed"
 ]);
-var threadPullRequestChecksStateSchema2 = external_exports.enum([
+var threadPullRequestChecksStateSchema3 = external_exports.enum([
   "passing",
   "failing",
   "pending",
   "no_checks",
   "unknown"
 ]);
-var threadPullRequestChecksSchema2 = external_exports.object({
-  state: threadPullRequestChecksStateSchema2,
+var threadPullRequestChecksSchema3 = external_exports.object({
+  state: threadPullRequestChecksStateSchema3,
   totalCount: external_exports.number().int().nonnegative(),
   passedCount: external_exports.number().int().nonnegative(),
   failedCount: external_exports.number().int().nonnegative(),
   pendingCount: external_exports.number().int().nonnegative()
 }).strict();
-var threadPullRequestReviewStateSchema2 = external_exports.enum([
+var threadPullRequestReviewStateSchema3 = external_exports.enum([
   "approved",
   "changes_requested",
   "review_required",
   "review_requested",
   "none"
 ]);
-var threadPullRequestReviewSchema2 = external_exports.object({
-  state: threadPullRequestReviewStateSchema2,
+var threadPullRequestReviewSchema3 = external_exports.object({
+  state: threadPullRequestReviewStateSchema3,
   reviewRequestCount: external_exports.number().int().nonnegative()
 }).strict();
-var threadPullRequestMergeabilityStateSchema2 = external_exports.enum([
+var threadPullRequestMergeabilityStateSchema3 = external_exports.enum([
   "mergeable",
   "conflicts",
   "blocked",
   "draft",
   "unknown"
 ]);
-var threadPullRequestMergeabilitySchema2 = external_exports.object({
-  state: threadPullRequestMergeabilityStateSchema2,
-  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema2.nullable(),
-  mergeable: gitHostPullRequestMergeableSchema2.nullable()
+var threadPullRequestMergeabilitySchema3 = external_exports.object({
+  state: threadPullRequestMergeabilityStateSchema3,
+  mergeStateStatus: gitHostPullRequestMergeStateStatusSchema3.nullable(),
+  mergeable: gitHostPullRequestMergeableSchema3.nullable()
 }).strict();
-var threadPullRequestAttentionStateSchema2 = external_exports.enum([
+var threadPullRequestAttentionStateSchema3 = external_exports.enum([
   "checks_failed",
   "checks_pending",
   "changes_requested",
@@ -37908,38 +42444,38 @@ var threadPullRequestAttentionStateSchema2 = external_exports.enum([
   "closed",
   "none"
 ]);
-var threadPullRequestSchema2 = external_exports.object({
+var threadPullRequestSchema3 = external_exports.object({
   number: external_exports.number().int().positive(),
   title: external_exports.string(),
-  state: pullRequestStateSchema2,
+  state: pullRequestStateSchema3,
   url: external_exports.string().url(),
   baseRefName: external_exports.string(),
   headRefName: external_exports.string(),
   updatedAt: external_exports.string().datetime(),
-  checks: threadPullRequestChecksSchema2,
-  review: threadPullRequestReviewSchema2,
-  mergeability: threadPullRequestMergeabilitySchema2,
-  attention: threadPullRequestAttentionStateSchema2
+  checks: threadPullRequestChecksSchema3,
+  review: threadPullRequestReviewSchema3,
+  mergeability: threadPullRequestMergeabilitySchema3,
+  attention: threadPullRequestAttentionStateSchema3
 }).strict();
-var threadQueuedMessageSchema2 = external_exports.object({
+var threadQueuedMessageSchema3 = external_exports.object({
   id: external_exports.string(),
   threadId: external_exports.string().optional(),
-  content: external_exports.array(promptInputSchema2).min(1),
+  content: external_exports.array(promptInputSchema3).min(1),
   model: external_exports.string().min(1),
-  reasoningLevel: reasoningLevelSchema2,
-  permissionMode: permissionModeSchema2,
-  serviceTier: serviceTierSchema2,
+  reasoningLevel: reasoningLevelSchema3,
+  permissionMode: permissionModeSchema3,
+  serviceTier: serviceTierSchema3,
   groupWithNext: external_exports.boolean(),
   senderThreadId: external_exports.string().nullable().optional(),
   sendAt: external_exports.number().int().nonnegative().nullable().default(null),
-  waitingOn: queuedMessageWaitingOnSchema2.nullable().default(null),
-  failureReason: queuedMessageFailureReasonSchema2.nullable().default(null),
-  payload: queuedMessagePayloadSchema2.default({ kind: "inline" }),
+  waitingOn: queuedMessageWaitingOnSchema3.nullable().default(null),
+  failureReason: queuedMessageFailureReasonSchema3.nullable().default(null),
+  payload: queuedMessagePayloadSchema3.default({ kind: "inline" }),
   editable: external_exports.boolean().default(true),
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var threadSchema2 = external_exports.object({
+var threadSchema3 = external_exports.object({
   id: external_exports.string(),
   projectId: external_exports.string(),
   environmentId: external_exports.string().nullable(),
@@ -37947,13 +42483,13 @@ var threadSchema2 = external_exports.object({
   title: external_exports.string().nullable(),
   titleFallback: external_exports.string().nullable(),
   sectionId: external_exports.string().nullable(),
-  status: threadStatusSchema2,
+  status: threadStatusSchema3,
   parentThreadId: external_exports.string().nullable(),
   sourceThreadId: external_exports.string().nullable(),
-  originKind: threadOriginKindSchema2.nullable(),
+  originKind: threadOriginKindSchema3.nullable(),
   /** Id of the plugin that spawned this thread; null for non-plugin origins. */
   originPluginId: external_exports.string().nullable(),
-  visibility: threadVisibilitySchema2,
+  visibility: threadVisibilitySchema3,
   archivedAt: external_exports.number().nullable(),
   pinnedAt: external_exports.number().nullable(),
   deletedAt: external_exports.number().nullable(),
@@ -37962,42 +42498,42 @@ var threadSchema2 = external_exports.object({
   createdAt: external_exports.number(),
   updatedAt: external_exports.number()
 });
-var threadWithRuntimeSchema2 = threadSchema2.extend({
-  runtime: threadRuntimeStateSchema2
+var threadWithRuntimeSchema3 = threadSchema3.extend({
+  runtime: threadRuntimeStateSchema3
 });
-var threadQueuedWorkValues2 = ["none", "waiting", "failed"];
-var threadQueuedWorkSchema2 = external_exports.enum(threadQueuedWorkValues2);
-var threadListEntrySchema2 = threadWithRuntimeSchema2.extend({
-  activity: threadActivityStateSchema2,
-  queuedWork: threadQueuedWorkSchema2.default("none"),
+var threadQueuedWorkValues3 = ["none", "waiting", "failed"];
+var threadQueuedWorkSchema3 = external_exports.enum(threadQueuedWorkValues3);
+var threadListEntrySchema3 = threadWithRuntimeSchema3.extend({
+  activity: threadActivityStateSchema3,
+  queuedWork: threadQueuedWorkSchema3.default("none"),
   pinSortKey: external_exports.string().nullable(),
   hasPendingInteraction: external_exports.boolean(),
   environmentHostId: external_exports.string().nullable(),
   environmentName: external_exports.string().nullable(),
   environmentBranchName: external_exports.string().nullable(),
-  environmentWorkspaceDisplayKind: environmentWorkspaceDisplayKindSchema2
+  environmentWorkspaceDisplayKind: environmentWorkspaceDisplayKindSchema3
 });
-var RUN_STATE_PRESENTATION2 = {
+var RUN_STATE_PRESENTATION3 = {
   "in-progress": { icon: "Loading", label: "In progress", inFlight: true },
   succeeded: { icon: "CircleCheck", label: "Succeeded", inFlight: false },
   failed: { icon: "CircleX", label: "Failed", inFlight: false },
   skipped: { icon: "ArrowTurnForward", label: "Skipped", inFlight: false }
 };
-var UPDATE_ACTION_ICON2 = "Download";
-var UPDATE_STATE_PRESENTATION2 = {
+var UPDATE_ACTION_ICON3 = "Download";
+var UPDATE_STATE_PRESENTATION3 = {
   "up-to-date": {
-    icon: RUN_STATE_PRESENTATION2.succeeded.icon,
+    icon: RUN_STATE_PRESENTATION3.succeeded.icon,
     label: "Up to date",
     tone: "muted"
   },
   "in-progress": {
-    icon: RUN_STATE_PRESENTATION2["in-progress"].icon,
+    icon: RUN_STATE_PRESENTATION3["in-progress"].icon,
     label: "In progress",
     tone: "muted",
     inFlight: true
   },
   "update-available": {
-    icon: UPDATE_ACTION_ICON2,
+    icon: UPDATE_ACTION_ICON3,
     label: "Update available",
     tone: "muted"
   },
@@ -38013,13 +42549,13 @@ var UPDATE_STATE_PRESENTATION2 = {
     tone: "muted"
   },
   failed: {
-    icon: RUN_STATE_PRESENTATION2.failed.icon,
+    icon: RUN_STATE_PRESENTATION3.failed.icon,
     label: "Failed",
     tone: "error"
   },
   offline: { icon: "CircleX", label: "Offline", tone: "muted" }
 };
-var PROMPT_ATTACHMENT_MAX_BYTES2 = 35 * 1024 * 1024;
+var PROMPT_ATTACHMENT_MAX_BYTES3 = 35 * 1024 * 1024;
 var bashArgsSchema2 = external_exports.object({
   command: external_exports.string().optional(),
   cwd: external_exports.string().optional()
@@ -38126,7 +42662,7 @@ var normalizedToolCallRequestSchema2 = external_exports.object({
   arguments: external_exports.unknown()
 });
 var providerRecoveryHintSchema2 = external_exports.object({
-  kind: providerRecoveryKindSchema2,
+  kind: providerRecoveryKindSchema3,
   message: external_exports.string().min(1),
   retryable: external_exports.boolean()
 });
@@ -38170,7 +42706,7 @@ var bridgeCapabilitiesSchema2 = external_exports.object({
    * for UI affordances; this is the operative truth, and it may only narrow
    * the declaration, never widen it.
    */
-  fork: providerForkSchema2.default("none"),
+  fork: providerForkSchema3.default("none"),
   /**
    * Where the thread's approval policy is enforced. "runtime" bridges
    * forward every approval request and the runtime applies the thread
@@ -38241,14 +42777,14 @@ var initializeResultSchema2 = external_exports.object({
 }).passthrough();
 var bridgeExecutionOptionsSchema2 = external_exports.object({
   model: external_exports.string().min(1).optional(),
-  serviceTier: serviceTierSchema2.optional(),
-  reasoningLevel: reasoningLevelSchema2.optional(),
+  serviceTier: serviceTierSchema3.optional(),
+  reasoningLevel: reasoningLevelSchema3.optional(),
   /** Frozen for the life of a provider session; applied at construction. */
   instructions: external_exports.string().optional(),
   envVars: external_exports.record(external_exports.string(), external_exports.string()).optional(),
   /** Provider-scoped session options. Opaque outside the owning bridge. */
   providerOptions: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
-}).and(runtimePermissionPolicySchema2);
+}).and(runtimePermissionPolicySchema3);
 var BRIDGE_REQUEST_METHODS2 = {
   initialize: "initialize",
   modelList: "model/list",
@@ -38279,14 +42815,14 @@ var sessionConstructionFields2 = {
   threadId: external_exports.string().min(1),
   cwd: external_exports.string().min(1),
   options: bridgeExecutionOptionsSchema2,
-  dynamicTools: external_exports.array(dynamicToolSchema2).optional(),
+  dynamicTools: external_exports.array(dynamicToolSchema3).optional(),
   disallowedTools: external_exports.array(external_exports.string().min(1)).optional(),
-  instructionMode: instructionModeSchema2
+  instructionMode: instructionModeSchema3
 };
 var modelListParamsSchema2 = external_exports.object({ cwd: external_exports.string().min(1).optional() }).passthrough();
 var threadStartParamsSchema2 = external_exports.object({
   ...sessionConstructionFields2,
-  input: external_exports.array(promptInputSchema2).optional()
+  input: external_exports.array(promptInputSchema3).optional()
 }).passthrough();
 var threadResumeParamsSchema2 = external_exports.object({
   ...sessionConstructionFields2,
@@ -38332,8 +42868,8 @@ var threadNameSetParamsSchema2 = external_exports.object({
 var turnInputFields2 = {
   threadId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
-  input: external_exports.array(promptInputSchema2),
-  clientRequestId: clientTurnRequestIdSchema2,
+  input: external_exports.array(promptInputSchema3),
+  clientRequestId: clientTurnRequestIdSchema3,
   options: bridgeExecutionOptionsSchema2
 };
 var turnStartParamsSchema2 = external_exports.object(turnInputFields2).passthrough();
@@ -38360,8 +42896,8 @@ var threadIdentityResultSchema2 = external_exports.object({
   sessionRestorable: external_exports.boolean().optional()
 }).passthrough();
 var modelListResultSchema2 = external_exports.object({
-  models: external_exports.array(availableModelSchema2),
-  selectedOnlyModels: external_exports.array(availableModelSchema2).default([]),
+  models: external_exports.array(availableModelSchema3),
+  selectedOnlyModels: external_exports.array(availableModelSchema3).default([]),
   acpMode: external_exports.object({
     currentValue: external_exports.string().optional(),
     options: external_exports.array(external_exports.object({ value: external_exports.string(), name: external_exports.string().optional() }))
@@ -38423,9 +42959,9 @@ var interactionRequestParamsSchema2 = external_exports.object({
   providerThreadId: external_exports.string().min(1),
   threadId: external_exports.string().min(1).optional(),
   turnId: external_exports.union([external_exports.string().min(1), external_exports.null()]),
-  payload: pendingInteractionPayloadSchema2
+  payload: pendingInteractionPayloadSchema3
 }).passthrough();
-var deltaPresentationSchema2 = threadEventItemPresentationSchema2;
+var deltaPresentationSchema2 = threadEventItemPresentationSchema3;
 var THREAD_DELTA_KEY_SEPARATOR2 = "";
 var deltaKeyPartSchema2 = external_exports.string().min(1).refine((value) => !value.includes(THREAD_DELTA_KEY_SEPARATOR2), {
   message: "provider keys must not contain the internal key separator (\\u001f)"
@@ -38459,12 +42995,12 @@ var deltaBackgroundTaskShapeSchema2 = external_exports.object({
   familyId: external_exports.string().min(1),
   taskType: external_exports.string(),
   description: external_exports.string(),
-  status: threadEventItemStatusSchema2,
-  taskStatus: backgroundTaskStatusSchema2,
+  status: threadEventItemStatusSchema3,
+  taskStatus: backgroundTaskStatusSchema3,
   skipTranscript: external_exports.boolean(),
   workflowName: external_exports.string().optional(),
-  workflow: workflowProgressSnapshotSchema2.optional(),
-  usage: backgroundTaskUsageSchema2.optional(),
+  workflow: workflowProgressSnapshotSchema3.optional(),
+  usage: backgroundTaskUsageSchema3.optional(),
   summary: external_exports.string().optional(),
   error: external_exports.string().optional(),
   outputFile: external_exports.string().optional()
@@ -38476,7 +43012,7 @@ var deltaFileReadShapeSchema2 = external_exports.object({
 });
 var deltaSearchShapeSchema2 = external_exports.object({
   type: external_exports.literal("search"),
-  mode: threadEventSearchModeSchema2,
+  mode: threadEventSearchModeSchema3,
   query: external_exports.string(),
   path: external_exports.string().optional(),
   cmd: external_exports.string().optional()
@@ -38490,13 +43026,13 @@ var deltaDelegationShapeSchema2 = external_exports.object({
 });
 var deltaPlanStepsShapeSchema2 = external_exports.object({
   type: external_exports.literal("planSteps"),
-  steps: external_exports.array(threadEventPlanStepSchema2),
+  steps: external_exports.array(threadEventPlanStepSchema3),
   explanation: external_exports.string().optional()
 });
 var deltaExtensionShapeSchema2 = external_exports.object({
   type: external_exports.literal("extension"),
-  kind: extensionKindSchema2,
-  payload: jsonValueSchema2
+  kind: extensionKindSchema3,
+  payload: jsonValueSchema3
 });
 var deltaItemShapeSchema2 = external_exports.discriminatedUnion("type", [
   external_exports.object({
@@ -38573,7 +43109,7 @@ var deltaOutputChannelSchema2 = external_exports.enum(["command", "fileChange"])
 var deltaErrorSchema2 = external_exports.object({ message: external_exports.string() });
 var deltaAttachSchema2 = external_exports.enum(["open", "currentOrLast"]);
 var deltaNoTurnFallbackSchema2 = external_exports.object({
-  raw: providerRawEventSchema2,
+  raw: providerRawEventSchema3,
   rawType: external_exports.string()
 });
 function requireExtensionPresentation2(delta, ctx) {
@@ -38594,7 +43130,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("input.accepted"),
-    clientRequestId: clientTurnRequestIdSchema2,
+    clientRequestId: clientTurnRequestIdSchema3,
     providerTurnId: providerTurnIdSchema2.optional()
   }),
   /**
@@ -38633,7 +43169,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("turn.boundary"),
-    status: threadEventTurnStatusSchema2,
+    status: threadEventTurnStatusSchema3,
     error: deltaErrorSchema2.optional(),
     providerCheckpointId: external_exports.string().min(1).optional(),
     claimIfIdle: external_exports.boolean().optional(),
@@ -38676,7 +43212,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("item.close"),
     key: deltaItemKeySchema2,
-    status: threadEventItemStatusSchema2,
+    status: threadEventItemStatusSchema3,
     resultText: external_exports.string().optional(),
     exitCode: external_exports.number().optional(),
     aggregatedOutput: external_exports.string().optional(),
@@ -38788,8 +43324,8 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("usage"),
-    total: threadEventTokenUsageBreakdownSchema2,
-    last: threadEventTokenUsageBreakdownSchema2,
+    total: threadEventTokenUsageBreakdownSchema3,
+    last: threadEventTokenUsageBreakdownSchema3,
     modelContextWindow: external_exports.number().nullable(),
     providerTurnId: providerTurnIdSchema2.optional()
   }),
@@ -38842,8 +43378,8 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("extension.state"),
-    extensionKind: extensionKindSchema2,
-    payload: jsonValueSchema2
+    extensionKind: extensionKindSchema3,
+    payload: jsonValueSchema3
   }),
   /**
    * Normalized rate-limit snapshot. The provider-dialect merge (codex's
@@ -38853,7 +43389,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("provider.rateLimits"),
-    rateLimits: providerRateLimitStateSchema2
+    rateLimits: providerRateLimitStateSchema3
   }),
   /**
    * Provider-reported error. `settlesTurn: true` also closes the turn that
@@ -38867,8 +43403,8 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
     message: external_exports.string(),
     detail: external_exports.string().optional(),
     willRetry: external_exports.boolean().optional(),
-    category: providerErrorCategorySchema2.optional(),
-    errorInfo: providerErrorInfoSchema2.optional(),
+    category: providerErrorCategorySchema3.optional(),
+    errorInfo: providerErrorInfoSchema3.optional(),
     settlesTurn: external_exports.boolean().optional(),
     providerTurnId: providerTurnIdSchema2.optional(),
     threadScoped: external_exports.boolean().optional()
@@ -38895,7 +43431,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
     kind: external_exports.literal("provider.warning"),
     summary: external_exports.string().optional(),
     details: external_exports.string().optional(),
-    category: threadEventWarningCategorySchema2.optional(),
+    category: threadEventWarningCategorySchema3.optional(),
     vouchedTurn: external_exports.boolean().optional()
   }),
   /**
@@ -38909,7 +43445,7 @@ var threadDeltaSchema2 = external_exports.discriminatedUnion("kind", [
    */
   external_exports.object({
     kind: external_exports.literal("unhandled"),
-    raw: providerRawEventSchema2,
+    raw: providerRawEventSchema3,
     rawType: external_exports.string(),
     vouchedTurn: external_exports.boolean(),
     onlyIfNoTurn: external_exports.boolean().optional(),
@@ -39269,7 +43805,7 @@ var HOST_ARTIFACT_MAX_BYTES = 256 * 1024 * 1024;
 var INJECTED_SKILL_NAME_PATTERN = /^(?!.*--)[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/u;
 var workspaceContextSchema = external_exports.object({
   workspacePath: external_exports.string().min(1),
-  workspaceProvisionType: workspaceProvisionTypeSchema2
+  workspaceProvisionType: workspaceProvisionTypeSchema3
 });
 function isConnectBaseDomain(value) {
   try {
@@ -39327,10 +43863,10 @@ var hostDaemonAcpLaunchSpecSchema = external_exports.object({
   }).strict().transform(
     (modelCli) => modelCli.listArgs.length > 0 ? modelCli : void 0
   ).optional(),
-  reasoningCli: acpReasoningCliSchema2.optional(),
-  nativeReasoning: acpNativeReasoningSchema2.optional(),
-  nativeSkillRoots: providerNativeSkillRootsSchema2.optional(),
-  permissionCli: acpPermissionCliSchema2.optional()
+  reasoningCli: acpReasoningCliSchema3.optional(),
+  nativeReasoning: acpNativeReasoningSchema3.optional(),
+  nativeSkillRoots: providerNativeSkillRootsSchema3.optional(),
+  permissionCli: acpPermissionCliSchema3.optional()
 }).strict();
 var hostDaemonBridgeLaunchSchema = external_exports.object({
   // The plugin that ships this bridge. It names the artifact to fetch, and
@@ -39358,10 +43894,10 @@ var hostDaemonBridgeLaunchSchema = external_exports.object({
   // work the server already accepted.
   capabilities: external_exports.object({
     supportsServiceTier: external_exports.boolean(),
-    permissionModes: external_exports.array(permissionModeSchema2).min(1),
+    permissionModes: external_exports.array(permissionModeSchema3).min(1),
     supportsThreadArchive: external_exports.boolean(),
     supportsThreadRename: external_exports.boolean(),
-    fork: providerForkSchema2
+    fork: providerForkSchema3
   }).strict()
 }).strict();
 var hostDaemonThreadRuntimeContextSchema = external_exports.object({
@@ -39370,13 +43906,13 @@ var hostDaemonThreadRuntimeContextSchema = external_exports.object({
   providerId: external_exports.string().min(1),
   acpLaunchSpec: hostDaemonAcpLaunchSpecSchema.optional(),
   bridgeLaunch: hostDaemonBridgeLaunchSchema,
-  options: runtimeThreadExecutionOptionsSchema2,
+  options: runtimeThreadExecutionOptionsSchema3,
   acpMode: external_exports.string().min(1).optional(),
   instructions: external_exports.string().min(1),
-  dynamicTools: external_exports.array(dynamicToolSchema2),
+  dynamicTools: external_exports.array(dynamicToolSchema3),
   injectedSkillSources: external_exports.array(hostDaemonInjectedSkillSourceSchema),
   disallowedTools: external_exports.array(external_exports.string()).optional(),
-  instructionMode: instructionModeSchema2
+  instructionMode: instructionModeSchema3
 }).strict();
 var hostDaemonExistingThreadRuntimeContextSchema = hostDaemonThreadRuntimeContextSchema.extend({
   providerThreadId: external_exports.string().min(1)
@@ -39411,13 +43947,13 @@ function refineGroupedInputMatchesFlatInput(value, ctx) {
 }
 var threadStartCommandSchema = hostDaemonThreadTargetSchema.merge(hostDaemonThreadRuntimeContextSchema).extend({
   type: external_exports.literal("thread.start"),
-  requestId: clientTurnRequestIdSchema2,
+  requestId: clientTurnRequestIdSchema3,
   // A fork start establishes the cloned provider session with an empty
   // timeline (the runtime's no-input-no-turn guard leaves it idle), so it
   // carries no input. A non-fork start always runs a first turn and requires
   // at least one input, enforced by the refinement below.
-  input: external_exports.array(promptInputSchema2),
-  inputGroups: external_exports.array(external_exports.array(promptInputSchema2).min(1)).min(1).optional(),
+  input: external_exports.array(promptInputSchema3),
+  inputGroups: external_exports.array(external_exports.array(promptInputSchema3).min(1)).min(1).optional(),
   threadStoragePath: external_exports.string().min(1).optional(),
   /** Present means fork the new thread from this source provider session
    *  instead of starting fresh; absent means a normal start. */
@@ -39458,10 +43994,10 @@ var turnSubmitTargetSchema = external_exports.discriminatedUnion("mode", [
 ]);
 var turnSubmitCommandSchema = hostDaemonThreadTargetSchema.extend({
   type: external_exports.literal("turn.submit"),
-  requestId: clientTurnRequestIdSchema2,
-  input: external_exports.array(promptInputSchema2).min(1),
-  inputGroups: external_exports.array(external_exports.array(promptInputSchema2).min(1)).min(1).optional(),
-  options: runtimeThreadExecutionOptionsSchema2,
+  requestId: clientTurnRequestIdSchema3,
+  input: external_exports.array(promptInputSchema3).min(1),
+  inputGroups: external_exports.array(external_exports.array(promptInputSchema3).min(1)).min(1).optional(),
+  options: runtimeThreadExecutionOptionsSchema3,
   acpMode: external_exports.string().min(1).optional(),
   acpLaunchSpec: hostDaemonAcpLaunchSpecSchema.optional(),
   bridgeLaunch: hostDaemonBridgeLaunchSchema,
@@ -39475,7 +44011,7 @@ var threadStopCommandSchema = hostDaemonThreadTargetSchema.extend({
 }).strict();
 var threadGoalClearCommandSchema = hostDaemonThreadTargetSchema.extend({
   type: external_exports.literal("thread.goal.clear"),
-  options: runtimeThreadExecutionOptionsSchema2,
+  options: runtimeThreadExecutionOptionsSchema3,
   acpLaunchSpec: hostDaemonAcpLaunchSpecSchema.optional(),
   bridgeLaunch: hostDaemonBridgeLaunchSchema,
   resumeContext: turnResumeContextSchema
@@ -39506,14 +44042,14 @@ var interactiveResolveCommandSchema = hostDaemonThreadTargetSchema.extend({
   providerId: external_exports.string().min(1),
   providerThreadId: external_exports.string().min(1),
   providerRequestId: external_exports.string().min(1),
-  resolution: pendingInteractionResolutionSchema2
+  resolution: pendingInteractionResolutionSchema3
 }).strict();
 var codexInferenceCompleteCommandSchema = external_exports.object({
   type: external_exports.literal("codex.inference.complete"),
   model: external_exports.string().min(1),
   reasoningEffort: external_exports.literal("none"),
   prompt: external_exports.string().min(1),
-  outputSchema: jsonObjectSchema2,
+  outputSchema: jsonObjectSchema3,
   timeoutMs: external_exports.number().int().positive()
 }).strict();
 var codexVoiceTranscribeCommandSchema = external_exports.object({
@@ -39645,7 +44181,7 @@ var pluginHostCallCommandSchema = external_exports.object({
   artifact: pluginHostArtifactSchema,
   callId: external_exports.string().min(1),
   method: external_exports.string().min(1),
-  input: jsonValueSchema2,
+  input: jsonValueSchema3,
   timeoutMs: external_exports.number().int().positive().max(MAX_NODE_TIMER_DELAY_MS)
 }).strict();
 var pluginHostCancelCommandSchema = external_exports.object({
@@ -39694,8 +44230,8 @@ var hostListCommandsCommandSchema = external_exports.object({
   type: external_exports.literal("host.list_commands"),
   providerId: external_exports.string().min(1),
   cwd: external_exports.string().min(1).nullable(),
-  nativeSkillRoots: providerNativeSkillRootsSchema2.optional(),
-  nativeRoots: providerNativeRootSetSchema2.optional()
+  nativeSkillRoots: providerNativeSkillRootsSchema3.optional(),
+  nativeRoots: providerNativeRootSetSchema3.optional()
 }).strict();
 var skillRootKindSchema = external_exports.enum([
   "bb-project",
@@ -39720,7 +44256,7 @@ var hostListSkillsCommandSchema = external_exports.object({
   type: external_exports.literal("host.list_skills"),
   providerId: external_exports.string().min(1),
   cwd: external_exports.string().min(1).nullable(),
-  nativeSkillRoots: providerNativeSkillRootsSchema2.optional()
+  nativeSkillRoots: providerNativeSkillRootsSchema3.optional()
 }).strict();
 var deletableSkillScopeSchema = external_exports.enum([
   "bb-user",
@@ -39795,7 +44331,7 @@ var hostListBranchesCommandSchema = external_exports.object({
   type: external_exports.literal("host.list_branches"),
   path: external_exports.string().min(1),
   query: external_exports.string().max(BRANCH_LIST_QUERY_MAX_LENGTH).optional(),
-  selectedBranch: gitBranchNameSchema2.optional(),
+  selectedBranch: gitBranchNameSchema3.optional(),
   limit: external_exports.number().int().positive().max(BRANCH_LIST_LIMIT_MAX)
 });
 var providerListModelsCommandSchema = external_exports.object({
@@ -39827,12 +44363,12 @@ var environmentProvisionCommandBaseSchema = hostDaemonEnvironmentTargetSchema.ex
 var unmanagedCheckoutSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({
     kind: external_exports.literal("existing"),
-    name: gitBranchNameSchema2
+    name: gitBranchNameSchema3
   }).strict(),
   external_exports.object({
     kind: external_exports.literal("new"),
-    name: gitBranchNameSchema2,
-    baseBranch: gitBranchNameSchema2
+    name: gitBranchNameSchema3,
+    baseBranch: gitBranchNameSchema3
   }).strict()
 ]);
 var unmanagedEnvironmentProvisionCommandSchema = environmentProvisionCommandBaseSchema.extend({
@@ -39848,12 +44384,12 @@ var managedEnvironmentProvisionFieldsSchema = external_exports.object({
   /** Target path for worktree/clone creation */
   targetPath: external_exports.string().min(1),
   /** Name of the new branch the daemon should create for this environment. */
-  branchName: gitBranchNameSchema2,
+  branchName: gitBranchNameSchema3,
   /**
    * Branch on the source repo that the new branch should be based on. Pass
    * `null` to use the source's default branch (resolved by the daemon).
    */
-  baseBranch: gitBranchNameSchema2.nullable(),
+  baseBranch: gitBranchNameSchema3.nullable(),
   /** Maximum time in ms to wait for the setup script */
   setupTimeoutMs: external_exports.number().int().positive()
 });
@@ -39879,25 +44415,25 @@ var environmentDestroyCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
 }).strict();
 var workspaceStatusCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
   type: external_exports.literal("workspace.status"),
-  mergeBaseBranch: gitBranchNameSchema2.optional(),
+  mergeBaseBranch: gitBranchNameSchema3.optional(),
   maxUntrackedLineStatFiles: external_exports.number().int().positive(),
   maxUntrackedLineStatBytes: external_exports.number().int().positive()
 });
 var workspaceDiffCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
   type: external_exports.literal("workspace.diff"),
-  target: workspaceDiffTargetSchema2,
+  target: workspaceDiffTargetSchema3,
   maxDiffBytes: external_exports.number().int().positive(),
   maxFileListBytes: external_exports.number().int().positive(),
   maxUntrackedFiles: external_exports.number().int().positive()
 });
 var workspaceDiffFilesCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
   type: external_exports.literal("workspace.diffFiles"),
-  target: workspaceDiffTargetSchema2,
+  target: workspaceDiffTargetSchema3,
   maxFiles: external_exports.number().int().positive()
 });
 var workspaceDiffPatchCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
   type: external_exports.literal("workspace.diffPatch"),
-  target: workspaceDiffTargetSchema2,
+  target: workspaceDiffTargetSchema3,
   paths: external_exports.array(external_exports.string()),
   maxBytesPerFile: external_exports.number().int().positive()
 });
@@ -39932,7 +44468,7 @@ var workspaceCommitCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
 }).strict();
 var workspaceSquashMergeCommandSchema = hostDaemonWorkspaceTargetSchema.extend({
   type: external_exports.literal("workspace.squash_merge"),
-  targetBranch: gitBranchNameSchema2,
+  targetBranch: gitBranchNameSchema3,
   commitMessage: external_exports.string().min(1)
 }).strict();
 var fileReadResultSchema = external_exports.object({
@@ -39967,7 +44503,7 @@ var fileMetadataResultSchema = external_exports.object({
 var workspaceStatusResultSchema = external_exports.discriminatedUnion("outcome", [
   external_exports.object({
     outcome: external_exports.literal("available"),
-    workspaceStatus: workspaceStatusSchema2
+    workspaceStatus: workspaceStatusSchema3
   }).strict(),
   external_exports.object({
     outcome: external_exports.literal("unavailable"),
@@ -39977,7 +44513,7 @@ var workspaceStatusResultSchema = external_exports.discriminatedUnion("outcome",
 var workspaceDiffResultSchema = external_exports.discriminatedUnion("outcome", [
   external_exports.object({
     outcome: external_exports.literal("available"),
-    diff: threadGitDiffResponseSchema2
+    diff: threadGitDiffResponseSchema3
   }).strict(),
   external_exports.object({
     outcome: external_exports.literal("unavailable"),
@@ -39987,7 +44523,7 @@ var workspaceDiffResultSchema = external_exports.discriminatedUnion("outcome", [
 var workspaceDiffFilesResultSchema = external_exports.discriminatedUnion("outcome", [
   external_exports.object({
     outcome: external_exports.literal("available"),
-    files: external_exports.array(rawDiffFileStatSchema2),
+    files: external_exports.array(rawDiffFileStatSchema3),
     shortstat: external_exports.string(),
     mergeBaseRef: external_exports.string().nullable(),
     truncated: external_exports.boolean()
@@ -40016,7 +44552,7 @@ var workspaceDiffPatchResultSchema = external_exports.discriminatedUnion("outcom
 var workspacePullRequestResultSchema = external_exports.discriminatedUnion("outcome", [
   external_exports.object({
     outcome: external_exports.literal("available"),
-    pullRequest: gitHostPullRequestSchema2
+    pullRequest: gitHostPullRequestSchema3
   }).strict(),
   external_exports.object({ outcome: external_exports.literal("absent") }).strict(),
   external_exports.object({
@@ -40033,7 +44569,7 @@ var pathListResultSchema = external_exports.object({
   truncated: external_exports.boolean()
 });
 var hostPathMutationResultSchema = external_exports.object({ ok: external_exports.literal(true) }).strict();
-var pluginHostCallResultSchema = external_exports.object({ output: jsonValueSchema2 }).strict();
+var pluginHostCallResultSchema = external_exports.object({ output: jsonValueSchema3 }).strict();
 var pluginHostCancelResultSchema = external_exports.object({ cancelled: external_exports.boolean() }).strict();
 var pluginHostDisposeResultSchema = external_exports.object({ disposed: external_exports.boolean() }).strict();
 var commandListResultSchema = external_exports.object({
@@ -40077,8 +44613,8 @@ var writeSkillResultSchema = external_exports.discriminatedUnion("outcome", [
   })
 ]);
 var providerListModelsResultSchema = external_exports.object({
-  models: external_exports.array(availableModelSchema2),
-  selectedOnlyModels: external_exports.array(availableModelSchema2),
+  models: external_exports.array(availableModelSchema3),
+  selectedOnlyModels: external_exports.array(availableModelSchema3),
   acpMode: external_exports.object({
     currentValue: external_exports.string().optional(),
     options: external_exports.array(external_exports.object({ value: external_exports.string(), name: external_exports.string().optional() }))
@@ -40108,7 +44644,7 @@ var projectInspectResultSchema = projectPathResultSchema.extend({ gitRemoteUrl: 
 var projectCloneResultSchema = projectInspectResultSchema;
 var codexInferenceCompleteResultSchema = external_exports.object({
   model: external_exports.string().min(1),
-  value: jsonObjectSchema2
+  value: jsonObjectSchema3
 });
 var codexVoiceTranscribeResultSchema = external_exports.object({
   model: external_exports.string().min(1),
@@ -40117,8 +44653,8 @@ var codexVoiceTranscribeResultSchema = external_exports.object({
 var codexVoiceStatusResultSchema = external_exports.object({
   state: external_exports.enum(["ready", "unverified", "missing"])
 });
-var environmentProvisionResultSchema = discoveredWorkspacePropertiesSchema2.extend({
-  transcript: external_exports.array(provisioningTranscriptEntrySchema2)
+var environmentProvisionResultSchema = discoveredWorkspacePropertiesSchema3.extend({
+  transcript: external_exports.array(provisioningTranscriptEntrySchema3)
 });
 var environmentProvisionCancelResultSchema = external_exports.object({
   aborted: external_exports.boolean()
@@ -40587,7 +45123,7 @@ var hostDaemonCommandRegistry = {
   "host.list_branches": defineHostDaemonCommandDescriptor({
     type: "host.list_branches",
     schema: hostListBranchesCommandSchema,
-    resultSchema: projectSourceCheckoutSchema2,
+    resultSchema: projectSourceCheckoutSchema3,
     transport: "onlineRpc",
     retryable: true,
     flushEventsBeforeResult: false,
@@ -40795,7 +45331,7 @@ var nonEmptyTrimmedStringSchema = external_exports.string().trim().min(1);
 var hostAuthStateSchema = external_exports.object({
   hostId: external_exports.string().min(1),
   hostKey: nonEmptyTrimmedStringSchema,
-  hostType: hostTypeSchema2,
+  hostType: hostTypeSchema3,
   // Legacy auth files included serverUrl. Accept it so old files keep
   // loading, but strip it from the parsed auth state.
   serverUrl: external_exports.unknown().optional()
@@ -40838,7 +45374,7 @@ var hostDaemonSessionOpenRequestSchema = external_exports.object({
   hostId: external_exports.string().min(1),
   instanceId: external_exports.string().min(1),
   hostName: external_exports.string().min(1),
-  hostType: hostTypeSchema2,
+  hostType: hostTypeSchema3,
   connectMachineId: external_exports.string().min(1).optional(),
   hasMachineCredential: external_exports.boolean(),
   platform: hostPlatformSchema,
@@ -40852,7 +45388,7 @@ var hostDaemonSessionOpenRequestSchema = external_exports.object({
 var hostDaemonEnrollRequestSchema = external_exports.object({
   hostId: external_exports.string().min(1),
   hostName: external_exports.string().min(1),
-  hostType: hostTypeSchema2,
+  hostType: hostTypeSchema3,
   connectMachineId: external_exports.string().min(1).optional()
 }).strict();
 var hostDaemonEnrollResponseSchema = external_exports.object({
@@ -40891,7 +45427,7 @@ var hostDaemonProjectAttachmentContentQuerySchema = external_exports.object({
 });
 var hostDaemonEventEnvelopeSchema = external_exports.object({
   threadId: external_exports.string().min(1),
-  event: threadEventSchema2
+  event: threadEventSchema3
 }).strict();
 var hostDaemonWireEventSchema = external_exports.unknown().superRefine((value, context) => {
   if (typeof value !== "object" || value === null) return;
@@ -40910,7 +45446,7 @@ var hostDaemonWireEventSchema = external_exports.unknown().superRefine((value, c
       path: ["item", "statusLabels"]
     });
   }
-}).pipe(threadEventSchema2);
+}).pipe(threadEventSchema3);
 var hostDaemonEventGroupSchema = external_exports.object({
   threadId: external_exports.string().min(1),
   events: external_exports.array(hostDaemonWireEventSchema).min(1)
@@ -40937,7 +45473,7 @@ var hostDaemonEventBatchResponseSchema = external_exports.object({
   ),
   rejectedEvents: external_exports.array(hostDaemonRejectedEventSchema)
 }).strict();
-var hostDaemonEnvironmentChangeSchema = external_exports.enum(ENVIRONMENT_CHANGE_KINDS2).extract([
+var hostDaemonEnvironmentChangeSchema = external_exports.enum(ENVIRONMENT_CHANGE_KINDS3).extract([
   "work-status-changed",
   "git-refs-changed",
   "thread-storage-changed"
@@ -40948,7 +45484,7 @@ var hostDaemonEnvironmentChangePayloadSchema = external_exports.object({
 });
 var hostDaemonEnvironmentMetadataChangePayloadSchema = external_exports.object({
   environmentId: external_exports.string().min(1),
-  workspace: discoveredWorkspacePropertiesSchema2
+  workspace: discoveredWorkspacePropertiesSchema3
 }).strict();
 var hostDaemonSessionCloseReasonSchema = external_exports.enum([
   "replaced",
@@ -41071,7 +45607,7 @@ var hostDaemonOnlineRpcResponseMessageSchema = external_exports.union([
 ]);
 var hostDaemonTerminalOutputChunkSchema = external_exports.object({
   seq: external_exports.number().int().nonnegative(),
-  dataBase64: terminalDataBase64Schema2
+  dataBase64: terminalDataBase64Schema3
 }).strict();
 var hostDaemonTerminalOpenTargetSchema = external_exports.discriminatedUnion("kind", [
   external_exports.object({
@@ -41090,8 +45626,8 @@ var hostDaemonTerminalOpenMessageSchema = external_exports.object({
   terminalId: terminalIdSchema,
   threadId: external_exports.string().min(1).optional(),
   target: hostDaemonTerminalOpenTargetSchema,
-  cols: terminalColsSchema2,
-  rows: terminalRowsSchema2,
+  cols: terminalColsSchema3,
+  rows: terminalRowsSchema3,
   start: external_exports.discriminatedUnion("mode", [
     external_exports.object({
       mode: external_exports.literal("shell")
@@ -41112,13 +45648,13 @@ var hostDaemonTerminalAttachMessageSchema = external_exports.object({
 var hostDaemonTerminalInputMessageSchema = external_exports.object({
   type: external_exports.literal("terminal.input"),
   terminalId: terminalIdSchema,
-  dataBase64: terminalDataBase64Schema2
+  dataBase64: terminalDataBase64Schema3
 }).strict();
 var hostDaemonTerminalResizeMessageSchema = external_exports.object({
   type: external_exports.literal("terminal.resize"),
   terminalId: terminalIdSchema,
-  cols: terminalColsSchema2,
-  rows: terminalRowsSchema2
+  cols: terminalColsSchema3,
+  rows: terminalRowsSchema3
 }).strict();
 var hostDaemonTerminalCloseMessageSchema = external_exports.object({
   type: external_exports.literal("terminal.close"),
@@ -41162,7 +45698,7 @@ var pluginHostSignalMessageSchema = external_exports.object({
   pluginId: external_exports.string().min(1),
   generation: external_exports.string().min(1),
   signal: external_exports.string().min(1),
-  payload: jsonValueSchema2
+  payload: jsonValueSchema3
 }).strict();
 var hostDaemonTerminalOpenedMessageSchema = external_exports.object({
   type: external_exports.literal("terminal.opened"),
@@ -41171,8 +45707,8 @@ var hostDaemonTerminalOpenedMessageSchema = external_exports.object({
   shell: external_exports.string().min(1),
   title: external_exports.string().min(1),
   initialCwd: external_exports.string().min(1),
-  cols: terminalColsSchema2,
-  rows: terminalRowsSchema2
+  cols: terminalColsSchema3,
+  rows: terminalRowsSchema3
 }).strict();
 var hostDaemonTerminalOutputMessageSchema = external_exports.object({
   type: external_exports.literal("terminal.output"),
@@ -41214,7 +45750,7 @@ var hostDaemonDaemonWsMessageSchema = external_exports.union([
   hostDaemonTerminalErrorMessageSchema,
   hostDaemonOnlineRpcResponseMessageSchema
 ]);
-var hostDaemonToolCallRequestSchema = toolCallRequestSchema2.pick({
+var hostDaemonToolCallRequestSchema = toolCallRequestSchema3.pick({
   threadId: true,
   providerThreadId: true,
   turnId: true,
@@ -41226,7 +45762,7 @@ var hostDaemonToolCallRequestSchema = toolCallRequestSchema2.pick({
 });
 var hostDaemonInteractiveRequestSchema = external_exports.object({
   sessionId: external_exports.string().min(1),
-  interaction: pendingInteractionCreateSchema2
+  interaction: pendingInteractionCreateSchema3
 });
 var hostDaemonInteractiveRequestResponseSchema = external_exports.discriminatedUnion(
   "outcome",
@@ -41234,12 +45770,12 @@ var hostDaemonInteractiveRequestResponseSchema = external_exports.discriminatedU
     external_exports.object({
       outcome: external_exports.literal("created"),
       interactionId: external_exports.string().min(1),
-      status: pendingInteractionStatusSchema2
+      status: pendingInteractionStatusSchema3
     }),
     external_exports.object({
       outcome: external_exports.literal("existing"),
       interactionId: external_exports.string().min(1),
-      status: pendingInteractionStatusSchema2
+      status: pendingInteractionStatusSchema3
     }),
     external_exports.object({
       outcome: external_exports.literal("rejected"),
@@ -41502,27 +46038,17 @@ var desktopBrowserChangedSchema = external_exports.object({
   tabs: external_exports.array(desktopBrowserTabSchema).max(1e3)
 }).strict();
 
-// src/native-auth.ts
-import { existsSync as existsSync6 } from "node:fs";
-
-// src/acp-session.ts
-import { spawn } from "node:child_process";
-import { StringDecoder } from "node:string_decoder";
-
-// src/native-runtime.ts
-import { execFile as execFile4, execFileSync } from "node:child_process";
+// src/gemini-home.ts
 import {
-  chmodSync,
-  existsSync as existsSync2,
-  mkdirSync as mkdirSync3,
-  readFileSync as readFileSync2,
-  renameSync as renameSync2,
-  rmSync as rmSync2,
-  writeFileSync as writeFileSync2
+  copyFileSync,
+  existsSync as existsSync3,
+  mkdirSync as mkdirSync4,
+  readFileSync as readFileSync3,
+  statSync,
+  writeFileSync as writeFileSync3
 } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname as dirname4, join as join3, resolve as resolve4 } from "node:path";
-import { promisify as promisify2 } from "node:util";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname5, join as join4, resolve as resolve5 } from "node:path";
 
 // src/atomic-write.ts
 import { randomUUID } from "node:crypto";
@@ -41600,6 +46126,19 @@ function writeFileAtomically(filePath, content, options = {}) {
 }
 
 // src/native-runtime.ts
+import { execFile as execFile4, execFileSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync as existsSync2,
+  mkdirSync as mkdirSync3,
+  readFileSync as readFileSync2,
+  renameSync as renameSync2,
+  rmSync as rmSync2,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname4, join as join3, resolve as resolve4 } from "node:path";
+import { promisify as promisify2 } from "node:util";
 var execFileAsync3 = promisify2(execFile4);
 var PINNED_NATIVE_ACP_VERSION = "1.4.3";
 var WIN32_NATIVE_CMD = "agy_acp_server.exe";
@@ -41776,7 +46315,252 @@ function killProcessTree(child) {
   }
 }
 
+// src/gemini-home.ts
+var GOOGLE_ACP_AUTH_METHODS = [
+  "oauth-personal",
+  "oauth-business",
+  "gemini-api-key",
+  "agent-platform"
+];
+var SANITIZED_HOME_SUFFIXES = ["antigravity-gemini-home", "antigravity-zcc-home"];
+function isSanitizedGeminiHomePath(dirPath) {
+  const normalized = dirPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  return SANITIZED_HOME_SUFFIXES.some((suffix) => normalized.endsWith(`/${suffix}`));
+}
+function isValidGoogleAuthMethod(value) {
+  return typeof value === "string" && GOOGLE_ACP_AUTH_METHODS.includes(value);
+}
+function isHeadlessAuthMethod(authMethod) {
+  return authMethod === "gemini-api-key" || authMethod === "agent-platform";
+}
+function resolveGeminiHome(env = process.env) {
+  if (env.GEMINI_HOME && env.GEMINI_HOME.trim()) {
+    return resolve5(env.GEMINI_HOME.trim());
+  }
+  const home = env.USERPROFILE || env.HOME || homedir3();
+  return resolve5(home, ".gemini");
+}
+function resolveSourceAndManagedGeminiHome(env = process.env) {
+  const configuredHome = env.GEMINI_HOME && env.GEMINI_HOME.trim() ? resolve5(env.GEMINI_HOME.trim()) : null;
+  const fallbackUserHome = resolve5(env.USERPROFILE || env.HOME || homedir3(), ".gemini");
+  if (configuredHome && isSanitizedGeminiHomePath(configuredHome)) {
+    const sourceGeminiHome2 = configuredHome.replace(/\\/g, "/").endsWith("/antigravity-zcc-home") ? dirname5(configuredHome) : fallbackUserHome;
+    return { sourceGeminiHome: sourceGeminiHome2, managedGeminiHome: configuredHome };
+  }
+  const sourceGeminiHome = configuredHome ?? fallbackUserHome;
+  const managedGeminiHome = env.ZCC_DATA_DIR && env.ZCC_DATA_DIR.trim() ? join4(getZccDataDir(env), "state", "antigravity-gemini-home") : configuredHome ? join4(sourceGeminiHome, "antigravity-zcc-home") : join4(getZccDataDir(env), "state", "antigravity-gemini-home");
+  return { sourceGeminiHome, managedGeminiHome };
+}
+function withGeminiHome(env, geminiHome) {
+  return { ...env ?? process.env, GEMINI_HOME: geminiHome };
+}
+function getNativeAcpSettingsPath(env = process.env) {
+  return join4(resolveGeminiHome(env), "antigravity-acp", "settings.json");
+}
+function getNativeAcpTokenPath(env = process.env) {
+  return join4(resolveGeminiHome(env), "antigravity-acp", "acp_token.json");
+}
+function hasNativeAcpToken(env = process.env) {
+  const tokenPath = getNativeAcpTokenPath(env);
+  if (!existsSync3(tokenPath)) return false;
+  try {
+    return statSync(tokenPath).size > 10;
+  } catch {
+    return false;
+  }
+}
+function readNativeAcpSettings(env = process.env) {
+  const settingsPath = getNativeAcpSettingsPath(env);
+  if (!existsSync3(settingsPath)) {
+    return null;
+  }
+  try {
+    const raw = JSON.parse(readFileSync3(settingsPath, "utf8"));
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+function isAuthExplicitlyCleared(env = process.env) {
+  const settings = readNativeAcpSettings(env);
+  return settings?.auth?.cleared === true;
+}
+function readConfiguredNativeAuthType(env = process.env) {
+  const settings = readNativeAcpSettings(env);
+  if (settings?.auth?.cleared === true) {
+    return null;
+  }
+  const authType = settings?.auth?.type;
+  return typeof authType === "string" && authType.trim() ? authType.trim() : null;
+}
+var statMemo = /* @__PURE__ */ new Map();
+function memoizeByStat(filePath, compute) {
+  let stamp;
+  try {
+    const stat3 = statSync(filePath);
+    stamp = `${stat3.ino}:${stat3.size}:${stat3.mtimeMs}`;
+  } catch {
+    stamp = "missing";
+  }
+  const hit = statMemo.get(filePath);
+  if (hit && hit.stamp === stamp) return hit.value;
+  const value = compute();
+  statMemo.set(filePath, { stamp, value });
+  return value;
+}
+function forgetStatMemo(filePath) {
+  statMemo.delete(filePath);
+}
+function writeSettingsFileAtomically(settingsPath, authType) {
+  let existing = {};
+  if (existsSync3(settingsPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync3(settingsPath, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        existing = parsed;
+      }
+    } catch {
+      existing = {};
+    }
+  }
+  const next = { ...existing };
+  if (authType === null) {
+    next.auth = { cleared: true };
+  } else {
+    next.auth = {
+      ...next.auth && typeof next.auth === "object" ? next.auth : {},
+      type: authType,
+      cleared: false
+    };
+  }
+  try {
+    writeFileAtomically(settingsPath, JSON.stringify(next, null, 2) + "\n", { mode: 384 });
+  } finally {
+    forgetStatMemo(settingsPath);
+  }
+}
+function writeAuthTypeSettings(authType, env = process.env) {
+  const primaryPath = getNativeAcpSettingsPath(env);
+  writeSettingsFileAtomically(primaryPath, authType);
+  const { sourceGeminiHome, managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
+  for (const dir of [sourceGeminiHome, managedGeminiHome]) {
+    const candidate = join4(dir, "antigravity-acp", "settings.json");
+    if (candidate !== primaryPath) {
+      try {
+        writeSettingsFileAtomically(candidate, authType);
+      } catch {
+      }
+    }
+  }
+}
+function syncFileNewer(src, dest) {
+  if (!existsSync3(src)) return;
+  try {
+    if (existsSync3(dest)) {
+      const srcStat = statSync(src);
+      const destStat = statSync(dest);
+      if (srcStat.mtimeMs <= destStat.mtimeMs && destStat.size > 0) {
+        return;
+      }
+    }
+    mkdirSync4(dirname5(dest), { recursive: true });
+    copyFileSync(src, dest);
+  } catch {
+  }
+}
+function syncTokenToSource(home, env) {
+  if (env?.GEMINI_HOME) return;
+  syncFileNewer(
+    join4(home.geminiHome, "antigravity-acp", "acp_token.json"),
+    join4(resolveGeminiHome(env), "antigravity-acp", "acp_token.json")
+  );
+}
+function isIdeNamedPipeMcpProxyUnreachable(serverConfig) {
+  if (!serverConfig || typeof serverConfig !== "object") {
+    return false;
+  }
+  const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
+  const usesIdeProxy = args.some(
+    (arg) => typeof arg === "string" && (arg.includes("mcp_proxy_bundle.js") || arg.endsWith("-antigravityide"))
+  );
+  if (!usesIdeProxy) return false;
+  const pipeId = args.find(
+    (arg) => typeof arg === "string" && arg.endsWith("-antigravityide")
+  );
+  if (!pipeId) return true;
+  if (process.platform === "win32") {
+    const pipePath = `\\\\.\\pipe\\datacloud-mcp-${pipeId}`;
+    return !existsSync3(pipePath);
+  }
+  return true;
+}
+function writeFileIfChanged(filePath, contents) {
+  try {
+    if (readFileSync3(filePath, "utf8") === contents) return;
+  } catch {
+  }
+  writeFileSync3(filePath, contents, "utf8");
+}
+function sanitizeMcpConfigFile(sourceGeminiHome, managedGeminiHome) {
+  const disabledDeadMcpServers = [];
+  const sourceMcpConfigPath = join4(sourceGeminiHome, "config", "mcp_config.json");
+  const targetMcpConfigDir = join4(managedGeminiHome, "config");
+  const targetMcpConfigPath = join4(targetMcpConfigDir, "mcp_config.json");
+  mkdirSync4(targetMcpConfigDir, { recursive: true });
+  if (existsSync3(sourceMcpConfigPath)) {
+    try {
+      const raw = JSON.parse(readFileSync3(sourceMcpConfigPath, "utf8"));
+      const sourceServers = raw && typeof raw.mcpServers === "object" && raw.mcpServers !== null ? raw.mcpServers : {};
+      const sanitizedServers = {};
+      for (const [serverName, serverCfg] of Object.entries(sourceServers)) {
+        if (!serverCfg || typeof serverCfg !== "object") continue;
+        if (serverCfg.disabled === true) continue;
+        if (isIdeNamedPipeMcpProxyUnreachable(serverCfg)) {
+          disabledDeadMcpServers.push(serverName);
+          continue;
+        }
+        sanitizedServers[serverName] = serverCfg;
+      }
+      writeFileIfChanged(targetMcpConfigPath, JSON.stringify({ ...raw, mcpServers: sanitizedServers }, null, 2) + "\n");
+    } catch {
+      writeFileIfChanged(targetMcpConfigPath, JSON.stringify({ mcpServers: {} }, null, 2) + "\n");
+    }
+  } else if (!existsSync3(targetMcpConfigPath)) {
+    writeFileSync3(targetMcpConfigPath, JSON.stringify({ mcpServers: {} }, null, 2) + "\n", "utf8");
+  }
+  return disabledDeadMcpServers;
+}
+function prepareSanitizedGeminiHome(options) {
+  const env = options?.env ?? process.env;
+  const { sourceGeminiHome, managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
+  const sourceAcpDir = join4(sourceGeminiHome, "antigravity-acp");
+  const managedAcpDir = join4(managedGeminiHome, "antigravity-acp");
+  mkdirSync4(managedAcpDir, { recursive: true });
+  if (managedGeminiHome !== sourceGeminiHome) {
+    syncFileNewer(join4(sourceAcpDir, "acp_token.json"), join4(managedAcpDir, "acp_token.json"));
+    syncFileNewer(join4(sourceAcpDir, "settings.json"), join4(managedAcpDir, "settings.json"));
+  }
+  const managedEnv = { ...env, GEMINI_HOME: managedGeminiHome };
+  const currentAuthType = readConfiguredNativeAuthType(managedEnv);
+  const settingsFile = join4(managedAcpDir, "settings.json");
+  const explicitlyCleared = isAuthExplicitlyCleared(managedEnv);
+  if (!currentAuthType && !explicitlyCleared && !existsSync3(settingsFile) && existsSync3(join4(managedAcpDir, "acp_token.json"))) {
+    const defaultMethod = options?.authMethod ?? "oauth-personal";
+    writeSettingsFileAtomically(settingsFile, defaultMethod);
+  }
+  const disabledDeadMcpServers = sanitizeMcpConfigFile(sourceGeminiHome, managedGeminiHome);
+  return {
+    geminiHome: managedGeminiHome,
+    disabledDeadMcpServers
+  };
+}
+
+// src/native-auth.ts
+import { existsSync as existsSync6 } from "node:fs";
+
 // src/acp-session.ts
+import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 function describeAcpError(error62) {
   const [message, dataMessage, details] = [error62.message, error62.data?.message, error62.data?.details].map((value) => typeof value === "string" ? value.trim() : "");
   if (!message || message.toLowerCase() === "internal error") {
@@ -42144,258 +46928,6 @@ var NativeAcpSession = class _NativeAcpSession {
 // src/account-identity.ts
 import { createHash as createHash2 } from "node:crypto";
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
-
-// src/gemini-home.ts
-import {
-  copyFileSync,
-  existsSync as existsSync3,
-  mkdirSync as mkdirSync4,
-  readFileSync as readFileSync3,
-  statSync,
-  writeFileSync as writeFileSync3
-} from "node:fs";
-import { homedir as homedir3 } from "node:os";
-import { dirname as dirname5, join as join4, resolve as resolve5 } from "node:path";
-var GOOGLE_ACP_AUTH_METHODS = [
-  "oauth-personal",
-  "oauth-business",
-  "gemini-api-key",
-  "agent-platform"
-];
-var SANITIZED_HOME_SUFFIXES = ["antigravity-gemini-home", "antigravity-zcc-home"];
-function isSanitizedGeminiHomePath(dirPath) {
-  const normalized = dirPath.replace(/\\/g, "/").replace(/\/+$/, "");
-  return SANITIZED_HOME_SUFFIXES.some((suffix) => normalized.endsWith(`/${suffix}`));
-}
-function isValidGoogleAuthMethod(value) {
-  return typeof value === "string" && GOOGLE_ACP_AUTH_METHODS.includes(value);
-}
-function isHeadlessAuthMethod(authMethod) {
-  return authMethod === "gemini-api-key" || authMethod === "agent-platform";
-}
-function resolveGeminiHome(env = process.env) {
-  if (env.GEMINI_HOME && env.GEMINI_HOME.trim()) {
-    return resolve5(env.GEMINI_HOME.trim());
-  }
-  const home = env.USERPROFILE || env.HOME || homedir3();
-  return resolve5(home, ".gemini");
-}
-function resolveSourceAndManagedGeminiHome(env = process.env) {
-  const configuredHome = env.GEMINI_HOME && env.GEMINI_HOME.trim() ? resolve5(env.GEMINI_HOME.trim()) : null;
-  const fallbackUserHome = resolve5(env.USERPROFILE || env.HOME || homedir3(), ".gemini");
-  if (configuredHome && isSanitizedGeminiHomePath(configuredHome)) {
-    const sourceGeminiHome2 = configuredHome.replace(/\\/g, "/").endsWith("/antigravity-zcc-home") ? dirname5(configuredHome) : fallbackUserHome;
-    return { sourceGeminiHome: sourceGeminiHome2, managedGeminiHome: configuredHome };
-  }
-  const sourceGeminiHome = configuredHome ?? fallbackUserHome;
-  const managedGeminiHome = env.ZCC_DATA_DIR && env.ZCC_DATA_DIR.trim() ? join4(getZccDataDir(env), "state", "antigravity-gemini-home") : configuredHome ? join4(sourceGeminiHome, "antigravity-zcc-home") : join4(getZccDataDir(env), "state", "antigravity-gemini-home");
-  return { sourceGeminiHome, managedGeminiHome };
-}
-function withGeminiHome(env, geminiHome) {
-  return { ...env ?? process.env, GEMINI_HOME: geminiHome };
-}
-function getNativeAcpSettingsPath(env = process.env) {
-  return join4(resolveGeminiHome(env), "antigravity-acp", "settings.json");
-}
-function getNativeAcpTokenPath(env = process.env) {
-  return join4(resolveGeminiHome(env), "antigravity-acp", "acp_token.json");
-}
-function hasNativeAcpToken(env = process.env) {
-  const tokenPath = getNativeAcpTokenPath(env);
-  if (!existsSync3(tokenPath)) return false;
-  try {
-    return statSync(tokenPath).size > 10;
-  } catch {
-    return false;
-  }
-}
-function readNativeAcpSettings(env = process.env) {
-  const settingsPath = getNativeAcpSettingsPath(env);
-  if (!existsSync3(settingsPath)) {
-    return null;
-  }
-  try {
-    const raw = JSON.parse(readFileSync3(settingsPath, "utf8"));
-    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : null;
-  } catch {
-    return null;
-  }
-}
-function isAuthExplicitlyCleared(env = process.env) {
-  const settings = readNativeAcpSettings(env);
-  return settings?.auth?.cleared === true;
-}
-function readConfiguredNativeAuthType(env = process.env) {
-  const settings = readNativeAcpSettings(env);
-  if (settings?.auth?.cleared === true) {
-    return null;
-  }
-  const authType = settings?.auth?.type;
-  return typeof authType === "string" && authType.trim() ? authType.trim() : null;
-}
-var statMemo = /* @__PURE__ */ new Map();
-function memoizeByStat(filePath, compute) {
-  let stamp;
-  try {
-    const stat3 = statSync(filePath);
-    stamp = `${stat3.ino}:${stat3.size}:${stat3.mtimeMs}`;
-  } catch {
-    stamp = "missing";
-  }
-  const hit = statMemo.get(filePath);
-  if (hit && hit.stamp === stamp) return hit.value;
-  const value = compute();
-  statMemo.set(filePath, { stamp, value });
-  return value;
-}
-function forgetStatMemo(filePath) {
-  statMemo.delete(filePath);
-}
-function writeSettingsFileAtomically(settingsPath, authType) {
-  let existing = {};
-  if (existsSync3(settingsPath)) {
-    try {
-      const parsed = JSON.parse(readFileSync3(settingsPath, "utf8"));
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        existing = parsed;
-      }
-    } catch {
-      existing = {};
-    }
-  }
-  const next = { ...existing };
-  if (authType === null) {
-    next.auth = { cleared: true };
-  } else {
-    next.auth = {
-      ...next.auth && typeof next.auth === "object" ? next.auth : {},
-      type: authType,
-      cleared: false
-    };
-  }
-  try {
-    writeFileAtomically(settingsPath, JSON.stringify(next, null, 2) + "\n", { mode: 384 });
-  } finally {
-    forgetStatMemo(settingsPath);
-  }
-}
-function writeAuthTypeSettings(authType, env = process.env) {
-  const primaryPath = getNativeAcpSettingsPath(env);
-  writeSettingsFileAtomically(primaryPath, authType);
-  const { sourceGeminiHome, managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
-  for (const dir of [sourceGeminiHome, managedGeminiHome]) {
-    const candidate = join4(dir, "antigravity-acp", "settings.json");
-    if (candidate !== primaryPath) {
-      try {
-        writeSettingsFileAtomically(candidate, authType);
-      } catch {
-      }
-    }
-  }
-}
-function syncFileNewer(src, dest) {
-  if (!existsSync3(src)) return;
-  try {
-    if (existsSync3(dest)) {
-      const srcStat = statSync(src);
-      const destStat = statSync(dest);
-      if (srcStat.mtimeMs <= destStat.mtimeMs && destStat.size > 0) {
-        return;
-      }
-    }
-    mkdirSync4(dirname5(dest), { recursive: true });
-    copyFileSync(src, dest);
-  } catch {
-  }
-}
-function syncTokenToSource(home, env) {
-  if (env?.GEMINI_HOME) return;
-  syncFileNewer(
-    join4(home.geminiHome, "antigravity-acp", "acp_token.json"),
-    join4(resolveGeminiHome(env), "antigravity-acp", "acp_token.json")
-  );
-}
-function isIdeNamedPipeMcpProxyUnreachable(serverConfig) {
-  if (!serverConfig || typeof serverConfig !== "object") {
-    return false;
-  }
-  const args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
-  const usesIdeProxy = args.some(
-    (arg) => typeof arg === "string" && (arg.includes("mcp_proxy_bundle.js") || arg.endsWith("-antigravityide"))
-  );
-  if (!usesIdeProxy) return false;
-  const pipeId = args.find(
-    (arg) => typeof arg === "string" && arg.endsWith("-antigravityide")
-  );
-  if (!pipeId) return true;
-  if (process.platform === "win32") {
-    const pipePath = `\\\\.\\pipe\\datacloud-mcp-${pipeId}`;
-    return !existsSync3(pipePath);
-  }
-  return true;
-}
-function writeFileIfChanged(filePath, contents) {
-  try {
-    if (readFileSync3(filePath, "utf8") === contents) return;
-  } catch {
-  }
-  writeFileSync3(filePath, contents, "utf8");
-}
-function sanitizeMcpConfigFile(sourceGeminiHome, managedGeminiHome) {
-  const disabledDeadMcpServers = [];
-  const sourceMcpConfigPath = join4(sourceGeminiHome, "config", "mcp_config.json");
-  const targetMcpConfigDir = join4(managedGeminiHome, "config");
-  const targetMcpConfigPath = join4(targetMcpConfigDir, "mcp_config.json");
-  mkdirSync4(targetMcpConfigDir, { recursive: true });
-  if (existsSync3(sourceMcpConfigPath)) {
-    try {
-      const raw = JSON.parse(readFileSync3(sourceMcpConfigPath, "utf8"));
-      const sourceServers = raw && typeof raw.mcpServers === "object" && raw.mcpServers !== null ? raw.mcpServers : {};
-      const sanitizedServers = {};
-      for (const [serverName, serverCfg] of Object.entries(sourceServers)) {
-        if (!serverCfg || typeof serverCfg !== "object") continue;
-        if (serverCfg.disabled === true) continue;
-        if (isIdeNamedPipeMcpProxyUnreachable(serverCfg)) {
-          disabledDeadMcpServers.push(serverName);
-          continue;
-        }
-        sanitizedServers[serverName] = serverCfg;
-      }
-      writeFileIfChanged(targetMcpConfigPath, JSON.stringify({ ...raw, mcpServers: sanitizedServers }, null, 2) + "\n");
-    } catch {
-      writeFileIfChanged(targetMcpConfigPath, JSON.stringify({ mcpServers: {} }, null, 2) + "\n");
-    }
-  } else if (!existsSync3(targetMcpConfigPath)) {
-    writeFileSync3(targetMcpConfigPath, JSON.stringify({ mcpServers: {} }, null, 2) + "\n", "utf8");
-  }
-  return disabledDeadMcpServers;
-}
-function prepareSanitizedGeminiHome(options) {
-  const env = options?.env ?? process.env;
-  const { sourceGeminiHome, managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
-  const sourceAcpDir = join4(sourceGeminiHome, "antigravity-acp");
-  const managedAcpDir = join4(managedGeminiHome, "antigravity-acp");
-  mkdirSync4(managedAcpDir, { recursive: true });
-  if (managedGeminiHome !== sourceGeminiHome) {
-    syncFileNewer(join4(sourceAcpDir, "acp_token.json"), join4(managedAcpDir, "acp_token.json"));
-    syncFileNewer(join4(sourceAcpDir, "settings.json"), join4(managedAcpDir, "settings.json"));
-  }
-  const managedEnv = { ...env, GEMINI_HOME: managedGeminiHome };
-  const currentAuthType = readConfiguredNativeAuthType(managedEnv);
-  const settingsFile = join4(managedAcpDir, "settings.json");
-  const explicitlyCleared = isAuthExplicitlyCleared(managedEnv);
-  if (!currentAuthType && !explicitlyCleared && !existsSync3(settingsFile) && existsSync3(join4(managedAcpDir, "acp_token.json"))) {
-    const defaultMethod = options?.authMethod ?? "oauth-personal";
-    writeSettingsFileAtomically(settingsFile, defaultMethod);
-  }
-  const disabledDeadMcpServers = sanitizeMcpConfigFile(sourceGeminiHome, managedGeminiHome);
-  return {
-    geminiHome: managedGeminiHome,
-    disabledDeadMcpServers
-  };
-}
-
-// src/account-identity.ts
 var generation = 0;
 var ownWrites = /* @__PURE__ */ new Map();
 function fingerprintCredentials(env, authMethod) {
@@ -43273,6 +47805,21 @@ function dispatchBridgeMessage(msg) {
   }
   return { handled: false, rewritten: false };
 }
+function resolveAntigravityNativeRoots(env = process.env) {
+  const { managedGeminiHome } = resolveSourceAndManagedGeminiHome(env);
+  return experimental_filterResolvedNativeRoots(
+    {
+      skills: [
+        {
+          path: join6(managedGeminiHome, "config", "skills"),
+          origin: "user",
+          shape: "skills"
+        }
+      ]
+    },
+    { warn: console.warn }
+  ).answer;
+}
 var realAcpBridge = experimental_providerBridge;
 var experimental_providerBridge2 = experimental_defineProviderBridge2({
   handleLine: (line) => {
@@ -43297,11 +47844,19 @@ var experimental_providerBridge2 = experimental_defineProviderBridge2({
   onSigterm: () => experimental_providerBridge.onSigterm?.(),
   onSigint: () => experimental_providerBridge.onSigint?.()
 });
+var host_default = experimental_defineHostEntry({
+  contract: experimental_nativeRootsHostContract,
+  handlers: {
+    resolveNativeRoots: () => resolveAntigravityNativeRoots()
+  }
+});
 export {
+  host_default as default,
   ensureLaunchSpec,
   experimental_providerBridge2 as experimental_providerBridge,
   isLegacyAgyThreadResume,
   realAcpBridge,
+  resolveAntigravityNativeRoots,
   transformLegacyResumeForNative
 };
 //# sourceMappingURL=host.js.map

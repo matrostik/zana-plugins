@@ -146,6 +146,10 @@ describe('antigravity provider plugin', () => {
       displayName: 'Antigravity',
       icon: './icons/antigravity-composer.svg',
       family: 'acp',
+      experimental_nativeSkillRoots: {
+        project: [{ path: '.agents/skills', ancestors: true }]
+      },
+      experimental_resolvesNativeRoots: true,
       capabilities: {
         fork: 'none',
         permissionModes: ['accept-edits', 'full'],
