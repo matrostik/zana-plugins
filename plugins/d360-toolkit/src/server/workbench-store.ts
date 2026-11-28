@@ -1,0 +1,527 @@
+import { randomUUID } from 'node:crypto';
+import type { PluginDatabase } from '@zana-ai/zcc-plugin-sdk/server';
+import {
+  DEFAULT_API_VERSION,
+  DEFAULT_DATASPACE,
+  MAX_HISTORY_ENTRIES,
+  type DataGraphLookupKey,
+  type DataGraphPresetRecord,
+  type OrgPrefs,
+  type ProjectOrgBinding,
+  type QueryHistoryRecord,
+  type SavedQueryRecord,
+  type SchemaCatalog,
+  type SqlQueryStatusState,
+  type SqlTabRecord
+} from '../shared/types.ts';
+
+const MIGRATIONS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS org_prefs (
+    org_key TEXT PRIMARY KEY,
+    api_version TEXT NOT NULL,
+    default_dataspace TEXT NOT NULL,
+    is_prod_override INTEGER
+  )`,
+  `CREATE TABLE IF NOT EXISTS project_bindings (
+    project_id TEXT PRIMARY KEY,
+    org_key TEXT,
+    dataspace TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS schema_cache (
+    org_key TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    includes_unmapped_dmos INTEGER NOT NULL DEFAULT 0,
+    payload_json TEXT NOT NULL,
+    cached_at INTEGER NOT NULL,
+    PRIMARY KEY (org_key, dataspace)
+  )`,
+  `CREATE TABLE IF NOT EXISTS sql_tabs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project ON sql_tabs(project_id, updated_at)`,
+  `CREATE TABLE IF NOT EXISTS saved_queries (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_saved_queries_project ON saved_queries(project_id, updated_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS query_history (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    org_key TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    status TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    executed_at INTEGER NOT NULL,
+    error TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_query_history_project ON query_history(project_id, executed_at DESC)`,
+  `CREATE TABLE IF NOT EXISTS graph_presets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    graph_entity_name TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    record_id TEXT,
+    lookup_keys_json TEXT NOT NULL,
+    fields TEXT,
+    filters TEXT,
+    live INTEGER NOT NULL DEFAULT 0,
+    no_cache INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_graph_presets_project ON graph_presets(project_id, created_at DESC)`
+];
+
+const DEFAULT_STARTER_SQL = `-- Data 360 SQL Workbench
+-- Query DMOs (__dlm), DLOs (__dll), Calculated Insights (__cio), or Unified objects
+SELECT *
+FROM ssot__Individual__dlm
+LIMIT 50`;
+
+/**
+ * Deep persistence module over plugin-private SQLite.
+ * Scopes workbench artifacts (tabs, saved queries, history, presets, org binding) by projectId,
+ * while caching org metadata per (orgKey, dataspace). Never stores credentials or tokens.
+ */
+export class WorkbenchStore {
+  private readonly db: PluginDatabase;
+  private readonly now: () => number;
+
+  constructor(db: PluginDatabase, now: () => number = () => Date.now()) {
+    this.db = db;
+    this.now = now;
+    this.db.migrate(MIGRATIONS);
+  }
+
+  getOrgPrefs(orgKey: string, fallbackApiVersion = DEFAULT_API_VERSION): OrgPrefs {
+    const row = this.db
+      .prepare('SELECT org_key, api_version, default_dataspace, is_prod_override FROM org_prefs WHERE org_key = ?')
+      .get(orgKey) as
+      | { org_key: string; api_version: string; default_dataspace: string; is_prod_override: number | null }
+      | undefined;
+
+    if (!row) {
+      return {
+        orgKey,
+        apiVersion: fallbackApiVersion,
+        defaultDataspace: DEFAULT_DATASPACE,
+        isProdOverride: null
+      };
+    }
+    return {
+      orgKey: row.org_key,
+      apiVersion: row.api_version,
+      defaultDataspace: row.default_dataspace,
+      isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
+    };
+  }
+
+  listAllOrgPrefs(): Map<string, OrgPrefs> {
+    const rows = this.db
+      .prepare('SELECT org_key, api_version, default_dataspace, is_prod_override FROM org_prefs')
+      .all() as Array<{
+      org_key: string;
+      api_version: string;
+      default_dataspace: string;
+      is_prod_override: number | null;
+    }>;
+    const map = new Map<string, OrgPrefs>();
+    for (const row of rows) {
+      map.set(row.org_key, {
+        orgKey: row.org_key,
+        apiVersion: row.api_version,
+        defaultDataspace: row.default_dataspace,
+        isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
+      });
+    }
+    return map;
+  }
+
+  saveOrgPrefs(prefs: OrgPrefs): OrgPrefs {
+    const prodFlag = prefs.isProdOverride === null ? null : prefs.isProdOverride ? 1 : 0;
+    this.db
+      .prepare(
+        `INSERT INTO org_prefs (org_key, api_version, default_dataspace, is_prod_override)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(org_key) DO UPDATE SET
+           api_version = excluded.api_version,
+           default_dataspace = excluded.default_dataspace,
+           is_prod_override = excluded.is_prod_override`
+      )
+      .run(prefs.orgKey, prefs.apiVersion, prefs.defaultDataspace, prodFlag);
+    return prefs;
+  }
+
+  getProjectBinding(projectId: string): ProjectOrgBinding {
+    const row = this.db
+      .prepare('SELECT project_id, org_key, dataspace FROM project_bindings WHERE project_id = ?')
+      .get(projectId) as { project_id: string; org_key: string | null; dataspace: string } | undefined;
+
+    if (!row) {
+      return { projectId, orgKey: null, dataspace: DEFAULT_DATASPACE };
+    }
+    return { projectId: row.project_id, orgKey: row.org_key, dataspace: row.dataspace };
+  }
+
+  saveProjectBinding(binding: { projectId: string; orgKey: string | null; dataspace: string }): ProjectOrgBinding {
+    const dataspace = binding.dataspace.trim() || DEFAULT_DATASPACE;
+    this.db
+      .prepare(
+        `INSERT INTO project_bindings (project_id, org_key, dataspace)
+         VALUES (?, ?, ?)
+         ON CONFLICT(project_id) DO UPDATE SET
+           org_key = excluded.org_key,
+           dataspace = excluded.dataspace`
+      )
+      .run(binding.projectId, binding.orgKey, dataspace);
+    return { projectId: binding.projectId, orgKey: binding.orgKey, dataspace };
+  }
+
+  getCachedCatalog(orgKey: string, dataspace: string): SchemaCatalog | null {
+    const row = this.db
+      .prepare(
+        `SELECT payload_json, includes_unmapped_dmos, cached_at
+         FROM schema_cache WHERE org_key = ? AND dataspace = ?`
+      )
+      .get(orgKey, dataspace) as
+      | { payload_json: string; includes_unmapped_dmos: number; cached_at: number }
+      | undefined;
+
+    if (!row) return null;
+    try {
+      const objects = JSON.parse(row.payload_json);
+      if (!Array.isArray(objects)) return null;
+      return {
+        orgKey,
+        dataspace,
+        cachedAt: row.cached_at,
+        includesUnmappedDmos: row.includes_unmapped_dmos === 1,
+        objects
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  saveCachedCatalog(catalog: SchemaCatalog): void {
+    this.db
+      .prepare(
+        `INSERT INTO schema_cache (org_key, dataspace, includes_unmapped_dmos, payload_json, cached_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(org_key, dataspace) DO UPDATE SET
+           includes_unmapped_dmos = excluded.includes_unmapped_dmos,
+           payload_json = excluded.payload_json,
+           cached_at = excluded.cached_at`
+      )
+      .run(
+        catalog.orgKey,
+        catalog.dataspace,
+        catalog.includesUnmappedDmos ? 1 : 0,
+        JSON.stringify(catalog.objects),
+        catalog.cachedAt
+      );
+  }
+
+  listTabs(projectId: string): SqlTabRecord[] {
+    const rows = this.db
+      .prepare('SELECT id, project_id, title, sql, updated_at FROM sql_tabs WHERE project_id = ? ORDER BY updated_at ASC')
+      .all(projectId) as Array<{ id: string; project_id: string; title: string; sql: string; updated_at: number }>;
+
+    if (rows.length === 0) {
+      const initial = this.saveTab({
+        projectId,
+        title: 'Query 1.sql',
+        sql: DEFAULT_STARTER_SQL
+      });
+      return [initial];
+    }
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      title: r.title,
+      sql: r.sql,
+      updatedAt: r.updated_at
+    }));
+  }
+
+  saveTab(input: { id?: string; projectId: string; title: string; sql: string }): SqlTabRecord {
+    const id = input.id?.trim() || `tab_${randomUUID()}`;
+    const updatedAt = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO sql_tabs (id, project_id, title, sql, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           sql = excluded.sql,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, input.projectId, input.title.trim() || 'Untitled.sql', input.sql, updatedAt);
+    return { id, projectId: input.projectId, title: input.title.trim() || 'Untitled.sql', sql: input.sql, updatedAt };
+  }
+
+  deleteTab(projectId: string, tabId: string): void {
+    this.db.prepare('DELETE FROM sql_tabs WHERE project_id = ? AND id = ?').run(projectId, tabId);
+  }
+
+  listSavedQueries(projectId: string): SavedQueryRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, title, sql, dataspace, created_at, updated_at
+         FROM saved_queries WHERE project_id = ? ORDER BY updated_at DESC`
+      )
+      .all(projectId) as Array<{
+      id: string;
+      project_id: string;
+      title: string;
+      sql: string;
+      dataspace: string;
+      created_at: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      title: r.title,
+      sql: r.sql,
+      dataspace: r.dataspace,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at
+    }));
+  }
+
+  saveQuery(input: { id?: string; projectId: string; title: string; sql: string; dataspace?: string }): SavedQueryRecord {
+    const id = input.id?.trim() || `sq_${randomUUID()}`;
+    const now = this.now();
+    const dataspace = input.dataspace?.trim() || DEFAULT_DATASPACE;
+    const title = input.title.trim() || 'Saved Query';
+    this.db
+      .prepare(
+        `INSERT INTO saved_queries (id, project_id, title, sql, dataspace, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           sql = excluded.sql,
+           dataspace = excluded.dataspace,
+           updated_at = excluded.updated_at`
+      )
+      .run(id, input.projectId, title, input.sql, dataspace, now, now);
+    return { id, projectId: input.projectId, title, sql: input.sql, dataspace, createdAt: now, updatedAt: now };
+  }
+
+  deleteSavedQuery(projectId: string, queryId: string): void {
+    this.db.prepare('DELETE FROM saved_queries WHERE project_id = ? AND id = ?').run(projectId, queryId);
+  }
+
+  recordHistory(entry: {
+    projectId: string;
+    orgKey: string;
+    dataspace: string;
+    sql: string;
+    status: SqlQueryStatusState;
+    rowCount: number;
+    latencyMs: number;
+    error?: string;
+  }): QueryHistoryRecord {
+    const id = `hist_${randomUUID()}`;
+    const executedAt = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO query_history (id, project_id, org_key, dataspace, sql, status, row_count, latency_ms, executed_at, error)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        entry.projectId,
+        entry.orgKey,
+        entry.dataspace,
+        entry.sql,
+        entry.status,
+        entry.rowCount,
+        entry.latencyMs,
+        executedAt,
+        entry.error ?? null
+      );
+
+    // Keep history bounded per project.
+    this.db
+      .prepare(
+        `DELETE FROM query_history
+         WHERE project_id = ?
+           AND id NOT IN (
+             SELECT id FROM query_history WHERE project_id = ? ORDER BY executed_at DESC LIMIT ?
+           )`
+      )
+      .run(entry.projectId, entry.projectId, MAX_HISTORY_ENTRIES);
+
+    return { id, ...entry, executedAt };
+  }
+
+  listHistory(projectId: string, limit = 50): QueryHistoryRecord[] {
+    const capped = Math.min(MAX_HISTORY_ENTRIES, Math.max(1, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, org_key, dataspace, sql, status, row_count, latency_ms, executed_at, error
+         FROM query_history WHERE project_id = ? ORDER BY executed_at DESC LIMIT ?`
+      )
+      .all(projectId, capped) as Array<{
+      id: string;
+      project_id: string;
+      org_key: string;
+      dataspace: string;
+      sql: string;
+      status: SqlQueryStatusState;
+      row_count: number;
+      latency_ms: number;
+      executed_at: number;
+      error: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      id: r.id,
+      projectId: r.project_id,
+      orgKey: r.org_key,
+      dataspace: r.dataspace,
+      sql: r.sql,
+      status: r.status,
+      rowCount: r.row_count,
+      latencyMs: r.latency_ms,
+      executedAt: r.executed_at,
+      error: r.error ?? undefined
+    }));
+  }
+
+  listGraphPresets(projectId: string): DataGraphPresetRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, name, graph_entity_name, dataspace, mode, record_id,
+                lookup_keys_json, fields, filters, live, no_cache, created_at
+         FROM graph_presets WHERE project_id = ? ORDER BY created_at DESC`
+      )
+      .all(projectId) as Array<{
+      id: string;
+      project_id: string;
+      name: string;
+      graph_entity_name: string;
+      dataspace: string;
+      mode: 'id' | 'lookup';
+      record_id: string | null;
+      lookup_keys_json: string;
+      fields: string | null;
+      filters: string | null;
+      live: number;
+      no_cache: number;
+      created_at: number;
+    }>;
+
+    return rows.map((r) => {
+      let lookupKeys: DataGraphLookupKey[] = [];
+      try {
+        const parsed = JSON.parse(r.lookup_keys_json);
+        if (Array.isArray(parsed)) lookupKeys = parsed;
+      } catch {
+        lookupKeys = [];
+      }
+      return {
+        id: r.id,
+        projectId: r.project_id,
+        name: r.name,
+        graphEntityName: r.graph_entity_name,
+        dataspace: r.dataspace,
+        mode: r.mode,
+        recordId: r.record_id ?? undefined,
+        lookupKeys,
+        fields: r.fields ?? undefined,
+        filters: r.filters ?? undefined,
+        live: r.live === 1,
+        noCache: r.no_cache === 1,
+        createdAt: r.created_at
+      };
+    });
+  }
+
+  saveGraphPreset(input: {
+    id?: string;
+    projectId: string;
+    name: string;
+    graphEntityName: string;
+    dataspace: string;
+    mode: 'id' | 'lookup';
+    recordId?: string;
+    lookupKeys?: DataGraphLookupKey[];
+    fields?: string;
+    filters?: string;
+    live?: boolean;
+    noCache?: boolean;
+  }): DataGraphPresetRecord {
+    const id = input.id?.trim() || `dgp_${randomUUID()}`;
+    const createdAt = this.now();
+    const lookupKeys = input.lookupKeys ?? [];
+    this.db
+      .prepare(
+        `INSERT INTO graph_presets (
+           id, project_id, name, graph_entity_name, dataspace, mode, record_id,
+           lookup_keys_json, fields, filters, live, no_cache, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           graph_entity_name = excluded.graph_entity_name,
+           dataspace = excluded.dataspace,
+           mode = excluded.mode,
+           record_id = excluded.record_id,
+           lookup_keys_json = excluded.lookup_keys_json,
+           fields = excluded.fields,
+           filters = excluded.filters,
+           live = excluded.live,
+           no_cache = excluded.no_cache`
+      )
+      .run(
+        id,
+        input.projectId,
+        input.name.trim() || 'Preset',
+        input.graphEntityName,
+        input.dataspace || DEFAULT_DATASPACE,
+        input.mode,
+        input.recordId ?? null,
+        JSON.stringify(lookupKeys),
+        input.fields ?? null,
+        input.filters ?? null,
+        input.live ? 1 : 0,
+        input.noCache === false ? 0 : 1,
+        createdAt
+      );
+    return {
+      id,
+      projectId: input.projectId,
+      name: input.name.trim() || 'Preset',
+      graphEntityName: input.graphEntityName,
+      dataspace: input.dataspace || DEFAULT_DATASPACE,
+      mode: input.mode,
+      recordId: input.recordId,
+      lookupKeys,
+      fields: input.fields,
+      filters: input.filters,
+      live: Boolean(input.live),
+      noCache: input.noCache !== false,
+      createdAt
+    };
+  }
+
+  deleteGraphPreset(projectId: string, presetId: string): void {
+    this.db.prepare('DELETE FROM graph_presets WHERE project_id = ? AND id = ?').run(projectId, presetId);
+  }
+}

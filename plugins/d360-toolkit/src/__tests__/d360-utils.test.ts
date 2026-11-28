@@ -1,0 +1,186 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildDataGraphQueryPath,
+  diffJsonSnapshots,
+  extractDataGraphRecords,
+  formatRowsAsCsv,
+  isValidApiVersion,
+  normalizeDataGraphResult,
+  stripLeadingSqlComments,
+  truncateCellForAgent,
+  validateReadOnlySql
+} from '../shared/d360-utils.ts';
+
+describe('d360-utils', () => {
+  describe('validateReadOnlySql & stripLeadingSqlComments', () => {
+    it('strips nested leading line and block comments before checking the verb', () => {
+      const sql = `
+        -- line comment
+        /* block
+           comment */
+        SELECT ssot__Id__c FROM ssot__Individual__dlm LIMIT 10;
+      `;
+      expect(stripLeadingSqlComments(sql).startsWith('SELECT')).toBe(true);
+      const res = validateReadOnlySql(sql);
+      expect(res.ok).toBe(true);
+      if (res.ok) {
+        expect(res.normalizedSql.endsWith('LIMIT 10')).toBe(true);
+      }
+    });
+
+    it('rejects empty, comment-only, and DML/DDL queries', () => {
+      expect(validateReadOnlySql('   ').ok).toBe(false);
+      expect(validateReadOnlySql('-- only a comment').ok).toBe(false);
+      expect(validateReadOnlySql('/* unterminated').ok).toBe(false);
+      expect(validateReadOnlySql('/* comment */ DELETE FROM ssot__Individual__dlm').ok).toBe(false);
+      expect(validateReadOnlySql('DROP TABLE foo').ok).toBe(false);
+      expect(validateReadOnlySql('INSERT INTO foo VALUES (1)').ok).toBe(false);
+    });
+  });
+
+  describe('buildDataGraphQueryPath', () => {
+    it('builds Primary Key ID path with projections and noCache', () => {
+      const built = buildDataGraphQueryPath('v65.0', {
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'standard',
+        dataspace: 'retail',
+        mode: 'id',
+        recordId: 'ui_001',
+        fields: 'UnifiedIndividual__dlm.ssot__FirstName__c',
+        filters: '[SalesOrder__dlm.Total__c > 100]',
+        live: true,
+        noCache: true
+      });
+      expect(built.effectiveLive).toBe(true);
+      expect(built.warnings).toEqual([]);
+      expect(built.path).toContain('/services/data/v65.0/ssot/data-graphs/data/Unified_Profile_RT/ui_001?');
+      expect(built.path).toContain('dataspace=retail');
+      expect(built.path).toContain('live=true');
+      expect(built.path).toContain('noCache=true');
+      expect(built.path).toContain('fields=%5BUnifiedIndividual__dlm.ssot__FirstName__c%5D');
+      expect(built.path).toContain('filters=%5BSalesOrder__dlm.Total__c+%3E+100%5D');
+    });
+
+    it('omits live=true on Real-Time graphs with a clear warning and warns on multiple contact keys', () => {
+      const built = buildDataGraphQueryPath('v65.0', {
+        graphEntityName: 'RT_Profile',
+        graphType: 'real-time',
+        mode: 'lookup',
+        lookupKeys: [
+          { fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'a@b.com' },
+          { fieldPath: 'ContactPointPhone__dlm.TelephoneNumber__c', value: '+15551234' }
+        ],
+        live: true
+      });
+      expect(built.effectiveLive).toBe(false);
+      expect(built.path).not.toContain('live=true');
+      expect(built.path).toContain('lookupKeys=');
+      expect(built.warnings.length).toBe(2);
+      expect(built.warnings.some((w) => w.includes('contact lookups'))).toBe(true);
+      expect(built.warnings.some((w) => w.includes('live=true is not supported'))).toBe(true);
+    });
+
+    it('throws on missing entity name, recordId, or lookupKeys', () => {
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: ' ', mode: 'id', recordId: '1' })
+      ).toThrow(/entity name/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'id', recordId: ' ' })
+      ).toThrow(/Record ID/i);
+      expect(() =>
+        buildDataGraphQueryPath('v65.0', { graphEntityName: 'G1', mode: 'lookup', lookupKeys: [] })
+      ).toThrow(/At least one lookup key/i);
+    });
+  });
+
+  describe('extractDataGraphRecords & normalizeDataGraphResult', () => {
+    it('normalizes v65 jsonBlob wrappers, v66 data arrays, records arrays, and raw objects', () => {
+      expect(extractDataGraphRecords(null)).toEqual([]);
+      expect(extractDataGraphRecords({ data: [{ jsonBlob: '{"id":"1","score":99}' }] })).toEqual([
+        { id: '1', score: 99 }
+      ]);
+      expect(extractDataGraphRecords({ records: [{ json: '{"name":"Maya"}' }] })).toEqual([{ name: 'Maya' }]);
+      expect(extractDataGraphRecords([{ jsonBlob: 'not-valid-json' }])).toEqual([{ jsonBlob: 'not-valid-json' }]);
+      expect(extractDataGraphRecords({ jsonBlob: '{"ok":true}' })).toEqual([{ ok: true }]);
+      expect(extractDataGraphRecords({ plain: 1 })).toEqual([{ plain: 1 }]);
+      expect(extractDataGraphRecords('{"scalar":true}')).toEqual([{ scalar: true }]);
+    });
+
+    it('adds a warning when a Real-Time Data Graph payload exceeds 200 KB', () => {
+      const res = normalizeDataGraphResult({
+        graphEntityName: 'RT_Profile',
+        graphType: 'real-time',
+        dataspace: 'default',
+        requestPath: '/services/data/v65.0/ssot/data-graphs/data/RT_Profile/1',
+        rawResponse: { data: [{ jsonBlob: '{"id":"1"}' }] },
+        latencyMs: 42,
+        byteLength: 220 * 1024,
+        transportMode: 'native-fetch',
+        warnings: []
+      });
+      expect(res.records).toEqual([{ id: '1' }]);
+      expect(res.warnings.some((w) => w.includes('200 KB'))).toBe(true);
+    });
+  });
+
+  describe('diffJsonSnapshots', () => {
+    it('detects added, changed, and removed fields across nested objects and arrays', () => {
+      const prev = {
+        score: 70,
+        tier: 'Gold',
+        removedKey: true,
+        events: [{ id: 'e1', qty: 1 }, { id: 'e2', qty: 2 }],
+        shapeShift: [1, 2]
+      };
+      const next = {
+        score: 88,
+        tier: 'Gold',
+        addedKey: 'new',
+        events: [{ id: 'e1', qty: 3 }],
+        shapeShift: { converted: true }
+      };
+      const diffs = diffJsonSnapshots(prev, next);
+      expect(diffs.get('score')).toBe('changed');
+      expect(diffs.get('tier')).toBeUndefined();
+      expect(diffs.get('removedKey')).toBe('removed');
+      expect(diffs.get('addedKey')).toBe('added');
+      expect(diffs.get('events[0].qty')).toBe('changed');
+      expect(diffs.get('events[1]')).toBe('removed');
+      expect(diffs.get('shapeShift')).toBe('changed');
+
+      const addedArr = diffJsonSnapshots([1], [1, 2]);
+      expect(addedArr.get('[1]')).toBe('added');
+    });
+  });
+
+  describe('formatRowsAsCsv, truncateCellForAgent, isValidApiVersion', () => {
+    it('formats CSV with RFC4180 quoting and null/object handling', () => {
+      const csv = formatRowsAsCsv(
+        [
+          { name: 'id', type: 'TEXT' },
+          { name: 'note', type: 'TEXT' },
+          { name: 'meta', type: 'JSON' }
+        ],
+        [
+          ['1', 'hello, "world"', { k: 1 }],
+          ['2', null, 'line1\nline2']
+        ]
+      );
+      expect(csv).toBe('id,note,meta\n1,"hello, ""world""","{""k"":1}"\n2,,"line1\nline2"');
+    });
+
+    it('truncates long string and object cells for agent safety', () => {
+      const longStr = 'a'.repeat(50);
+      expect(truncateCellForAgent(longStr, 10)).toBe('aaaaaaaaaa… [truncated]');
+      expect(truncateCellForAgent({ blob: 'b'.repeat(50) }, 12)).toContain('… [truncated]');
+      expect(truncateCellForAgent(123, 10)).toBe(123);
+    });
+
+    it('validates Salesforce API version format', () => {
+      expect(isValidApiVersion('v65.0')).toBe(true);
+      expect(isValidApiVersion('v100.0')).toBe(true);
+      expect(isValidApiVersion('65.0')).toBe(false);
+      expect(isValidApiVersion('v65.1')).toBe(false);
+    });
+  });
+});

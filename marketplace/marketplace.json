@@ -126,6 +126,32 @@
           "ref": "master"
         }
       }
+    },
+    {
+      "id": "d360-toolkit",
+      "displayName": "D360 Toolkit",
+      "description": "Project-level Salesforce Data 360 & Personalization Toolkit: SQL Workbench for DLOs/DMOs/CIs, Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
+      "icon": {
+        "lucide": "Database"
+      },
+      "tags": [
+        "community",
+        "salesforce",
+        "data-360",
+        "sql"
+      ],
+      "author": {
+        "name": "Ros Haitovich",
+        "github": "matrostik",
+        "url": "https://github.com/matrostik"
+      },
+      "source": {
+        "git": {
+          "url": "https://github.com/matrostik/zana-plugins",
+          "subdir": "plugins/d360-toolkit",
+          "ref": "master"
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,222 @@
+export const PLUGIN_ID = 'd360-toolkit';
+export const PROJECT_TAB_ID = 'd360-toolkit';
+export const DEFAULT_API_VERSION = 'v65.0';
+export const DEFAULT_DATASPACE = 'default';
+
+export const RT_PAYLOAD_LIMIT_BYTES = 200 * 1024;
+export const UI_SQL_PAGE_SIZE = 200;
+export const UI_SQL_EXPORT_MAX_ROWS = 10_000;
+export const AGENT_SQL_DEFAULT_ROWS = 50;
+export const AGENT_SQL_MAX_ROWS = 200;
+export const AGENT_CELL_MAX_CHARS = 500;
+export const WATCH_AUTO_PAUSE_MS = 5 * 60 * 1000;
+export const MAX_HISTORY_ENTRIES = 100;
+
+export type TransportMode = 'native-fetch' | 'sf-cli-rest';
+export type OrgEnvironmentKind = 'prod' | 'sandbox' | 'scratch' | 'devhub' | 'unknown';
+
+export interface SfOrgSummary {
+  alias: string | null;
+  username: string;
+  orgId?: string;
+  instanceUrl?: string;
+  connectedStatus?: string;
+  isDefaultUsername?: boolean;
+  isScratch?: boolean;
+  isSandbox?: boolean;
+  isDevHub?: boolean;
+  environment: OrgEnvironmentKind;
+  /** True if the user explicitly tagged this org as production or it appears to be a non-sandbox/non-scratch org. */
+  isProd: boolean;
+  apiVersion: string;
+  defaultDataspace: string;
+  transportMode?: TransportMode;
+}
+
+export interface OrgPrefs {
+  orgKey: string;
+  apiVersion: string;
+  defaultDataspace: string;
+  isProdOverride: boolean | null;
+}
+
+export interface ProjectOrgBinding {
+  projectId: string;
+  orgKey: string | null;
+  dataspace: string;
+  detectedSfDefaultOrg?: string | null;
+}
+
+export interface DataSpaceInfo {
+  name: string;
+  label: string;
+  prefix?: string;
+  status?: string;
+}
+
+export type D360ObjectKind = 'dmo' | 'dlo' | 'ci' | 'other';
+
+export interface D360FieldInfo {
+  name: string;
+  displayName?: string;
+  type: string;
+  isPrimaryKey?: boolean;
+  isForeignKey?: boolean;
+  keyQualifier?: string;
+  nullable?: boolean;
+}
+
+export interface D360ObjectSummary {
+  name: string;
+  displayName: string;
+  kind: D360ObjectKind;
+  category?: string;
+  mapped: boolean;
+  fields: D360FieldInfo[];
+  totalRecords?: number;
+}
+
+export interface SchemaCatalog {
+  orgKey: string;
+  dataspace: string;
+  cachedAt: number;
+  includesUnmappedDmos: boolean;
+  objects: D360ObjectSummary[];
+}
+
+export interface SqlColumnInfo {
+  name: string;
+  type: string;
+  nullable?: boolean;
+}
+
+export type SqlQueryStatusState = 'PENDING' | 'RUNNING' | 'FINISHED' | 'FAILED' | 'CANCELLED';
+
+export interface SqlExecutionResult {
+  queryId: string;
+  status: SqlQueryStatusState;
+  columns: SqlColumnInfo[];
+  rows: unknown[][];
+  returnedRowCount: number;
+  totalRowCount: number | null;
+  offset: number;
+  hasMore: boolean;
+  latencyMs: number;
+  dataspace: string;
+  transportMode: TransportMode;
+  warnings: string[];
+  error?: string;
+}
+
+export interface SqlTabRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  sql: string;
+  updatedAt: number;
+}
+
+export interface SavedQueryRecord {
+  id: string;
+  projectId: string;
+  title: string;
+  sql: string;
+  dataspace: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface QueryHistoryRecord {
+  id: string;
+  projectId: string;
+  orgKey: string;
+  dataspace: string;
+  sql: string;
+  status: SqlQueryStatusState;
+  rowCount: number;
+  latencyMs: number;
+  executedAt: number;
+  error?: string;
+}
+
+export type DataGraphType = 'real-time' | 'standard';
+
+export interface DataGraphNode {
+  objectName: string;
+  developerName?: string;
+  keyFields: string[];
+  fields: string[];
+  children: DataGraphNode[];
+}
+
+export interface DataGraphSummary {
+  apiName: string;
+  entityName: string;
+  label: string;
+  type: DataGraphType;
+  primaryObjectName: string;
+  dataspace: string;
+  status: string;
+  lastRefreshedAt?: string;
+  lookupCandidates: string[];
+  rootNode: DataGraphNode | null;
+}
+
+export interface DataGraphLookupKey {
+  fieldPath: string;
+  value: string;
+}
+
+export interface DataGraphQueryInput {
+  graphEntityName: string;
+  graphType?: DataGraphType;
+  dataspace?: string;
+  mode: 'id' | 'lookup';
+  recordId?: string;
+  lookupKeys?: DataGraphLookupKey[];
+  fields?: string;
+  filters?: string;
+  live?: boolean;
+  noCache?: boolean;
+}
+
+export interface DataGraphQueryResult {
+  graphEntityName: string;
+  graphType: DataGraphType;
+  dataspace: string;
+  requestPath: string;
+  records: unknown[];
+  rawResponse: unknown;
+  latencyMs: number;
+  byteLength: number;
+  rtLimitBytes: number;
+  transportMode: TransportMode;
+  warnings: string[];
+}
+
+export interface DataGraphPresetRecord {
+  id: string;
+  projectId: string;
+  name: string;
+  graphEntityName: string;
+  dataspace: string;
+  mode: 'id' | 'lookup';
+  recordId?: string;
+  lookupKeys: DataGraphLookupKey[];
+  fields?: string;
+  filters?: string;
+  live?: boolean;
+  noCache?: boolean;
+  createdAt: number;
+}
+
+export interface ProjectWorkbenchState {
+  projectId: string;
+  projectName: string;
+  projectPath: string | null;
+  binding: ProjectOrgBinding;
+  tabs: SqlTabRecord[];
+  savedQueries: SavedQueryRecord[];
+  history: QueryHistoryRecord[];
+  graphPresets: DataGraphPresetRecord[];
+}
