@@ -17,6 +17,7 @@ export interface GraphPresetsBarProps {
   onSavePreset: (options?: { overwriteId?: string }) => Promise<void>;
   onApplyPreset: (preset: DataGraphPresetRecord) => Promise<void>;
   onDeletePreset: (preset: DataGraphPresetRecord) => Promise<void>;
+  onClearActivePreset?: () => void;
 }
 
 export function buildSuggestedPresetName(
@@ -37,19 +38,9 @@ export function buildSuggestedPresetName(
   return `${selectedGraph.entityName} lookup`;
 }
 
-function summarizePreset(p: DataGraphPresetRecord): string {
-  if (p.mode === 'id') {
-    return `${p.graphEntityName} · ID: ${p.recordId || '—'}`;
-  }
-  const keys = p.lookupKeys
-    .filter((k) => k.fieldPath.trim())
-    .map((k) => `${k.fieldPath.split('.').pop() || k.fieldPath}=${k.value || '?'}`)
-    .join(' & ');
-  return keys ? `${p.graphEntityName} · ${keys}` : `${p.graphEntityName} · lookup`;
-}
-
 /**
- * Friendly Data Graph Preset manager supporting save, update, one-click load, and delete.
+ * Compact Data Graph Preset manager backed by a combobox selector supporting
+ * save, update, load, and deleting the currently selected preset.
  */
 export function GraphPresetsBar({
   selectedGraph,
@@ -66,7 +57,8 @@ export function GraphPresetsBar({
   onToggleAllSpaces,
   onSavePreset,
   onApplyPreset,
-  onDeletePreset
+  onDeletePreset,
+  onClearActivePreset
 }: GraphPresetsBarProps) {
   const suggestedName = buildSuggestedPresetName(selectedGraph, mode, recordId, lookupKeys);
   const activePreset = activePresetId ? presets.find((p) => p.id === activePresetId) ?? null : null;
@@ -122,7 +114,12 @@ export function GraphPresetsBar({
               aria-label="Load Data Graph preset"
               value={activePreset?.id ?? ''}
               onChange={(e) => {
-                const found = presets.find((p) => p.id === e.target.value);
+                const selectedId = e.target.value;
+                if (!selectedId) {
+                  onClearActivePreset?.();
+                  return;
+                }
+                const found = presets.find((p) => p.id === selectedId);
                 if (found) void onApplyPreset(found);
               }}
             >
@@ -136,6 +133,17 @@ export function GraphPresetsBar({
                 );
               })}
             </select>
+            {activePreset && (
+              <button
+                type="button"
+                className="d360-btn d360-btn-sm d360-btn-danger"
+                aria-label={`Delete preset ${activePreset.name}`}
+                title={`Delete preset "${activePreset.name}"`}
+                onClick={() => void onDeletePreset(activePreset)}
+              >
+                Delete
+              </button>
+            )}
             <label className="d360-preset-allspaces">
               <input
                 type="checkbox"
@@ -147,40 +155,6 @@ export function GraphPresetsBar({
           </div>
         )}
       </div>
-
-      {presets.length > 0 && (
-        <div className="d360-preset-chips" aria-label="Saved Data Graph presets">
-          {presets.map((p) => {
-            const pSpace = p.dataspace || DEFAULT_DATASPACE;
-            const isActive = p.id === activePresetId;
-            return (
-              <div key={p.id} className={`d360-preset-chip${isActive ? ' active' : ''}`}>
-                <button
-                  type="button"
-                  className="d360-preset-chip-load"
-                  title={`Load preset: ${summarizePreset(p)}`}
-                  onClick={() => void onApplyPreset(p)}
-                >
-                  <span className="d360-preset-chip-name">{p.name}</span>
-                  {pSpace !== dataspace && <span className="d360-badge d360-badge-ds">{pSpace}</span>}
-                </button>
-                <button
-                  type="button"
-                  className="d360-preset-chip-del"
-                  aria-label={`Delete preset ${p.name}`}
-                  title={`Delete preset "${p.name}"`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void onDeletePreset(p);
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }

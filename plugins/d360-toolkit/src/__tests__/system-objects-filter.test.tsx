@@ -130,7 +130,6 @@ describe('System objects visibility setting in Schema Explorer & Project Org set
         rpcCall={vi.fn().mockResolvedValue({})}
         onWorkbenchChanged={vi.fn()}
         onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
-        onInspectIdInGraph={vi.fn()}
         onError={vi.fn()}
       />
     );

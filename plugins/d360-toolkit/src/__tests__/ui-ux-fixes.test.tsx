@@ -371,7 +371,7 @@ describe('D360 Toolkit UX improvements', () => {
     // Switch to Data Graphs and back -> search & kind filter must still be active
     fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
     await waitFor(() => expect(screen.getAllByText('Unified_Profile_RT').length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole('button', { name: /SQL Workbench/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Query Studio/i }));
 
     const restoredInput = (await screen.findByPlaceholderText(/Filter DLOs/i)) as HTMLInputElement;
     expect(restoredInput.value).toBe('Individual');
@@ -518,7 +518,7 @@ describe('D360 Toolkit UX improvements', () => {
     expect(graphSidebar.style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH + 64}px`);
 
     // Switch back and double-click resets sidebar width to default
-    fireEvent.click(screen.getByRole('button', { name: /SQL Workbench/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Query Studio/i }));
     const sidebarHandleAgain = await screen.findByRole('separator', { name: 'Resize Schema Explorer width' });
     fireEvent.doubleClick(sidebarHandleAgain);
     expect((screen.getByTestId('d360-schema-sidebar') as HTMLElement).style.width).toBe(`${DEFAULT_SIDEBAR_WIDTH}px`);
@@ -886,5 +886,159 @@ describe('D360 Toolkit UX improvements', () => {
         defaultDataspace: null
       })
     );
+  });
+
+  it('renders Query Studio and Data Graphs nav titles cleanly without the RT badge', async () => {
+    render(<D360ProjectTab />);
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+
+    expect(screen.getByRole('button', { name: 'Query Studio' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /SQL Workbench/i })).toBeNull();
+
+    const dataGraphsBtn = screen.getByRole('button', { name: 'Data Graphs' });
+    expect(dataGraphsBtn.textContent?.trim()).toBe('Data Graphs');
+    expect(dataGraphsBtn.querySelector('.d360-badge-rt')).toBeNull();
+  });
+
+  it('shows spinner and skeleton loading animations in Schema Explorer while objects and fields are loading', async () => {
+    const fallback = createDefaultRpcMock();
+    let resolveDlo!: (v: CatalogSectionResult) => void;
+    let resolveMetadata!: (v: CatalogSectionResult) => void;
+    let resolveDescribe!: (v: unknown) => void;
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'catalog.getCached') return null;
+      if (method === 'catalog.loadSection') {
+        if (args?.section === 'dlo') {
+          return new Promise<CatalogSectionResult>((resolve) => {
+            resolveDlo = resolve;
+          });
+        }
+        if (args?.section === 'metadata') {
+          return new Promise<CatalogSectionResult>((resolve) => {
+            resolveMetadata = resolve;
+          });
+        }
+        return { orgKey: 'd360-prod', dataspace: 'default', section: args?.section, objects: [], hasMore: false };
+      }
+      if (method === 'catalog.describe') {
+        return new Promise((resolve) => {
+          resolveDescribe = resolve;
+        });
+      }
+      if (method === 'catalog.saveCache') {
+        return {
+          orgKey: String(args?.orgKey),
+          dataspace: String(args?.dataspace),
+          cachedAt: 2000,
+          includesUnmappedDmos: Boolean(args?.includesUnmappedDmos),
+          objects: (args?.objects ?? []) as SchemaCatalog['objects']
+        } satisfies SchemaCatalog;
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+
+    // Initial load: spinner + shimmer skeleton rows visible before any object arrives
+    const loadingBox = await screen.findByTestId('d360-schema-loading');
+    expect(loadingBox.querySelector('.d360-spinner')).toBeTruthy();
+    expect(loadingBox.querySelectorAll('.d360-skeleton-row').length).toBeGreaterThanOrEqual(4);
+
+    // Once DLO arrives while metadata is still pending, incremental progress strip shows spinner
+    await waitFor(() => expect(resolveDlo).toBeTypeOf('function'));
+    await act(async () => {
+      resolveDlo({
+        orgKey: 'd360-prod',
+        dataspace: 'default',
+        section: 'dlo',
+        objects: [{ name: 'Stream_Events__dll', displayName: 'Stream Events', kind: 'dlo', mapped: true, fields: [] }]
+      });
+    });
+
+    expect(await screen.findByText(/▸ Stream_Events__dll/)).toBeTruthy();
+    expect(screen.queryByTestId('d360-schema-loading')).toBeNull();
+    const progressStrip = screen.getByText(/Loading metadata/i).closest('.d360-progress-strip');
+    expect(progressStrip?.querySelector('.d360-spinner')).toBeTruthy();
+
+    // Expanding object with unloaded fields shows inline field-loading spinner until describe resolves
+    fireEvent.click(screen.getByText(/▸ Stream_Events__dll/));
+    const fieldsLoading = await screen.findByText(/Loading fields…/i);
+    expect(fieldsLoading.closest('.d360-inline-loading')?.querySelector('.d360-spinner')).toBeTruthy();
+
+    await waitFor(() => expect(resolveDescribe).toBeTypeOf('function'));
+    await act(async () => {
+      resolveDescribe({
+        name: 'Stream_Events__dll',
+        displayName: 'Stream Events',
+        kind: 'dlo',
+        mapped: true,
+        fields: [{ name: 'event_key__c', type: 'TEXT', isPrimaryKey: true }]
+      });
+    });
+    expect(await screen.findByText('event_key__c')).toBeTruthy();
+
+    await waitFor(() => expect(resolveMetadata).toBeTypeOf('function'));
+    await act(async () => {
+      resolveMetadata({ orgKey: 'd360-prod', dataspace: 'default', section: 'metadata', objects: [] });
+    });
+    await waitFor(() => expect(screen.queryByText(/Loading metadata/i)).toBeNull());
+  });
+
+  it('renders SQL result values as selectable text with highlight and copy (no ID navigation links)', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const fallback = createDefaultRpcMock();
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'sql.submit') {
+        return {
+          queryId: 'q-copy-1',
+          status: 'FINISHED',
+          columns: [
+            { name: 'ssot__Id__c', type: 'TEXT' },
+            { name: 'email__c', type: 'TEXT' }
+          ],
+          rows: [['ui_00999', 'alex@example.com']],
+          returnedRowCount: 1,
+          totalRowCount: 1,
+          offset: 0,
+          hasMore: false,
+          latencyMs: 14,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: []
+        } satisfies SqlExecutionResult;
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    const table = await screen.findByTestId('d360-results-table');
+    expect(table.querySelector('.d360-link-btn')).toBeNull();
+
+    // Clicking an ID cell highlights it without navigating to Data Graphs
+    const idText = screen.getByText('ui_00999');
+    expect(idText.closest('button')).toBeNull();
+    const idCell = idText.closest('td')!;
+    fireEvent.click(idCell);
+    expect(idCell.className).toContain('d360-td-selected');
+    expect(screen.getByTestId('d360-results-table')).toBeTruthy();
+
+    // Clicking the cell copy button writes the value to clipboard and toggles copied feedback
+    const copyIdBtn = screen.getByRole('button', { name: 'Copy ssot__Id__c value' });
+    fireEvent.click(copyIdBtn);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('ui_00999'));
+    await waitFor(() => expect(copyIdBtn.getAttribute('data-copied')).toBe('true'));
+
+    // Pressing Ctrl+C on a selected cell copies its full text when no native selection exists
+    const emailCell = screen.getByText('alex@example.com').closest('td')!;
+    fireEvent.click(emailCell);
+    expect(emailCell.className).toContain('d360-td-selected');
+    fireEvent.keyDown(emailCell, { key: 'c', ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('alex@example.com'));
   });
 });

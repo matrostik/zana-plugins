@@ -36,7 +36,6 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
   const projectId = propProjectId || ctx.projectId || '';
 
   const [activeView, setActiveView] = useState<ActiveView>('sql');
-  const [inspectGraphId, setInspectGraphId] = useState<string | null>(null);
   const [sidebarWidth, setSidebarWidthState] = useState<number>(() =>
     readStoredNumber(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
   );
@@ -174,11 +173,6 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
       <ProjectWorkspaceBody
         projectId={projectId}
         activeView={activeView}
-        inspectGraphId={inspectGraphId}
-        onInspectIdInGraph={(id) => {
-          setInspectGraphId(id);
-          setActiveView('graphs');
-        }}
         sidebarWidth={sidebarWidth}
         onSidebarWidthChange={setSidebarWidth}
         editorHeightPct={editorHeightPct}
@@ -327,8 +321,6 @@ function DataSpaceGate({
 function ProjectWorkspaceBody({
   projectId,
   activeView,
-  inspectGraphId,
-  onInspectIdInGraph,
   sidebarWidth,
   onSidebarWidthChange,
   editorHeightPct,
@@ -340,8 +332,6 @@ function ProjectWorkspaceBody({
 }: {
   projectId: string;
   activeView: ActiveView;
-  inspectGraphId: string | null;
-  onInspectIdInGraph: (id: string) => void;
   sidebarWidth: number;
   onSidebarWidthChange: (updater: number | ((prev: number) => number)) => void;
   editorHeightPct: number;
@@ -427,7 +417,6 @@ function ProjectWorkspaceBody({
         rpcCall={rpcCall}
         onWorkbenchChanged={() => void state.loadWorkbench()}
         onSwitchDataspace={state.switchDataspace}
-        onInspectIdInGraph={onInspectIdInGraph}
         onError={state.setError}
       />
     );
@@ -446,7 +435,7 @@ function ProjectWorkspaceBody({
       catalog={state.catalog}
       onDescribeObject={state.describeCatalogObject}
       presets={state.workbench?.graphPresets ?? []}
-      initialRecordId={inspectGraphId}
+      history={state.workbench?.graphHistory ?? []}
       sidebarWidth={sidebarWidth}
       onSidebarWidthChange={onSidebarWidthChange}
       onRefreshGraphs={state.refreshGraphs}
@@ -483,13 +472,13 @@ function ProjectToolbar(props: {
             className={`d360-nav-btn ${props.activeView === 'sql' ? 'active' : ''}`}
             onClick={() => props.setActiveView('sql')}
           >
-            SQL Workbench
+            Query Studio
           </button>
           <button
             className={`d360-nav-btn ${props.activeView === 'graphs' ? 'active' : ''}`}
             onClick={() => props.setActiveView('graphs')}
           >
-            Data Graphs <span className="d360-badge d360-badge-rt">RT</span>
+            Data Graphs
           </button>
           <button
             className={`d360-nav-btn ${props.activeView === 'orgs' ? 'active' : ''}`}

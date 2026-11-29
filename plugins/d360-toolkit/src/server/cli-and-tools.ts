@@ -363,17 +363,21 @@ function queryDataGraphTool(toolkit: D360Toolkit): ToolRegistration {
         .filter((k): k is string => typeof k === 'string')
         .map(parseLookupPair);
 
-      return toolkit.queryDataGraph(orgKey, {
-        graphEntityName,
-        graphType: input.graphType === 'real-time' ? 'real-time' : 'standard',
-        dataspace: ds,
-        mode: recordId ? 'id' : 'lookup',
-        recordId,
-        lookupKeys,
-        fields: typeof input.fields === 'string' ? input.fields : undefined,
-        filters: typeof input.filters === 'string' ? input.filters : undefined,
-        noCache: Boolean(input.noCache)
-      });
+      return toolkit.queryDataGraph(
+        orgKey,
+        {
+          graphEntityName,
+          graphType: input.graphType === 'real-time' ? 'real-time' : 'standard',
+          dataspace: ds,
+          mode: recordId ? 'id' : 'lookup',
+          recordId,
+          lookupKeys,
+          fields: typeof input.fields === 'string' ? input.fields : undefined,
+          filters: typeof input.filters === 'string' ? input.filters : undefined,
+          noCache: Boolean(input.noCache)
+        },
+        { projectId: ctx?.projectId }
+      );
     }
   };
 }

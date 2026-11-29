@@ -5,8 +5,11 @@ import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   MAX_HISTORY_ENTRIES,
+  type DataGraphHistoryRecord,
+  type DataGraphHistoryStatus,
   type DataGraphLookupKey,
   type DataGraphPresetRecord,
+  type DataGraphType,
   type OrgPrefs,
   type ProjectOrgBinding,
   type QueryHistoryRecord,
@@ -110,8 +113,58 @@ const MIGRATIONS: readonly string[] = [
        'default'
      )`,
   `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project_ds ON sql_tabs(project_id, dataspace, updated_at)`,
-  `ALTER TABLE schema_cache ADD COLUMN dataspace_prefix TEXT`
+  `ALTER TABLE schema_cache ADD COLUMN dataspace_prefix TEXT`,
+  `CREATE TABLE IF NOT EXISTS graph_history (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    org_key TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    graph_entity_name TEXT NOT NULL,
+    graph_type TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    record_id TEXT,
+    lookup_keys_json TEXT NOT NULL,
+    fields TEXT,
+    filters TEXT,
+    live INTEGER NOT NULL DEFAULT 0,
+    no_cache INTEGER NOT NULL DEFAULT 1,
+    request_path TEXT NOT NULL,
+    status TEXT NOT NULL,
+    record_count INTEGER NOT NULL,
+    latency_ms INTEGER NOT NULL,
+    byte_length INTEGER NOT NULL,
+    executed_at INTEGER NOT NULL,
+    error TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_graph_history_project ON graph_history(project_id, executed_at DESC)`,
+  // API version auto-discovery: orgs without an explicit pin follow the org's latest supported version.
+  // Rows that differ from the legacy default (v65.0) were deliberately chosen, so keep them pinned.
+  `ALTER TABLE org_prefs ADD COLUMN api_version_set INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE org_prefs SET api_version_set = 1 WHERE api_version <> 'v65.0'`
 ];
+
+const ORG_PREFS_COLUMNS =
+  'org_key, api_version, api_version_set, default_dataspace, default_dataspace_set, is_prod_override';
+
+interface OrgPrefsRow {
+  org_key: string;
+  api_version: string;
+  api_version_set: number;
+  default_dataspace: string;
+  default_dataspace_set: number;
+  is_prod_override: number | null;
+}
+
+function orgPrefsFromRow(row: OrgPrefsRow): OrgPrefs {
+  return {
+    orgKey: row.org_key,
+    apiVersion: row.api_version,
+    hasExplicitApiVersion: row.api_version_set === 1,
+    defaultDataspace: row.default_dataspace,
+    hasExplicitDefaultDataspace: row.default_dataspace_set === 1,
+    isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
+  };
+}
 
 /**
  * Deep persistence module over plugin-private SQLite.
@@ -130,74 +183,47 @@ export class WorkbenchStore {
 
   getOrgPrefs(orgKey: string, fallbackApiVersion = DEFAULT_API_VERSION): OrgPrefs {
     const row = this.db
-      .prepare(
-        'SELECT org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override FROM org_prefs WHERE org_key = ?'
-      )
-      .get(orgKey) as
-      | {
-          org_key: string;
-          api_version: string;
-          default_dataspace: string;
-          default_dataspace_set: number;
-          is_prod_override: number | null;
-        }
-      | undefined;
+      .prepare(`SELECT ${ORG_PREFS_COLUMNS} FROM org_prefs WHERE org_key = ?`)
+      .get(orgKey) as OrgPrefsRow | undefined;
 
     if (!row) {
       return {
         orgKey,
         apiVersion: fallbackApiVersion,
+        hasExplicitApiVersion: false,
         defaultDataspace: DEFAULT_DATASPACE,
         hasExplicitDefaultDataspace: false,
         isProdOverride: null
       };
     }
-    return {
-      orgKey: row.org_key,
-      apiVersion: row.api_version,
-      defaultDataspace: row.default_dataspace,
-      hasExplicitDefaultDataspace: row.default_dataspace_set === 1,
-      isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
-    };
+    return orgPrefsFromRow(row);
   }
 
   listAllOrgPrefs(): Map<string, OrgPrefs> {
-    const rows = this.db
-      .prepare('SELECT org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override FROM org_prefs')
-      .all() as Array<{
-      org_key: string;
-      api_version: string;
-      default_dataspace: string;
-      default_dataspace_set: number;
-      is_prod_override: number | null;
-    }>;
+    const rows = this.db.prepare(`SELECT ${ORG_PREFS_COLUMNS} FROM org_prefs`).all() as OrgPrefsRow[];
     const map = new Map<string, OrgPrefs>();
     for (const row of rows) {
-      map.set(row.org_key, {
-        orgKey: row.org_key,
-        apiVersion: row.api_version,
-        defaultDataspace: row.default_dataspace,
-        hasExplicitDefaultDataspace: row.default_dataspace_set === 1,
-        isProdOverride: row.is_prod_override === null ? null : row.is_prod_override === 1
-      });
+      map.set(row.org_key, orgPrefsFromRow(row));
     }
     return map;
   }
 
   saveOrgPrefs(prefs: OrgPrefs): OrgPrefs {
     const prodFlag = prefs.isProdOverride === null ? null : prefs.isProdOverride ? 1 : 0;
+    const explicitApiFlag = prefs.hasExplicitApiVersion ? 1 : 0;
     const explicitDsFlag = prefs.hasExplicitDefaultDataspace ? 1 : 0;
     this.db
       .prepare(
-        `INSERT INTO org_prefs (org_key, api_version, default_dataspace, default_dataspace_set, is_prod_override)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO org_prefs (${ORG_PREFS_COLUMNS})
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(org_key) DO UPDATE SET
            api_version = excluded.api_version,
+           api_version_set = excluded.api_version_set,
            default_dataspace = excluded.default_dataspace,
            default_dataspace_set = excluded.default_dataspace_set,
            is_prod_override = excluded.is_prod_override`
       )
-      .run(prefs.orgKey, prefs.apiVersion, prefs.defaultDataspace, explicitDsFlag, prodFlag);
+      .run(prefs.orgKey, prefs.apiVersion, explicitApiFlag, prefs.defaultDataspace, explicitDsFlag, prodFlag);
     return prefs;
   }
 
@@ -591,6 +617,161 @@ export class WorkbenchStore {
       executedAt: r.executed_at,
       error: r.error ?? undefined
     }));
+  }
+
+  recordGraphHistory(entry: {
+    projectId: string;
+    orgKey: string;
+    dataspace: string;
+    graphEntityName: string;
+    graphType: DataGraphType;
+    mode: 'id' | 'lookup';
+    recordId?: string;
+    lookupKeys?: DataGraphLookupKey[];
+    fields?: string;
+    filters?: string;
+    live?: boolean;
+    noCache?: boolean;
+    requestPath: string;
+    status: DataGraphHistoryStatus;
+    recordCount: number;
+    latencyMs: number;
+    byteLength: number;
+    error?: string;
+  }): DataGraphHistoryRecord {
+    const id = `dgh_${randomUUID()}`;
+    const executedAt = this.now();
+    const lookupKeys = entry.lookupKeys ?? [];
+    const dataspace = entry.dataspace.trim() || DEFAULT_DATASPACE;
+    this.db
+      .prepare(
+        `INSERT INTO graph_history (
+           id, project_id, org_key, dataspace, graph_entity_name, graph_type, mode, record_id,
+           lookup_keys_json, fields, filters, live, no_cache, request_path, status,
+           record_count, latency_ms, byte_length, executed_at, error
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        id,
+        entry.projectId,
+        entry.orgKey,
+        dataspace,
+        entry.graphEntityName,
+        entry.graphType,
+        entry.mode,
+        entry.recordId ?? null,
+        JSON.stringify(lookupKeys),
+        entry.fields ?? null,
+        entry.filters ?? null,
+        entry.live ? 1 : 0,
+        entry.noCache === false ? 0 : 1,
+        entry.requestPath,
+        entry.status,
+        entry.recordCount,
+        entry.latencyMs,
+        entry.byteLength,
+        executedAt,
+        entry.error ?? null
+      );
+
+    // Keep graph history bounded per project.
+    this.db
+      .prepare(
+        `DELETE FROM graph_history
+         WHERE project_id = ?
+           AND id NOT IN (
+             SELECT id FROM graph_history WHERE project_id = ? ORDER BY executed_at DESC, rowid DESC LIMIT ?
+           )`
+      )
+      .run(entry.projectId, entry.projectId, MAX_HISTORY_ENTRIES);
+
+    return {
+      id,
+      projectId: entry.projectId,
+      orgKey: entry.orgKey,
+      dataspace,
+      graphEntityName: entry.graphEntityName,
+      graphType: entry.graphType,
+      mode: entry.mode,
+      recordId: entry.recordId,
+      lookupKeys,
+      fields: entry.fields,
+      filters: entry.filters,
+      live: Boolean(entry.live),
+      noCache: entry.noCache !== false,
+      requestPath: entry.requestPath,
+      status: entry.status,
+      recordCount: entry.recordCount,
+      latencyMs: entry.latencyMs,
+      byteLength: entry.byteLength,
+      executedAt,
+      error: entry.error
+    };
+  }
+
+  listGraphHistory(projectId: string, limit = 50): DataGraphHistoryRecord[] {
+    const capped = Math.min(MAX_HISTORY_ENTRIES, Math.max(1, Math.floor(limit)));
+    const rows = this.db
+      .prepare(
+        `SELECT id, project_id, org_key, dataspace, graph_entity_name, graph_type, mode, record_id,
+                lookup_keys_json, fields, filters, live, no_cache, request_path, status,
+                record_count, latency_ms, byte_length, executed_at, error
+         FROM graph_history WHERE project_id = ? ORDER BY executed_at DESC, rowid DESC LIMIT ?`
+      )
+      .all(projectId, capped) as Array<{
+      id: string;
+      project_id: string;
+      org_key: string;
+      dataspace: string;
+      graph_entity_name: string;
+      graph_type: DataGraphType;
+      mode: 'id' | 'lookup';
+      record_id: string | null;
+      lookup_keys_json: string;
+      fields: string | null;
+      filters: string | null;
+      live: number;
+      no_cache: number;
+      request_path: string;
+      status: DataGraphHistoryStatus;
+      record_count: number;
+      latency_ms: number;
+      byte_length: number;
+      executed_at: number;
+      error: string | null;
+    }>;
+
+    return rows.map((r) => {
+      let lookupKeys: DataGraphLookupKey[] = [];
+      try {
+        const parsed = JSON.parse(r.lookup_keys_json);
+        if (Array.isArray(parsed)) lookupKeys = parsed;
+      } catch {
+        lookupKeys = [];
+      }
+      return {
+        id: r.id,
+        projectId: r.project_id,
+        orgKey: r.org_key,
+        dataspace: r.dataspace,
+        graphEntityName: r.graph_entity_name,
+        graphType: r.graph_type === 'real-time' ? 'real-time' : 'standard',
+        mode: r.mode === 'id' ? 'id' : 'lookup',
+        recordId: r.record_id ?? undefined,
+        lookupKeys,
+        fields: r.fields ?? undefined,
+        filters: r.filters ?? undefined,
+        live: r.live === 1,
+        noCache: r.no_cache === 1,
+        requestPath: r.request_path,
+        status: r.status === 'FAILED' ? 'FAILED' : 'FINISHED',
+        recordCount: r.record_count,
+        latencyMs: r.latency_ms,
+        byteLength: r.byte_length,
+        executedAt: r.executed_at,
+        error: r.error ?? undefined
+      };
+    });
   }
 
   listGraphPresets(projectId: string): DataGraphPresetRecord[] {

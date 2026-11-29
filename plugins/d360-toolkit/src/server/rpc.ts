@@ -93,12 +93,18 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       : undefined;
     return toolkit.setOrgPrefs({
       orgKey: requireString(p, 'orgKey'),
-      apiVersion: optionalString(p, 'apiVersion'),
+      // null unpins the version so the org's latest supported version is used.
+      apiVersion: p.apiVersion === null ? null : optionalString(p, 'apiVersion'),
       defaultDataspace,
       isProdOverride: typeof p.isProdOverride === 'boolean' || p.isProdOverride === null
         ? (p.isProdOverride as boolean | null)
         : undefined
     });
+  });
+
+  zcc.rpc.method('orgs.apiVersions', async (args) => {
+    const p = asRecord(args);
+    return toolkit.listApiVersions(requireString(p, 'orgKey'), { refresh: Boolean(p.refresh) });
   });
 
   zcc.rpc.method('orgs.bindProject', (args) => {
@@ -278,7 +284,18 @@ function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store
       live: Boolean(p.live),
       noCache: Boolean(p.noCache)
     };
-    return toolkit.queryDataGraph(requireString(p, 'orgKey'), input);
+    return toolkit.queryDataGraph(requireString(p, 'orgKey'), input, {
+      projectId: optionalString(p, 'projectId'),
+      recordHistory: p.recordHistory !== false
+    });
+  });
+
+  zcc.rpc.method('graphs.history', (args) => {
+    const p = asRecord(args);
+    return store.listGraphHistory(
+      requireString(p, 'projectId'),
+      typeof p.limit === 'number' ? p.limit : 50
+    );
   });
 
   zcc.rpc.method('graphs.refresh', async (args) => {

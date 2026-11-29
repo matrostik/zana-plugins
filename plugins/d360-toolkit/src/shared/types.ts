@@ -3,6 +3,9 @@ export const PROJECT_TAB_ID = 'd360-toolkit';
 export const DEFAULT_API_VERSION = 'v65.0';
 export const DEFAULT_DATASPACE = 'default';
 export const DATASPACE_CACHE_TTL_MS = 5 * 60 * 1000;
+/** Number of most recent org-supported API versions offered in the org config dropdown. */
+export const MAX_API_VERSION_OPTIONS = 5;
+export const API_VERSIONS_CACHE_TTL_MS = 60 * 60 * 1000;
 
 export const RT_PAYLOAD_LIMIT_BYTES = 200 * 1024;
 export const UI_SQL_PAGE_SIZE = 200;
@@ -42,6 +45,8 @@ export interface SfOrgSummary {
   /** True if the user explicitly tagged this org as production or it appears to be a non-sandbox/non-scratch org. */
   isProd: boolean;
   apiVersion: string;
+  /** True when the user pinned `apiVersion`; otherwise the org's latest supported version is used. */
+  hasExplicitApiVersion?: boolean;
   defaultDataspace: string;
   hasExplicitDefaultDataspace?: boolean;
   transportMode?: TransportMode;
@@ -50,6 +55,8 @@ export interface SfOrgSummary {
 export interface OrgPrefs {
   orgKey: string;
   apiVersion: string;
+  /** True when the user explicitly chose `apiVersion` (vs. auto-following the org's latest). */
+  hasExplicitApiVersion?: boolean;
   defaultDataspace: string;
   hasExplicitDefaultDataspace?: boolean;
   isProdOverride: boolean | null;
@@ -264,6 +271,31 @@ export interface DataGraphPresetRecord {
   createdAt: number;
 }
 
+export type DataGraphHistoryStatus = 'FINISHED' | 'FAILED';
+
+export interface DataGraphHistoryRecord {
+  id: string;
+  projectId: string;
+  orgKey: string;
+  dataspace: string;
+  graphEntityName: string;
+  graphType: DataGraphType;
+  mode: 'id' | 'lookup';
+  recordId?: string;
+  lookupKeys: DataGraphLookupKey[];
+  fields?: string;
+  filters?: string;
+  live?: boolean;
+  noCache?: boolean;
+  requestPath: string;
+  status: DataGraphHistoryStatus;
+  recordCount: number;
+  latencyMs: number;
+  byteLength: number;
+  executedAt: number;
+  error?: string;
+}
+
 export interface ProjectWorkbenchState {
   projectId: string;
   projectName: string;
@@ -273,5 +305,6 @@ export interface ProjectWorkbenchState {
   savedQueries: SavedQueryRecord[];
   history: QueryHistoryRecord[];
   graphPresets: DataGraphPresetRecord[];
+  graphHistory?: DataGraphHistoryRecord[];
   cliStatus?: SfCliStatus;
 }

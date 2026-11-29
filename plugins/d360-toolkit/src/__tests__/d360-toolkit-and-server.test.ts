@@ -1177,4 +1177,89 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(dloSection.objects.map((o) => o.name)).toEqual(['Member_Events__dll']);
     expect(dloSection.unattributedObjects?.map((o) => o.name)).toEqual(['Meta_Only_Dlo__dll']);
   });
+
+  it('records FINISHED and FAILED Data Graph history entries, skips recording when recordHistory=false, and exposes graphs.history + workbench.load', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-gh', name: 'Graph Hist Proj', path: '/repos/gh' }]
+    });
+
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
+      if (req.path.includes('fail_id')) {
+        throw new Error('404 Graph record not found');
+      }
+      if (req.path.includes('/ssot/data-graphs/data/Unified_Profile_RT')) {
+        return ok({ data: [{ jsonBlob: JSON.stringify({ ssot__Id__c: 'ui_42' }) }] }, 512, 24);
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    await createPlugin(host.zcc, { transport });
+
+    // 1. Manual lookup fetch records FINISHED history
+    await host.callRpc('graphs.query', {
+      projectId: 'proj-gh',
+      orgKey: 'd360-uat',
+      dataspace: 'default',
+      graphEntityName: 'Unified_Profile_RT',
+      graphType: 'real-time',
+      mode: 'lookup',
+      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }],
+      fields: 'UnifiedIndividual__dlm.ssot__Id__c',
+      noCache: true
+    });
+
+    // 2. Live Watch tick with recordHistory=false does NOT add a history entry
+    await host.callRpc('graphs.query', {
+      projectId: 'proj-gh',
+      recordHistory: false,
+      orgKey: 'd360-uat',
+      dataspace: 'default',
+      graphEntityName: 'Unified_Profile_RT',
+      graphType: 'real-time',
+      mode: 'id',
+      recordId: 'poll_id'
+    });
+
+    // 3. Failed fetch records FAILED history with error message
+    await expect(
+      host.callRpc('graphs.query', {
+        projectId: 'proj-gh',
+        orgKey: 'd360-uat',
+        dataspace: 'retail',
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'real-time',
+        mode: 'id',
+        recordId: 'fail_id'
+      })
+    ).rejects.toThrow(/404 Graph record not found/);
+
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-gh' });
+    expect(wb.graphHistory).toHaveLength(2);
+    expect(wb.graphHistory?.[0]).toMatchObject({
+      graphEntityName: 'Unified_Profile_RT',
+      dataspace: 'retail',
+      mode: 'id',
+      recordId: 'fail_id',
+      status: 'FAILED',
+      recordCount: 0,
+      error: '404 Graph record not found'
+    });
+    expect(wb.graphHistory?.[1]).toMatchObject({
+      graphEntityName: 'Unified_Profile_RT',
+      dataspace: 'default',
+      mode: 'lookup',
+      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }],
+      fields: 'UnifiedIndividual__dlm.ssot__Id__c',
+      status: 'FINISHED',
+      recordCount: 1,
+      latencyMs: 24,
+      byteLength: 512
+    });
+
+    const viaRpc = await host.callRpc<unknown[]>('graphs.history', { projectId: 'proj-gh', limit: 1 });
+    expect(viaRpc).toHaveLength(1);
+  });
 });
