@@ -2,6 +2,7 @@ export const PLUGIN_ID = 'd360-toolkit';
 export const PROJECT_TAB_ID = 'd360-toolkit';
 export const DEFAULT_API_VERSION = 'v65.0';
 export const DEFAULT_DATASPACE = 'default';
+export const DATASPACE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const RT_PAYLOAD_LIMIT_BYTES = 200 * 1024;
 export const UI_SQL_PAGE_SIZE = 200;
@@ -12,9 +13,20 @@ export const AGENT_LIST_MAX_OBJECTS = 150;
 export const AGENT_CELL_MAX_CHARS = 500;
 export const WATCH_AUTO_PAUSE_MS = 5 * 60 * 1000;
 export const MAX_HISTORY_ENTRIES = 100;
+export const DMO_PAGE_SIZE = 100;
+export const MAX_UNMAPPED_DMO_PAGES = 15;
+export const SCHEMA_GROUP_PAGE_SIZE = 100;
 
 export type TransportMode = 'native-fetch' | 'sf-cli-rest';
 export type OrgEnvironmentKind = 'prod' | 'sandbox' | 'scratch' | 'devhub' | 'unknown';
+export type DataspacePhase = 'no-org' | 'loading' | 'needs-selection' | 'error' | 'ready';
+
+export interface SfCliStatus {
+  available: boolean;
+  command: string;
+  resolvedPath: string | null;
+  error?: string;
+}
 
 export interface SfOrgSummary {
   alias: string | null;
@@ -31,6 +43,7 @@ export interface SfOrgSummary {
   isProd: boolean;
   apiVersion: string;
   defaultDataspace: string;
+  hasExplicitDefaultDataspace?: boolean;
   transportMode?: TransportMode;
 }
 
@@ -38,21 +51,34 @@ export interface OrgPrefs {
   orgKey: string;
   apiVersion: string;
   defaultDataspace: string;
+  hasExplicitDefaultDataspace?: boolean;
   isProdOverride: boolean | null;
 }
 
 export interface ProjectOrgBinding {
   projectId: string;
   orgKey: string | null;
-  dataspace: string;
+  dataspace: string | null;
+  dataspaceSelected?: boolean;
+  dataspaceByOrg?: Record<string, string>;
   detectedSfDefaultOrg?: string | null;
 }
 
 export interface DataSpaceInfo {
+  id?: string;
   name: string;
   label: string;
   prefix?: string;
   status?: string;
+  description?: string;
+}
+
+export interface ResolvedDataspaceContext {
+  orgKey: string;
+  dataspace: string;
+  dataspacePrefix?: string;
+  dataspaceInfo: DataSpaceInfo | null;
+  projectPath: string | null;
 }
 
 export type D360ObjectKind = 'dmo' | 'dlo' | 'ci' | 'other';
@@ -75,14 +101,38 @@ export interface D360ObjectSummary {
   mapped: boolean;
   fields: D360FieldInfo[];
   totalRecords?: number;
+  dataSpaces?: string[];
 }
 
 export interface SchemaCatalog {
   orgKey: string;
   dataspace: string;
+  dataspacePrefix?: string;
   cachedAt: number;
   includesUnmappedDmos: boolean;
   objects: D360ObjectSummary[];
+}
+
+export type CatalogSectionKind = 'dlo' | 'ci' | 'metadata' | 'dmo-page';
+
+export interface CatalogSectionResult {
+  section: CatalogSectionKind;
+  orgKey: string;
+  dataspace: string;
+  dataspacePrefix?: string;
+  objects: D360ObjectSummary[];
+  /** Unattributed DLO candidates held back until `/ssot/metadata` object names are available for reconciliation. */
+  unattributedObjects?: D360ObjectSummary[];
+  hasMore?: boolean;
+  nextOffset?: number;
+}
+
+export interface CatalogLoadProgress {
+  loading: boolean;
+  pendingLabels: string[];
+  loadedCount: number;
+  failedLabels?: string[];
+  partial?: boolean;
 }
 
 export interface SqlColumnInfo {
@@ -104,6 +154,7 @@ export interface SqlExecutionResult {
   hasMore: boolean;
   latencyMs: number;
   dataspace: string;
+  dataspacePrefix?: string;
   transportMode: TransportMode;
   warnings: string[];
   error?: string;
@@ -112,6 +163,7 @@ export interface SqlExecutionResult {
 export interface SqlTabRecord {
   id: string;
   projectId: string;
+  dataspace: string;
   title: string;
   sql: string;
   updatedAt: number;
@@ -185,6 +237,7 @@ export interface DataGraphQueryResult {
   graphEntityName: string;
   graphType: DataGraphType;
   dataspace: string;
+  dataspacePrefix?: string;
   requestPath: string;
   records: unknown[];
   rawResponse: unknown;
@@ -220,4 +273,5 @@ export interface ProjectWorkbenchState {
   savedQueries: SavedQueryRecord[];
   history: QueryHistoryRecord[];
   graphPresets: DataGraphPresetRecord[];
+  cliStatus?: SfCliStatus;
 }

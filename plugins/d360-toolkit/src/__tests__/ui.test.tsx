@@ -85,11 +85,12 @@ const SAMPLE_WORKBENCH: ProjectWorkbenchState = {
     projectId: 'proj-1',
     orgKey: 'd360-prod',
     dataspace: 'default',
+    dataspaceSelected: true,
     detectedSfDefaultOrg: 'd360-prod'
   },
   tabs: [
-    { id: 'tab-1', projectId: 'proj-1', title: 'Query 1.sql', sql: 'SELECT ssot__Id__c FROM ssot__Individual__dlm', updatedAt: 1000 },
-    { id: 'tab-2', projectId: 'proj-1', title: 'Query 2.sql', sql: 'SELECT * FROM Web_Events__dll', updatedAt: 1001 }
+    { id: 'tab-1', projectId: 'proj-1', dataspace: 'default', title: 'Query 1.sql', sql: 'SELECT ssot__Id__c FROM ssot__Individual__dlm', updatedAt: 1000 },
+    { id: 'tab-2', projectId: 'proj-1', dataspace: 'default', title: 'Query 2.sql', sql: 'SELECT * FROM Web_Events__dll', updatedAt: 1001 }
   ],
   savedQueries: [{ id: 'sq-1', projectId: 'proj-1', title: 'Top Buyers', sql: 'SELECT 1', dataspace: 'default', createdAt: 1000, updatedAt: 1000 }],
   history: [{ id: 'h-1', projectId: 'proj-1', orgKey: 'd360-prod', dataspace: 'default', sql: 'SELECT 1', status: 'FINISHED', rowCount: 1, latencyMs: 42, executedAt: 1000 }],
@@ -182,7 +183,10 @@ describe('D360 Toolkit frontend', () => {
         case 'orgs.list':
           return SAMPLE_ORGS;
         case 'dataspaces.list':
-          return [{ name: 'default', label: 'Default' }, { name: 'retail', label: 'Retail' }];
+          return [
+            { name: 'default', label: 'Default', status: 'Active' },
+            { name: 'retail', label: 'Retail', prefix: 'ret', status: 'Active' }
+          ];
         case 'catalog.get':
           return SAMPLE_CATALOG;
         case 'graphs.list':
@@ -202,7 +206,7 @@ describe('D360 Toolkit frontend', () => {
             offset: 0,
             hasMore: true,
             latencyMs: 55,
-            dataspace: 'default',
+            dataspace: String(args?.dataspace ?? 'default'),
             transportMode: 'native-fetch',
             warnings: []
           } satisfies SqlExecutionResult;
@@ -221,7 +225,7 @@ describe('D360 Toolkit frontend', () => {
             offset: Number(args?.offset ?? 200),
             hasMore: false,
             latencyMs: 31,
-            dataspace: 'default',
+            dataspace: String(args?.dataspace ?? 'default'),
             transportMode: 'native-fetch',
             warnings: []
           } satisfies SqlExecutionResult;
@@ -234,7 +238,7 @@ describe('D360 Toolkit frontend', () => {
           return {
             graphEntityName: 'Unified_Profile_RT',
             graphType: 'real-time',
-            dataspace: 'default',
+            dataspace: String(args?.dataspace ?? 'default'),
             requestPath: '/services/data/v65.0/ssot/data-graphs/data/Unified_Profile_RT/ui_0019f',
             records: [
               {
@@ -254,12 +258,20 @@ describe('D360 Toolkit frontend', () => {
           return { triggered: true, latencyMs: 40 };
         case 'graphs.presets.save':
         case 'workbench.saveTab':
-          return { id: 'new-1', projectId: 'proj-1', title: 'Query 3.sql', sql: 'SELECT 1', updatedAt: 1002 };
+          return {
+            id: String(args?.id ?? 'new-1'),
+            projectId: 'proj-1',
+            dataspace: String(args?.dataspace ?? 'default'),
+            title: String(args?.title ?? 'Query 3.sql'),
+            sql: String(args?.sql ?? 'SELECT 1'),
+            updatedAt: 1002
+          };
         case 'workbench.deleteTab':
         case 'workbench.saveQuery':
         case 'workbench.deleteSavedQuery':
         case 'orgs.bindProject':
         case 'orgs.connect':
+        case 'orgs.disconnect':
         case 'orgs.setPrefs':
           return { ok: true };
         default:
@@ -306,8 +318,8 @@ describe('D360 Toolkit frontend', () => {
       fireEvent.click(screen.getByText('Query 2.sql'));
       fireEvent.change(screen.getByRole('textbox', { name: 'SQL Editor' }), { target: { value: 'SELECT 22' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
-      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-1', sql: 'SELECT 11' }));
-      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-2', sql: 'SELECT 22' }));
+      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-1', sql: 'SELECT 11', dataspace: 'default' }));
+      expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ id: 'tab-2', sql: 'SELECT 22', dataspace: 'default' }));
     } finally {
       vi.useRealTimers();
     }
@@ -316,7 +328,7 @@ describe('D360 Toolkit frontend', () => {
   it('uses edited projections on the next idle Live Watch tick', async () => {
     render(<D360ProjectTab />);
     fireEvent.click(await screen.findByRole('button', { name: /Data Graphs/i }));
-    await screen.findByRole('button', { name: /Live Watch/i });
+    await waitFor(() => expect(screen.getAllByText('Unified_Profile_RT').length).toBeGreaterThan(0));
     const fallback = mockRpcCall.getMockImplementation()!;
     let release!: (value: unknown) => void;
     const pending = new Promise((resolve) => { release = resolve; });
@@ -356,10 +368,13 @@ describe('D360 Toolkit frontend', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Close Query 2.sql' }));
       } else if (target === 'graphs.presets.save') {
         fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
-        fireEvent.click(await screen.findByRole('button', { name: /Save Preset/ }));
+        await waitFor(() => expect(screen.getAllByText('Unified_Profile_RT').length).toBeGreaterThan(0));
+        fireEvent.click(screen.getByRole('button', { name: /Save Preset/ }));
       } else {
         fireEvent.click(screen.getByText(/★ Saved/));
-        fireEvent.click(screen.getByRole('button', { name: target === 'workbench.saveQuery' ? 'Save' : '×' }));
+        fireEvent.click(
+          screen.getByRole('button', { name: target === 'workbench.saveQuery' ? 'Save' : 'Delete Top Buyers' })
+        );
       }
       expect(await screen.findByText('Write failed')).toBeTruthy();
     }
@@ -385,20 +400,20 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Preview 50' }));
     fireEvent.click(screen.getByText('ssot__Id__c'));
     fireEvent.click(screen.getByLabelText(/Show unmapped DMOs/i));
-    await waitFor(() => expect(screen.getByRole('button', { name: /Refresh/i })).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: /Refresh/i }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '↻ Refresh' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '↻ Refresh' }));
 
     // Tabs: switch, new tab, close tab
     fireEvent.click(screen.getByText('Query 2.sql'));
     fireEvent.click(screen.getByRole('button', { name: '+ Tab' }));
-    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.any(Object)));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ dataspace: 'default' })));
     fireEvent.click(screen.getByRole('button', { name: 'Close Query 2.sql' }));
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('workbench.deleteTab', expect.any(Object)));
 
     // Saved queries drawer: save + load + delete
     fireEvent.click(screen.getByText(/★ Saved/));
     expect(screen.getByText('Top Buyers')).toBeTruthy();
-    fireEvent.change(screen.getByPlaceholderText(/Save current query as/i), { target: { value: 'My Saved SQL' } });
+    fireEvent.change(screen.getByPlaceholderText(/Save in default as/i), { target: { value: 'My Saved SQL' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('workbench.saveQuery', expect.any(Object)));
     fireEvent.click(screen.getByText('Top Buyers'));
@@ -415,13 +430,13 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: /Next ▶/ }));
     await waitFor(() => expect(screen.getByText('ui_00200')).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /◀ Prev/ }));
-    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.rows', expect.objectContaining({ offset: 0 })));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.rows', expect.objectContaining({ offset: 0, dataspace: 'default' })));
 
     fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
-    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.export', expect.objectContaining({ format: 'csv' })));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.export', expect.objectContaining({ format: 'csv', dataspace: 'default' })));
     await waitFor(() => expect((screen.getByRole('button', { name: 'Export JSON' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Export JSON' }));
-    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.export', expect.objectContaining({ format: 'json' })));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.export', expect.objectContaining({ format: 'json', dataspace: 'default' })));
 
     // Click ID cell to jump into Data Graph Explorer
     fireEvent.click(screen.getByText('ui_00200'));
@@ -448,7 +463,7 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: /Save Preset/ }));
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('graphs.presets.save', expect.any(Object)));
 
-    const presetSelect = screen.getByDisplayValue(/Load Preset/);
+    const presetSelect = screen.getByLabelText('Load Data Graph preset');
     fireEvent.change(presetSelect, { target: { value: 'gp-1' } });
 
     // Projections & search
@@ -486,11 +501,12 @@ describe('D360 Toolkit frontend', () => {
     await waitFor(() => expect(screen.getByText(/Refresh triggered/)).toBeTruthy());
   });
 
-  it('exercises Project Org & Tools view, org/space dropdowns, detached placeholder, and missing projectId guard', async () => {
+  it('exercises Project Org & Tools view, lazy Default Data Space loading, detached placeholder, and missing projectId guard', async () => {
     render(<D360ProjectTab />);
     await waitFor(() => expect(screen.getByLabelText('Org')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/▸ ssot__Individual__dlm/)).toBeTruthy());
 
-    // Switch Org & Space in top context bar
+    // Switch Org in top context bar
     fireEvent.change(screen.getByLabelText('Org'), { target: { value: 'd360-uat' } });
     await waitFor(() =>
       expect(mockRpcCall).toHaveBeenCalledWith('orgs.bindProject', expect.objectContaining({ orgKey: 'd360-uat' }))
@@ -498,7 +514,19 @@ describe('D360 Toolkit frontend', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
     expect(screen.getByText(/Zero-OAuth-App Auth/)).toBeTruthy();
+    expect(screen.getByText('d360_list_dataspaces')).toBeTruthy();
     expect(screen.getByText('d360_query_sql')).toBeTruthy();
+
+    // Active org already has Default Data Space select populated; inactive org loads spaces lazily
+    const activeDsSelect = screen.getByLabelText('Default Data Space for d360-prod');
+    fireEvent.change(activeDsSelect, { target: { value: 'retail' } });
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.setPrefs', expect.objectContaining({ orgKey: 'd360-prod', defaultDataspace: 'retail' }))
+    );
+
+    const loadSpacesBtn = screen.getByRole('button', { name: 'Load spaces…' });
+    fireEvent.click(loadSpacesBtn);
+    await waitFor(() => expect(screen.getByLabelText('Default Data Space for d360-uat')).toBeTruthy());
 
     // Fill alias + URL and Connect Org, toggle PROD badge, change API version, bind UAT org
     fireEvent.change(screen.getByPlaceholderText(/Org alias/i), { target: { value: 'd360-dev' } });
@@ -541,24 +569,31 @@ describe('D360 Toolkit frontend', () => {
     render(<D360ProjectTab />);
     expect(screen.getByText(/operates at the project level/i)).toBeTruthy();
   });
+
   it("prevents stale org/dataspace responses from overwriting active metadata and splits dataspace/graph/catalog reloads", async () => {
     const fallback = mockRpcCall.getMockImplementation()!;
     let resolveSlowCatalog!: (v: SchemaCatalog) => void;
     let resolveSlowGraphs!: (v: DataGraphSummary[]) => void;
     let boundOrg = "d360-prod";
-    let boundDs = "retail";
+    let boundDs: string | null = "retail";
 
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       if (method === "workbench.load") {
         return {
           ...SAMPLE_WORKBENCH,
-          binding: { projectId: "proj-1", orgKey: boundOrg, dataspace: boundDs, detectedSfDefaultOrg: "d360-prod" }
+          binding: {
+            projectId: "proj-1",
+            orgKey: boundOrg,
+            dataspace: boundDs,
+            dataspaceSelected: Boolean(boundDs),
+            detectedSfDefaultOrg: "d360-prod"
+          }
         };
       }
       if (method === "orgs.bindProject") {
         boundOrg = String(args?.orgKey ?? "");
-        boundDs = String(args?.dataspace ?? "default");
-        return { projectId: "proj-1", orgKey: boundOrg, dataspace: boundDs };
+        boundDs = typeof args?.dataspace === "string" ? args.dataspace : "default";
+        return { projectId: "proj-1", orgKey: boundOrg, dataspace: boundDs, dataspaceSelected: true };
       }
       if (method === "catalog.get" && args?.orgKey === "d360-prod") {
         return new Promise<SchemaCatalog>((resolve) => { resolveSlowCatalog = resolve; });
@@ -573,12 +608,15 @@ describe('D360 Toolkit frontend', () => {
     });
 
     render(<D360ProjectTab />);
-    await waitFor(() => expect(resolveSlowCatalog).toBeTypeOf("function"));
+    await waitFor(() => {
+      expect(resolveSlowCatalog).toBeTypeOf("function");
+      expect(resolveSlowGraphs).toBeTypeOf("function");
+    });
 
-    // Switch org from d360-prod (bound to retail) -> d360-uat (defaultDataspace: default)
+    // Switch org from d360-prod -> d360-uat (omits dataspace so server resolves remembered/default space or gate)
     fireEvent.change(screen.getByLabelText("Org"), { target: { value: "d360-uat" } });
     await waitFor(() =>
-      expect(mockRpcCall).toHaveBeenCalledWith("orgs.bindProject", expect.objectContaining({ orgKey: "d360-uat", dataspace: "default" }))
+      expect(mockRpcCall).toHaveBeenCalledWith("orgs.bindProject", { projectId: "proj-1", orgKey: "d360-uat" })
     );
     await waitFor(() => expect(screen.getByText(/▸ UAT_Only__dlm/)).toBeTruthy());
 
@@ -604,7 +642,70 @@ describe('D360 Toolkit frontend', () => {
     expect(mockRpcCall.mock.calls.filter(([m]) => m === "graphs.list").length).toBe(graphCallsBefore);
   });
 
-  it("surfaces dataspaces.list errors and requires confirmation before Live Watch with live=true on Prod", async () => {
+  it("gates unbound multi-space orgs behind Data Space picker before loading catalog or graphs", async () => {
+    const fallback = mockRpcCall.getMockImplementation()!;
+    let resolveSpaces!: (v: unknown) => void;
+    let selectedSpace: string | null = null;
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "workbench.load") {
+        return {
+          ...SAMPLE_WORKBENCH,
+          binding: {
+            projectId: "proj-1",
+            orgKey: "d360-prod",
+            dataspace: selectedSpace,
+            dataspaceSelected: Boolean(selectedSpace),
+            detectedSfDefaultOrg: "d360-prod"
+          }
+        };
+      }
+      if (method === "dataspaces.list") {
+        return new Promise((resolve) => {
+          resolveSpaces = resolve;
+        });
+      }
+      if (method === "orgs.bindProject") {
+        selectedSpace = typeof args?.dataspace === "string" ? args.dataspace : null;
+        return { projectId: "proj-1", orgKey: "d360-prod", dataspace: selectedSpace, dataspaceSelected: Boolean(selectedSpace) };
+      }
+      if (method === "catalog.get") {
+        return { ...SAMPLE_CATALOG, dataspace: String(args?.dataspace ?? "retail"), dataspacePrefix: "ret" };
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText(/Step 1 · Data Space Discovery/i)).toBeTruthy();
+
+    await waitFor(() => expect(resolveSpaces).toBeTypeOf("function"));
+
+    // Before dataspaces.list resolves, neither catalog.get nor graphs.list may fire
+    expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.list", expect.anything());
+
+    await act(async () => {
+      resolveSpaces([
+        { name: "default", label: "Default", status: "Active" },
+        { name: "retail", label: "Retail EMEA", prefix: "ret", status: "Active", description: "EMEA retail domain" }
+      ]);
+    });
+
+    // Multi-space unbound org opens Data Space picker and STILL blocks catalog.get / graphs.list
+    expect(await screen.findByText(/Step 1 · Data Space Context Required/i)).toBeTruthy();
+    expect(screen.getByText("prefix: ret")).toBeTruthy();
+    expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.list", expect.anything());
+
+    // Clicking the Retail EMEA card selects the space and loads scoped catalog & graphs
+    fireEvent.click(screen.getByRole("button", { name: /Retail EMEA/i }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith("catalog.get", expect.objectContaining({ orgKey: "d360-prod", dataspace: "retail" }))
+    );
+    expect(mockRpcCall).toHaveBeenCalledWith("graphs.list", expect.objectContaining({ orgKey: "d360-prod", dataspace: "retail" }));
+  });
+
+  it("shows Discovery Error Gate with Retry and explicit unverified escape hatch, and confirms Live Watch with live=true on Prod", async () => {
     const fallback = mockRpcCall.getMockImplementation()!;
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       if (method === "dataspaces.list") {
@@ -615,6 +716,13 @@ describe('D360 Toolkit frontend', () => {
 
     render(<D360ProjectTab />);
     expect(await screen.findByText("Dataspace permissions missing")).toBeTruthy();
+    expect(screen.getByText(/Data Space Discovery Failed/i)).toBeTruthy();
+    expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.list", expect.anything());
+
+    // Explicitly continue with default (unverified)
+    fireEvent.click(screen.getByRole("button", { name: /Continue with default \(unverified\)/i }));
+    expect(await screen.findByText("UNVERIFIED")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Data Graphs/i }));
     await waitFor(() => expect(screen.getByText("Account_360_Std")).toBeTruthy());
@@ -629,5 +737,202 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
     expect(confirmSpy).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith("graphs.query", expect.objectContaining({ live: true })));
+  });
+
+  it("auto-switches Data Space on cross-space Saved Query & Preset click, supports Copy SQL without switching, and stops Live Watch on space switch", async () => {
+    const fallback = mockRpcCall.getMockImplementation()!;
+    let currentDs = "default";
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "workbench.load") {
+        return {
+          ...SAMPLE_WORKBENCH,
+          binding: { ...SAMPLE_WORKBENCH.binding, dataspace: currentDs },
+          tabs: [
+            ...SAMPLE_WORKBENCH.tabs,
+            { id: "tab-ret", projectId: "proj-1", dataspace: "retail", title: "Retail 1.sql", sql: "SELECT * FROM ret_Order__dlm", updatedAt: 1005 }
+          ],
+          savedQueries: [
+            ...SAMPLE_WORKBENCH.savedQueries,
+            { id: "sq-ret", projectId: "proj-1", title: "Retail Orders", sql: "SELECT id FROM ret_Order__dlm", dataspace: "retail", createdAt: 1001, updatedAt: 1001 }
+          ],
+          graphPresets: [
+            ...SAMPLE_WORKBENCH.graphPresets,
+            {
+              id: "gp-ret",
+              projectId: "proj-1",
+              name: "Retail Graph Preset",
+              graphEntityName: "Account_360_Std",
+              dataspace: "retail",
+              mode: "lookup",
+              lookupKeys: [{ fieldPath: "UnifiedAccount__dlm.ssot__Id__c", value: "acct_1" }],
+              live: false,
+              noCache: true,
+              createdAt: 1002
+            }
+          ]
+        };
+      }
+      if (method === "orgs.bindProject") {
+        if (typeof args?.dataspace === "string") currentDs = args.dataspace;
+        return { projectId: "proj-1", orgKey: "d360-prod", dataspace: currentDs, dataspaceSelected: true };
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByText("Query 1.sql");
+
+    // Saved Queries default-filtered to active space ("default"), so "Retail Orders" is hidden until "All spaces" is checked
+    fireEvent.click(screen.getByText(/★ Saved \(1\)/));
+    expect(screen.queryByText("Retail Orders")).toBeNull();
+    fireEvent.click(screen.getByLabelText(/All spaces \(2\)/i));
+    expect(screen.getByText("Retail Orders")).toBeTruthy();
+
+    // Copy SQL copies without switching Data Space
+    const copyButtons = screen.getAllByRole("button", { name: "Copy SQL" });
+    fireEvent.click(copyButtons[1]);
+    expect(writeText).toHaveBeenCalledWith("SELECT id FROM ret_Order__dlm");
+    expect(currentDs).toBe("default");
+
+    // Clicking the cross-space Saved Query switches Data Space to "retail" with a notice and loads SQL
+    fireEvent.click(screen.getByText("Retail Orders"));
+    await waitFor(() => expect(currentDs).toBe("retail"));
+    expect(await screen.findByText(/Switched Data Space to "retail"/i)).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole("textbox", { name: "SQL Editor" }) as HTMLTextAreaElement).value).toBe(
+        "SELECT id FROM ret_Order__dlm"
+      )
+    );
+
+    // Switch to Data Graphs, start Live Watch, then switch Data Space via topbar -> Live Watch stops & clears payload
+    fireEvent.click(screen.getByRole("button", { name: /Data Graphs/i }));
+    await waitFor(() => expect(screen.getAllByText("Unified_Profile_RT").length).toBeGreaterThan(0));
+    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
+    await waitFor(() => expect(screen.getByText(/WATCHING ·/)).toBeTruthy());
+
+    fireEvent.change(screen.getByLabelText("Space"), { target: { value: "default" } });
+    await waitFor(() => expect(screen.queryByText(/WATCHING ·/)).toBeNull());
+    expect(screen.getByText(/Live Watch stopped after switching to Data Space "default"/i)).toBeTruthy();
+
+    // Enable "All spaces" in Graph Presets and pick cross-space preset -> auto-switches back to "retail"
+    fireEvent.click(screen.getByLabelText(/All spaces \(2\)/i));
+    fireEvent.change(screen.getByLabelText("Load Data Graph preset"), { target: { value: "gp-ret" } });
+    await waitFor(() => expect(currentDs).toBe("retail"));
+  });
+
+  it("shows a calm setup banner without failing orgs.list RPC on first open when Salesforce CLI is unavailable, and supports projectId prop", async () => {
+    mockContext = { projectId: null, threadId: null };
+    const fallback = mockRpcCall.getMockImplementation()!;
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "workbench.load") {
+        return {
+          ...SAMPLE_WORKBENCH,
+          projectId: String(args?.projectId ?? "proj-prop"),
+          cliStatus: {
+            available: false,
+            command: "sf",
+            resolvedPath: null,
+            error: "Salesforce CLI (\"sf\") was not found on PATH or in standard install locations."
+          }
+        };
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab projectId="proj-prop" />);
+    expect(await screen.findByText(/Salesforce CLI setup required/i)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mockRpcCall).toHaveBeenCalledWith("workbench.load", { projectId: "proj-prop" });
+    expect(mockRpcCall).not.toHaveBeenCalledWith("orgs.list", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("dataspaces.list", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("catalog.get", expect.anything());
+    expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.list", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: "Org & Tools" }));
+    expect(await screen.findByText(/Salesforce CLI is not available/i)).toBeTruthy();
+
+    const recheckBtns = screen.getAllByRole("button", { name: /Re-check CLI/i });
+    fireEvent.click(recheckBtns[0]);
+    await waitFor(() =>
+      expect(mockRpcCall.mock.calls.filter(([m]) => m === "workbench.load").length).toBeGreaterThanOrEqual(2)
+    );
+  });
+
+  it('supports Production, Sandbox, and Custom Domain presets when connecting a new org', async () => {
+    render(<D360ProjectTab />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Project Org & Tools/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+
+    const prodBtn = screen.getByRole('button', { name: 'Production' });
+    const sandboxBtn = screen.getByRole('button', { name: 'Sandbox' });
+    const customBtn = screen.getByRole('button', { name: 'Custom Domain' });
+    const urlInput = screen.getByLabelText('Instance URL') as HTMLInputElement;
+
+    // Defaults to Production
+    expect(prodBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('https://login.salesforce.com');
+
+    // Switch to Sandbox preset
+    fireEvent.click(sandboxBtn);
+    expect(sandboxBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('https://test.salesforce.com');
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        'orgs.connect',
+        expect.objectContaining({ instanceUrl: 'https://test.salesforce.com' })
+      )
+    );
+
+    // Switch to Custom Domain: clears standard URL and validates non-empty URL
+    fireEvent.click(customBtn);
+    expect(customBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(urlInput.value).toBe('');
+    const callsBefore = mockRpcCall.mock.calls.filter(([m]) => m === 'orgs.connect').length;
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    expect(await screen.findByText(/Enter a Custom Domain instance URL/i)).toBeTruthy();
+    expect(mockRpcCall.mock.calls.filter(([m]) => m === 'orgs.connect').length).toBe(callsBefore);
+
+    // Bare custom domain hostname is normalized to https://
+    fireEvent.change(urlInput, { target: { value: 'acme.my.salesforce.com' } });
+    fireEvent.change(screen.getByPlaceholderText(/Org alias/i), { target: { value: 'acme-custom' } });
+    fireEvent.click(screen.getByRole('button', { name: /Connect Org/ }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith(
+        'orgs.connect',
+        expect.objectContaining({ alias: 'acme-custom', instanceUrl: 'https://acme.my.salesforce.com' })
+      )
+    );
+
+    // Resets back to Production after connecting, and typing sandbox URL syncs Sandbox preset
+    expect(prodBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(urlInput, { target: { value: 'https://test.salesforce.com' } });
+    expect(sandboxBtn.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('supports inline confirmation before removing an existing org connection', async () => {
+    render(<D360ProjectTab />);
+    await waitFor(() => expect(screen.getByRole('button', { name: /Project Org & Tools/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+
+    const removeBtn = await screen.findByRole('button', { name: 'Remove d360-uat' });
+    fireEvent.click(removeBtn);
+
+    // Cancel aborts removal without invoking orgs.disconnect
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mockRpcCall).not.toHaveBeenCalledWith('orgs.disconnect', expect.anything());
+
+    // Confirm triggers orgs.disconnect and rescans orgs
+    fireEvent.click(screen.getByRole('button', { name: 'Remove d360-uat' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm remove d360-uat' }));
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.disconnect', {
+        orgKey: 'd360-uat',
+        projectId: 'proj-1'
+      })
+    );
   });
 });

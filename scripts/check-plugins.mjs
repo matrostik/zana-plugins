@@ -42,7 +42,11 @@ for (const id of pluginDirs) {
   }
 
   if (!zcc.name) errors.push(`${id}: zcc section missing "name"`);
-  if (!zcc.description) errors.push(`${id}: zcc section missing "description"`);
+  if (!zcc.description) {
+    errors.push(`${id}: zcc section missing "description"`);
+  } else if (typeof zcc.description === 'string' && zcc.description.length > 256) {
+    errors.push(`${id}: zcc.description exceeds 256 characters (${zcc.description.length})`);
+  }
 
   // Verify entry point bundles exist on disk (required for direct distribution)
   const entries = ['server', 'app', 'host'];

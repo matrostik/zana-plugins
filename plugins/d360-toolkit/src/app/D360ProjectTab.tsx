@@ -1,25 +1,74 @@
 import { useCallback, useRef, useState } from 'react';
 import { useRpc, useZccContext, type PluginDetachedTabProps } from '@zana-ai/zcc-plugin-sdk/app';
-import type { DataSpaceInfo, SfOrgSummary } from '../shared/types.ts';
+import { DEFAULT_DATASPACE, type DataSpaceInfo, type DataspacePhase, type SfOrgSummary } from '../shared/types.ts';
 import { DataGraphView } from './DataGraphView.tsx';
+import { ErrorAlert } from './ErrorAlert.tsx';
 import { ensureStylesInjected } from './injectStyles.ts';
 import { ProjectOrgView } from './ProjectOrgView.tsx';
 import { SqlWorkbenchView } from './SqlWorkbenchView.tsx';
+import {
+  DEFAULT_EDITOR_HEIGHT_PCT,
+  DEFAULT_SIDEBAR_WIDTH,
+  EDITOR_HEIGHT_STORAGE_KEY,
+  MAX_EDITOR_HEIGHT_PCT,
+  MAX_SIDEBAR_WIDTH,
+  MIN_EDITOR_HEIGHT_PCT,
+  MIN_SIDEBAR_WIDTH,
+  SHOW_SYSTEM_OBJECTS_STORAGE_KEY,
+  SIDEBAR_WIDTH_STORAGE_KEY,
+  clampNumber,
+  readStoredBoolean,
+  readStoredNumber,
+  writeStoredBoolean,
+  writeStoredNumber
+} from './ui-utils.ts';
 import { useD360ProjectData } from './useD360ProjectData.ts';
 
 type ActiveView = 'sql' | 'graphs' | 'orgs';
 
-export function D360ProjectTab() {
+export function D360ProjectTab({ projectId: propProjectId }: { projectId?: string } = {}) {
   ensureStylesInjected();
 
   const ctx = useZccContext();
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
-  const projectId = ctx.projectId ?? '';
+  const projectId = propProjectId || ctx.projectId || '';
 
   const [activeView, setActiveView] = useState<ActiveView>('sql');
   const [inspectGraphId, setInspectGraphId] = useState<string | null>(null);
+  const [sidebarWidth, setSidebarWidthState] = useState<number>(() =>
+    readStoredNumber(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
+  );
+  const [editorHeightPct, setEditorHeightPctState] = useState<number>(() =>
+    readStoredNumber(EDITOR_HEIGHT_STORAGE_KEY, DEFAULT_EDITOR_HEIGHT_PCT, MIN_EDITOR_HEIGHT_PCT, MAX_EDITOR_HEIGHT_PCT)
+  );
+  const [showSystemObjects, setShowSystemObjectsState] = useState<boolean>(() =>
+    readStoredBoolean(SHOW_SYSTEM_OBJECTS_STORAGE_KEY, false)
+  );
+
+  const setShowSystemObjects = useCallback((next: boolean) => {
+    setShowSystemObjectsState(next);
+    writeStoredBoolean(SHOW_SYSTEM_OBJECTS_STORAGE_KEY, next);
+  }, []);
+
+  const setSidebarWidth = useCallback((updater: number | ((prev: number) => number)) => {
+    setSidebarWidthState((prev) => {
+      const raw = typeof updater === 'function' ? updater(prev) : updater;
+      const next = Math.round(clampNumber(raw, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH));
+      writeStoredNumber(SIDEBAR_WIDTH_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const setEditorHeightPct = useCallback((updater: number | ((prev: number) => number)) => {
+    setEditorHeightPctState((prev) => {
+      const raw = typeof updater === 'function' ? updater(prev) : updater;
+      const next = Math.round(clampNumber(raw, MIN_EDITOR_HEIGHT_PCT, MAX_EDITOR_HEIGHT_PCT) * 10) / 10;
+      writeStoredNumber(EDITOR_HEIGHT_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
 
   const rpcCall = useCallback(
     async <T = unknown,>(method: string, args?: Record<string, unknown>): Promise<T> => {
@@ -38,6 +87,13 @@ export function D360ProjectTab() {
     );
   }
 
+  const gateShowsDiscoveryError =
+    activeView !== 'orgs' &&
+    Boolean(state.activeOrgKey) &&
+    state.cliStatus?.available !== false &&
+    state.dataspacePhase === 'error' &&
+    state.error === state.dataspaceError;
+
   return (
     <div className="d360-root">
       <ProjectToolbar
@@ -46,11 +102,39 @@ export function D360ProjectTab() {
         activeOrgKey={state.activeOrgKey}
         activeOrgInfo={state.activeOrgInfo}
         activeDataspace={state.activeDataspace}
+        activeDataspaceInfo={state.activeDataspaceInfo}
+        dataspacePhase={state.dataspacePhase}
+        dataspaceUnverified={state.dataspaceUnverified}
         orgs={state.orgs}
         dataspaces={state.dataspaces}
         apiVersion={state.apiVersion}
         onBindProject={state.bindProject}
+        onRefreshDataspaces={state.refreshDataspaces}
       />
+
+      {state.cliStatus && !state.cliStatus.available && (
+        <div className="d360-setup-banner" role="status">
+          <span>
+            <strong>Salesforce CLI setup required:</strong>{' '}
+            {state.cliStatus.error ?? `Could not locate "${state.cliStatus.command}".`} Install{' '}
+            <code>@salesforce/cli</code> or set <strong>Salesforce CLI Executable</strong> in D360 Toolkit settings.
+          </span>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {activeView !== 'orgs' && (
+              <button className="d360-btn d360-btn-sm" onClick={() => setActiveView('orgs')}>
+                Org &amp; Tools
+              </button>
+            )}
+            <button
+              className="d360-btn d360-btn-sm"
+              onClick={() => void state.rescanOrgs()}
+              disabled={state.orgsLoading}
+            >
+              {state.orgsLoading ? 'Checking…' : '↻ Re-check CLI'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {state.activeOrgInfo?.isProd && (
         <div className="d360-prod-strip">
@@ -62,13 +146,29 @@ export function D360ProjectTab() {
         </div>
       )}
 
-      {state.error && (
-        <div className="d360-error-banner" role="alert">
-          <span>{state.error}</span>
-          <button className="d360-btn d360-btn-sm" onClick={() => state.setError(null)}>
+      {state.dataspaceUnverified && state.activeDataspace && (
+        <div className="d360-prod-strip" role="status">
+          <span>
+            <strong>Unverified Data Space:</strong> <code>{state.activeDataspace}</code> was selected manually after
+            Data Space discovery failed.
+          </span>
+          <button className="d360-btn d360-btn-sm" onClick={state.refreshDataspaces}>
+            ↻ Re-discover Spaces
+          </button>
+        </div>
+      )}
+
+      {state.contextNotice && (
+        <div className="d360-setup-banner" role="status">
+          <span>{state.contextNotice}</span>
+          <button className="d360-btn d360-btn-sm" onClick={() => state.setContextNotice(null)}>
             Dismiss
           </button>
         </div>
+      )}
+
+      {state.error && !gateShowsDiscoveryError && (
+        <ErrorAlert variant="banner" message={state.error} onDismiss={() => state.setError(null)} />
       )}
 
       <ProjectWorkspaceBody
@@ -79,6 +179,12 @@ export function D360ProjectTab() {
           setInspectGraphId(id);
           setActiveView('graphs');
         }}
+        sidebarWidth={sidebarWidth}
+        onSidebarWidthChange={setSidebarWidth}
+        editorHeightPct={editorHeightPct}
+        onEditorHeightPctChange={setEditorHeightPct}
+        showSystemObjects={showSystemObjects}
+        onToggleSystemObjects={setShowSystemObjects}
         rpcCall={rpcCall}
         state={state}
       />
@@ -86,66 +192,267 @@ export function D360ProjectTab() {
   );
 }
 
-function ProjectWorkspaceBody({ projectId, activeView, inspectGraphId, onInspectIdInGraph, rpcCall, state }: {
+function DataSpaceGate({
+  orgKey,
+  phase,
+  dataspaces,
+  error,
+  onSelectDataspace,
+  onRetry,
+  onContinueUnverified
+}: {
+  orgKey: string;
+  phase: DataspacePhase;
+  dataspaces: DataSpaceInfo[];
+  error: string | null;
+  onSelectDataspace: (ds: string) => void;
+  onRetry: () => void;
+  onContinueUnverified: (ds: string) => void;
+}) {
+  const [manualSpace, setManualSpace] = useState('');
+
+  if (phase === 'loading') {
+    return (
+      <div className="d360-gate-wrap">
+        <div className="d360-gate-card">
+          <div className="d360-section-label">Step 1 · Data Space Discovery</div>
+          <strong style={{ fontSize: 15 }}>Loading Data Spaces for <code>{orgKey}</code>…</strong>
+          <div style={{ fontSize: 12, opacity: 0.75 }}>
+            Establishing Data Space context before loading objects, SQL tabs, and Data Graphs.
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'error') {
+    return (
+      <div className="d360-gate-wrap">
+        <div className="d360-gate-card d360-gate-card-error">
+          <div className="d360-row-between">
+            <div>
+              <div className="d360-section-label" style={{ color: 'var(--d360-danger)' }}>
+                Data Space Discovery Failed
+              </div>
+              <strong style={{ fontSize: 15 }}>
+                Could not list Data Spaces for <code>{orgKey}</code>
+              </strong>
+            </div>
+            <span className="d360-badge d360-badge-danger">Discovery Error</span>
+          </div>
+          {error && <ErrorAlert variant="box" message={error} />}
+          <div style={{ fontSize: 12, opacity: 0.85 }}>
+            D360 Toolkit does not silently fall back to <code>default</code> when discovery fails. Retry after
+            updating permissions, or explicitly continue with an unverified Data Space API name:
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <button className="d360-btn d360-btn-primary" onClick={onRetry}>
+              ↻ Retry Discovery
+            </button>
+            <button className="d360-btn" onClick={() => onContinueUnverified(DEFAULT_DATASPACE)}>
+              Continue with default (unverified)
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', borderTop: '1px solid var(--d360-border)', paddingTop: 12 }}>
+            <input
+              className="d360-input"
+              aria-label="Manual Data Space API name"
+              style={{ flex: 1, fontFamily: 'var(--d360-mono)' }}
+              value={manualSpace}
+              onChange={(e) => setManualSpace(e.target.value)}
+              placeholder="Or enter Data Space API name manually (e.g. sales_emea)…"
+            />
+            <button
+              className="d360-btn"
+              disabled={!manualSpace.trim()}
+              onClick={() => onContinueUnverified(manualSpace)}
+            >
+              Use Space
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="d360-gate-wrap">
+      <div className="d360-gate-card">
+        <div className="d360-row-between">
+          <div>
+            <div className="d360-section-label" style={{ color: 'var(--d360-accent)' }}>
+              Step 1 · Data Space Context Required
+            </div>
+            <strong style={{ fontSize: 15 }}>
+              Choose a Data Space for <code>{orgKey}</code>
+            </strong>
+          </div>
+          <button className="d360-btn d360-btn-sm" onClick={onRetry}>
+            ↻ Refresh Spaces
+          </button>
+        </div>
+        <div style={{ fontSize: 12, opacity: 0.85 }}>
+          Select a Data Space to scope Schema Explorer objects, SQL tabs &amp; queries, and Data Graphs before
+          loading metadata. Your choice is remembered per project and org.
+        </div>
+        <div className="d360-ds-grid">
+          {dataspaces.map((ds) => (
+            <button
+              key={ds.name}
+              type="button"
+              className="d360-ds-card"
+              onClick={() => onSelectDataspace(ds.name)}
+            >
+              <div className="d360-row-between">
+                <strong>{ds.label}</strong>
+                {ds.status && <span className="d360-badge d360-badge-rt">{ds.status}</span>}
+              </div>
+              <div style={{ fontFamily: 'var(--d360-mono)', fontSize: 11.5, opacity: 0.85, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+                <span>{ds.name}</span>
+                {ds.prefix ? (
+                  <span className="d360-badge d360-badge-ds">prefix: {ds.prefix}</span>
+                ) : (
+                  <span className="d360-badge d360-badge-muted">unprefixed</span>
+                )}
+              </div>
+              {ds.description && <div style={{ fontSize: 11.5, opacity: 0.7 }}>{ds.description}</div>}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ProjectWorkspaceBody({
+  projectId,
+  activeView,
+  inspectGraphId,
+  onInspectIdInGraph,
+  sidebarWidth,
+  onSidebarWidthChange,
+  editorHeightPct,
+  onEditorHeightPctChange,
+  showSystemObjects,
+  onToggleSystemObjects,
+  rpcCall,
+  state
+}: {
   projectId: string;
   activeView: ActiveView;
   inspectGraphId: string | null;
   onInspectIdInGraph: (id: string) => void;
+  sidebarWidth: number;
+  onSidebarWidthChange: (updater: number | ((prev: number) => number)) => void;
+  editorHeightPct: number;
+  onEditorHeightPctChange: (updater: number | ((prev: number) => number)) => void;
+  showSystemObjects: boolean;
+  onToggleSystemObjects: (next: boolean) => void;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   state: ReturnType<typeof useD360ProjectData>;
 }) {
+  if (activeView === 'orgs') {
+    return (
+      <ProjectOrgView
+        projectId={projectId}
+        projectName={state.workbench?.projectName ?? projectId}
+        projectPath={state.workbench?.projectPath ?? null}
+        binding={state.workbench?.binding ?? null}
+        activeOrgKey={state.activeOrgKey}
+        activeDataspace={state.activeDataspace}
+        activeOrgDataspaces={state.dataspaces}
+        cliStatus={state.cliStatus}
+        orgs={state.orgs}
+        orgsLoading={state.orgsLoading}
+        showSystemObjects={showSystemObjects}
+        onToggleSystemObjects={onToggleSystemObjects}
+        showUnmappedDmos={state.showUnmappedDmos}
+        onToggleUnmappedDmos={state.setShowUnmappedDmos}
+        onRescanOrgs={() => void state.rescanOrgs()}
+        onBindOrg={(orgKey, ds) => void state.bindProject(orgKey, ds)}
+        rpcCall={rpcCall}
+        onError={state.setError}
+      />
+    );
+  }
+
+  const cliUnavailable = state.cliStatus?.available === false;
+  if (state.activeOrgKey && !cliUnavailable && state.dataspacePhase !== 'ready') {
+    return (
+      <DataSpaceGate
+        orgKey={state.activeOrgKey}
+        phase={state.dataspacePhase}
+        dataspaces={state.dataspaces}
+        error={state.dataspaceError}
+        onSelectDataspace={(ds) => void state.switchDataspace(ds)}
+        onRetry={state.refreshDataspaces}
+        onContinueUnverified={(ds) => void state.continueWithUnverifiedDataspace(ds)}
+      />
+    );
+  }
+
+  const effectiveDataspace = state.activeDataspace ?? DEFAULT_DATASPACE;
+
   if (activeView === 'sql') {
     return (
       <SqlWorkbenchView
         projectId={projectId}
         orgKey={state.activeOrgKey}
-        dataspace={state.activeDataspace}
+        dataspace={effectiveDataspace}
+        dataspaceLabel={state.activeDataspaceInfo?.label ?? effectiveDataspace}
+        dataspacePrefix={state.activeDataspaceInfo?.prefix ?? state.catalog?.dataspacePrefix}
         apiVersion={state.apiVersion}
         catalog={state.catalog}
         catalogLoading={state.catalogLoading}
+        catalogProgress={state.catalogProgress}
         showUnmappedDmos={state.showUnmappedDmos}
         onToggleUnmappedDmos={state.setShowUnmappedDmos}
+        showSystemObjects={showSystemObjects}
+        onToggleSystemObjects={onToggleSystemObjects}
         onRefreshCatalog={state.refreshCatalog}
+        onDescribeObject={state.describeCatalogObject}
+        schemaSearch={state.schemaSearch}
+        onSchemaSearchChange={state.setSchemaSearch}
+        schemaKindFilter={state.schemaKindFilter}
+        onSchemaKindFilterChange={state.setSchemaKindFilter}
+        expandedSchemaObj={state.expandedSchemaObj}
+        onExpandedSchemaObjChange={state.setExpandedSchemaObj}
+        sidebarWidth={sidebarWidth}
+        onSidebarWidthChange={onSidebarWidthChange}
+        editorHeightPct={editorHeightPct}
+        onEditorHeightPctChange={onEditorHeightPctChange}
         tabs={state.workbench?.tabs ?? []}
         savedQueries={state.workbench?.savedQueries ?? []}
         history={state.workbench?.history ?? []}
         rpcCall={rpcCall}
         onWorkbenchChanged={() => void state.loadWorkbench()}
+        onSwitchDataspace={state.switchDataspace}
         onInspectIdInGraph={onInspectIdInGraph}
         onError={state.setError}
       />
     );
   }
-  if (activeView === 'graphs') {
-    return (
-      <DataGraphView
-        projectId={projectId}
-        orgKey={state.activeOrgKey}
-        isProdOrg={Boolean(state.activeOrgInfo?.isProd)}
-        dataspace={state.activeDataspace}
-        apiVersion={state.apiVersion}
-        graphs={state.graphs}
-        graphsLoading={state.graphsLoading}
-        presets={state.workbench?.graphPresets ?? []}
-        initialRecordId={inspectGraphId}
-        onRefreshGraphs={state.refreshGraphs}
-        rpcCall={rpcCall}
-        onWorkbenchChanged={() => void state.loadWorkbench()}
-        onError={state.setError}
-      />
-    );
-  }
+
   return (
-    <ProjectOrgView
+    <DataGraphView
       projectId={projectId}
-      projectName={state.workbench?.projectName ?? projectId}
-      projectPath={state.workbench?.projectPath ?? null}
-      binding={state.workbench?.binding ?? null}
-      orgs={state.orgs}
-      orgsLoading={state.orgsLoading}
-      onRescanOrgs={() => void state.loadOrgs()}
-      onBindOrg={(orgKey, ds) => void state.bindProject(orgKey, ds)}
+      orgKey={state.activeOrgKey}
+      isProdOrg={Boolean(state.activeOrgInfo?.isProd)}
+      dataspace={effectiveDataspace}
+      dataspacePrefix={state.activeDataspaceInfo?.prefix}
+      apiVersion={state.apiVersion}
+      graphs={state.graphs}
+      graphsLoading={state.graphsLoading}
+      catalog={state.catalog}
+      onDescribeObject={state.describeCatalogObject}
+      presets={state.workbench?.graphPresets ?? []}
+      initialRecordId={inspectGraphId}
+      sidebarWidth={sidebarWidth}
+      onSidebarWidthChange={onSidebarWidthChange}
+      onRefreshGraphs={state.refreshGraphs}
+      onSwitchDataspace={state.switchDataspace}
       rpcCall={rpcCall}
+      onWorkbenchChanged={() => void state.loadWorkbench()}
       onError={state.setError}
     />
   );
@@ -156,11 +463,15 @@ function ProjectToolbar(props: {
   setActiveView: (view: ActiveView) => void;
   activeOrgKey: string | null;
   activeOrgInfo: SfOrgSummary | null;
-  activeDataspace: string;
+  activeDataspace: string | null;
+  activeDataspaceInfo: DataSpaceInfo | null;
+  dataspacePhase: DataspacePhase;
+  dataspaceUnverified: boolean;
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
-  onBindProject: (orgKey: string | null, dataspace?: string) => Promise<void>;
+  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<void>;
+  onRefreshDataspaces: () => void;
 }) {
   return (
     <header className="d360-topbar">
@@ -200,10 +511,14 @@ function ProjectToolbar(props: {
         activeOrgKey={props.activeOrgKey}
         activeOrgInfo={props.activeOrgInfo}
         activeDataspace={props.activeDataspace}
+        activeDataspaceInfo={props.activeDataspaceInfo}
+        dataspacePhase={props.dataspacePhase}
+        dataspaceUnverified={props.dataspaceUnverified}
         orgs={props.orgs}
         dataspaces={props.dataspaces}
         apiVersion={props.apiVersion}
         onBindProject={props.onBindProject}
+        onRefreshDataspaces={props.onRefreshDataspaces}
       />
     </header>
   );
@@ -213,19 +528,34 @@ function ProjectContextControls({
   activeOrgKey,
   activeOrgInfo,
   activeDataspace,
+  activeDataspaceInfo,
+  dataspacePhase,
+  dataspaceUnverified,
   orgs,
   dataspaces,
   apiVersion,
-  onBindProject
+  onBindProject,
+  onRefreshDataspaces
 }: {
   activeOrgKey: string | null;
   activeOrgInfo: SfOrgSummary | null;
-  activeDataspace: string;
+  activeDataspace: string | null;
+  activeDataspaceInfo: DataSpaceInfo | null;
+  dataspacePhase: DataspacePhase;
+  dataspaceUnverified: boolean;
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
-  onBindProject: (orgKey: string | null, dataspace?: string) => Promise<void>;
+  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<void>;
+  onRefreshDataspaces: () => void;
 }) {
+  const spacePillClass =
+    dataspacePhase === 'ready' && !dataspaceUnverified
+      ? 'd360-select-pill d360-select-pill-space'
+      : activeOrgKey && dataspacePhase !== 'no-org'
+        ? 'd360-select-pill d360-select-pill-warn'
+        : 'd360-select-pill';
+
   return (
     <div className="d360-context-bar">
       <div className="d360-select-pill">
@@ -252,20 +582,46 @@ function ProjectContextControls({
         )}
       </div>
 
-      <div className="d360-select-pill">
+      <span className="d360-crumb-sep" aria-hidden="true">›</span>
+
+      <div className={spacePillClass}>
         <label htmlFor="d360-ds-select">Space</label>
         <select
           id="d360-ds-select"
-          value={activeDataspace}
-          disabled={!activeOrgKey}
-          onChange={(e) => void onBindProject(activeOrgKey, e.target.value)}
+          value={activeDataspace ?? ''}
+          disabled={!activeOrgKey || dataspacePhase === 'loading' || (dataspaces.length === 0 && !dataspaceUnverified)}
+          onChange={(e) => {
+            if (e.target.value) void onBindProject(activeOrgKey, e.target.value);
+          }}
         >
+          {dataspacePhase === 'loading' && <option value="">Loading spaces…</option>}
+          {dataspacePhase === 'needs-selection' && <option value="">Select Data Space…</option>}
+          {dataspacePhase === 'error' && <option value="">Discovery failed</option>}
+          {!activeOrgKey && <option value="">Select org first…</option>}
           {dataspaces.map((ds) => (
             <option key={ds.name} value={ds.name}>
               {ds.label} ({ds.name})
             </option>
           ))}
+          {dataspaceUnverified && activeDataspace && !dataspaces.some((s) => s.name === activeDataspace) && (
+            <option value={activeDataspace}>{activeDataspace} (unverified)</option>
+          )}
         </select>
+        {activeDataspaceInfo?.prefix && (
+          <span className="d360-badge d360-badge-ds">prefix: {activeDataspaceInfo.prefix}</span>
+        )}
+        {dataspaceUnverified && <span className="d360-badge d360-badge-prod">UNVERIFIED</span>}
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm"
+          style={{ padding: '1px 5px' }}
+          title="Refresh Data Spaces"
+          aria-label="Refresh Data Spaces"
+          disabled={!activeOrgKey || dataspacePhase === 'loading'}
+          onClick={onRefreshDataspaces}
+        >
+          ↻
+        </button>
       </div>
 
       <span className="d360-badge d360-badge-muted">

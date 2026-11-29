@@ -1,7 +1,15 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
-import { DEFAULT_DATASPACE, type DataGraphLookupKey, type DataGraphQueryInput } from '../shared/types.ts';
+import {
+  DEFAULT_DATASPACE,
+  type CatalogSectionKind,
+  type D360ObjectSummary,
+  type DataGraphLookupKey,
+  type DataGraphQueryInput
+} from '../shared/types.ts';
 import type { D360Toolkit } from './d360-toolkit.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
+
+const VALID_CATALOG_SECTIONS = new Set<CatalogSectionKind>(['dlo', 'ci', 'metadata', 'dmo-page']);
 
 function asRecord(args: unknown): Record<string, unknown> {
   return args && typeof args === 'object' ? (args as Record<string, unknown>) : {};
@@ -18,6 +26,14 @@ function requireString(obj: Record<string, unknown>, key: string): string {
 function optionalString(obj: Record<string, unknown>, key: string): string | undefined {
   const val = obj[key];
   return typeof val === 'string' && val.trim() ? val.trim() : undefined;
+}
+
+function requireCatalogSection(obj: Record<string, unknown>): CatalogSectionKind {
+  const val = requireString(obj, 'section') as CatalogSectionKind;
+  if (!VALID_CATALOG_SECTIONS.has(val)) {
+    throw new Error(`Invalid catalog section "${val}". Expected dlo, ci, metadata, or dmo-page.`);
+  }
+  return val;
 }
 
 function parseLookupKeys(raw: unknown): DataGraphLookupKey[] {
@@ -57,12 +73,28 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     });
   });
 
+  zcc.rpc.method('orgs.disconnect', async (args) => {
+    const p = asRecord(args);
+    return toolkit.disconnectOrg({
+      orgKey: requireString(p, 'orgKey'),
+      projectId: optionalString(p, 'projectId')
+    });
+  });
+
   zcc.rpc.method('orgs.setPrefs', (args) => {
     const p = asRecord(args);
+    const hasDefaultDataspaceKey = Object.prototype.hasOwnProperty.call(p, 'defaultDataspace');
+    const defaultDataspace = hasDefaultDataspaceKey
+      ? p.defaultDataspace === null
+        ? null
+        : typeof p.defaultDataspace === 'string'
+          ? p.defaultDataspace.trim() || null
+          : undefined
+      : undefined;
     return toolkit.setOrgPrefs({
       orgKey: requireString(p, 'orgKey'),
       apiVersion: optionalString(p, 'apiVersion'),
-      defaultDataspace: optionalString(p, 'defaultDataspace'),
+      defaultDataspace,
       isProdOverride: typeof p.isProdOverride === 'boolean' || p.isProdOverride === null
         ? (p.isProdOverride as boolean | null)
         : undefined
@@ -71,16 +103,45 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
 
   zcc.rpc.method('orgs.bindProject', (args) => {
     const p = asRecord(args);
+    const hasExplicitDataspaceKey = Object.prototype.hasOwnProperty.call(p, 'dataspace');
     return toolkit.bindProjectOrg({
       projectId: requireString(p, 'projectId'),
       orgKey: optionalString(p, 'orgKey') ?? null,
-      dataspace: optionalString(p, 'dataspace')
+      dataspace: hasExplicitDataspaceKey ? (optionalString(p, 'dataspace') ?? null) : undefined
     });
   });
 
   zcc.rpc.method('dataspaces.list', async (args) => {
     const p = asRecord(args);
-    return toolkit.listDataSpaces(requireString(p, 'orgKey'));
+    return toolkit.listDataSpaces(requireString(p, 'orgKey'), { refresh: Boolean(p.refresh) });
+  });
+
+  zcc.rpc.method('catalog.getCached', (args) => {
+    const p = asRecord(args);
+    return toolkit.getCachedCatalog(requireString(p, 'orgKey'), optionalString(p, 'dataspace'));
+  });
+
+  zcc.rpc.method('catalog.loadSection', async (args) => {
+    const p = asRecord(args);
+    return toolkit.loadCatalogSection(requireString(p, 'orgKey'), optionalString(p, 'dataspace'), {
+      section: requireCatalogSection(p),
+      offset: typeof p.offset === 'number' ? p.offset : undefined,
+      limit: typeof p.limit === 'number' ? p.limit : undefined
+    });
+  });
+
+  zcc.rpc.method('catalog.saveCache', (args) => {
+    const p = asRecord(args);
+    if (!Array.isArray(p.objects)) {
+      throw new Error('Invalid objects: expected an array of D360ObjectSummary.');
+    }
+    return toolkit.saveCatalogCache({
+      orgKey: requireString(p, 'orgKey'),
+      dataspace: optionalString(p, 'dataspace'),
+      dataspacePrefix: optionalString(p, 'dataspacePrefix'),
+      includesUnmappedDmos: Boolean(p.includesUnmappedDmos),
+      objects: p.objects as D360ObjectSummary[]
+    });
   });
 
   zcc.rpc.method('catalog.get', async (args) => {
@@ -159,6 +220,7 @@ function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore):
     return store.saveTab({
       id: optionalString(p, 'id'),
       projectId: requireString(p, 'projectId'),
+      dataspace: optionalString(p, 'dataspace'),
       title: optionalString(p, 'title') ?? 'Untitled.sql',
       sql: typeof p.sql === 'string' ? p.sql : ''
     });

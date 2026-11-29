@@ -73,17 +73,56 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function resolveOrgAndDataspace(
+async function resolveDataspace(
   toolkit: D360Toolkit,
   projectId: string | undefined,
   input: { org?: unknown; dataspace?: unknown }
 ) {
-  const resolved = await toolkit.resolveOrgForProject(
+  return toolkit.resolveDataspaceContext({
     projectId,
+    explicitOrg: typeof input.org === 'string' ? input.org : undefined,
+    explicitDataspace: typeof input.dataspace === 'string' ? input.dataspace : undefined
+  });
+}
+
+async function executeListDataspacesTool(
+  toolkit: D360Toolkit,
+  rawInput: unknown,
+  ctx?: { projectId?: string }
+) {
+  const input = (rawInput ?? {}) as Record<string, unknown>;
+  const resolved = await toolkit.resolveOrgForProject(
+    ctx?.projectId,
     typeof input.org === 'string' ? input.org : undefined
   );
-  const dataspace = typeof input.dataspace === 'string' ? input.dataspace.trim() : '';
-  return { orgKey: resolved.orgKey, dataspace: dataspace || resolved.dataspace };
+  const dataspaces = await toolkit.listDataSpaces(resolved.orgKey, {
+    refresh: Boolean(input.refresh)
+  });
+  return {
+    org: resolved.orgKey,
+    activeDataspace: resolved.dataspace,
+    dataspaces
+  };
+}
+
+function listDataspacesTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
+    name: 'd360_list_dataspaces',
+    description:
+      'List Salesforce Data 360 Data Spaces (API name, label, prefix, status) for the active project org. Call this FIRST to establish Data Space context before listing objects, running SQL, or querying Data Graphs (read-only).',
+    parameters: {
+      type: 'object',
+      properties: {
+        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the project pinned/default org.' },
+        refresh: { type: 'boolean', description: 'Bypass the 5-minute in-memory Data Space cache and fetch fresh Data Spaces from Salesforce.' }
+      }
+    },
+    presentation: {
+      label: { pending: 'Listing Data 360 Data Spaces', completed: 'Listed Data 360 Data Spaces' },
+      icon: { glyph: 'database' }
+    },
+    execute: (rawInput, ctx) => executeListDataspacesTool(toolkit, rawInput, ctx)
+  };
 }
 
 async function executeListObjectsTool(
@@ -92,21 +131,26 @@ async function executeListObjectsTool(
   ctx?: { projectId?: string }
 ) {
   const input = (rawInput ?? {}) as Record<string, unknown>;
-  const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
   const kind = typeof input.kind === 'string' ? input.kind : 'all';
   const search = typeof input.search === 'string' ? input.search.trim().toLowerCase() : '';
 
   if (kind === 'dataspaces') {
-    const dataspaces = await toolkit.listDataSpaces(orgKey);
-    return { org: orgKey, dataspaces };
+    return executeListDataspacesTool(toolkit, rawInput, ctx);
   }
+
+  const { orgKey, dataspace: ds, dataspacePrefix } = await resolveDataspace(toolkit, ctx?.projectId, input);
 
   if (kind === 'graphs') {
     const graphs = await toolkit.listDataGraphs(orgKey, ds);
     const filtered = search
       ? graphs.filter((g) => g.apiName.toLowerCase().includes(search) || g.entityName.toLowerCase().includes(search))
       : graphs;
-    return { org: orgKey, dataspace: ds, graphs: filtered };
+    return {
+      org: orgKey,
+      dataspace: ds,
+      ...(dataspacePrefix ? { dataspacePrefix } : {}),
+      graphs: filtered
+    };
   }
 
   const [catalog, graphs] = await Promise.all([
@@ -129,6 +173,7 @@ async function executeListObjectsTool(
   return {
     org: orgKey,
     dataspace: ds,
+    ...(dataspacePrefix ? { dataspacePrefix } : {}),
     cachedAt: catalog.cachedAt,
     objects,
     ...(kind === 'all'
@@ -148,12 +193,15 @@ function listObjectsTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_list_objects',
     description:
-      'List active Salesforce Data 360 objects (DMOs, DLOs, Calculated Insights), Data Graphs, and Data Spaces for the active project org (read-only).',
+      'List active Salesforce Data 360 objects (DMOs, DLOs, Calculated Insights) and Data Graphs strictly scoped to a Data Space (read-only). Establish Data Space context first via d360_list_dataspaces.',
     parameters: {
       type: 'object',
       properties: {
         org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the project pinned/default org.' },
-        dataspace: { type: 'string', description: 'Optional Data Space API name. Defaults to the project dataspace.' },
+        dataspace: {
+          type: 'string',
+          description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'
+        },
         kind: {
           type: 'string',
           enum: ['all', 'dmo', 'dlo', 'ci', 'graphs', 'dataspaces'],
@@ -175,14 +223,17 @@ function describeObjectTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_describe_object',
     description:
-      'Describe fields, data types, keys, or nested Data Graph structure for a Salesforce Data 360 DMO, DLO, Calculated Insight, or Data Graph (read-only).',
+      'Describe fields, data types, keys, or nested Data Graph structure for a Salesforce Data 360 DMO, DLO, Calculated Insight, or Data Graph within a specific Data Space (read-only).',
     parameters: {
       type: 'object',
       required: ['objectName'],
       properties: {
         objectName: { type: 'string', description: 'API name of the DMO, DLO, CI, or Data Graph.' },
         org: { type: 'string', description: 'Optional Salesforce CLI org alias or username.' },
-        dataspace: { type: 'string', description: 'Optional Data Space API name.' },
+        dataspace: {
+          type: 'string',
+          description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'
+        },
         isDataGraph: { type: 'boolean', description: 'Set true to inspect a Data Graph definition and nested DMO tree.' }
       }
     },
@@ -194,7 +245,7 @@ function describeObjectTool(toolkit: D360Toolkit): ToolRegistration {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const objectName = typeof input.objectName === 'string' ? input.objectName.trim() : '';
       if (!objectName) throw new Error('objectName is required.');
-      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
+      const { orgKey, dataspace: ds, dataspacePrefix } = await resolveDataspace(toolkit, ctx?.projectId, input);
 
       if (input.isDataGraph) {
         const graphs = await toolkit.listDataGraphs(orgKey, ds);
@@ -206,11 +257,21 @@ function describeObjectTool(toolkit: D360Toolkit): ToolRegistration {
         if (!match) {
           throw new Error(`Data Graph "${objectName}" was not found in org "${orgKey}" (${ds}).`);
         }
-        return { org: orgKey, dataspace: ds, dataGraph: match };
+        return {
+          org: orgKey,
+          dataspace: ds,
+          ...(dataspacePrefix ? { dataspacePrefix } : {}),
+          dataGraph: match
+        };
       }
 
       const schema = await toolkit.describeObject(orgKey, ds, objectName);
-      return { org: orgKey, dataspace: ds, object: schema };
+      return {
+        org: orgKey,
+        dataspace: ds,
+        ...(dataspacePrefix ? { dataspacePrefix } : {}),
+        object: schema
+      };
     }
   };
 }
@@ -219,14 +280,17 @@ function querySqlTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_query_sql',
     description:
-      `Run a read-only Salesforce Data 360 SQL query against DLOs, DMOs, Calculated Insights, or Unified objects. Capped at ${AGENT_SQL_DEFAULT_ROWS} default / ${AGENT_SQL_MAX_ROWS} max rows.`,
+      `Run a read-only Salesforce Data 360 SQL query scoped to a validated Data Space. Capped at ${AGENT_SQL_DEFAULT_ROWS} default / ${AGENT_SQL_MAX_ROWS} max rows.`,
     parameters: {
       type: 'object',
       required: ['sql'],
       properties: {
         sql: { type: 'string', description: 'Read-only Data 360 SQL query (SELECT / WITH / EXPLAIN).' },
         org: { type: 'string', description: 'Optional Salesforce CLI org alias or username.' },
-        dataspace: { type: 'string', description: 'Optional Data Space API name.' },
+        dataspace: {
+          type: 'string',
+          description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'
+        },
         maxRows: {
           type: 'number',
           description: `Maximum rows to return (default ${AGENT_SQL_DEFAULT_ROWS}, hard max ${AGENT_SQL_MAX_ROWS}).`
@@ -240,7 +304,7 @@ function querySqlTool(toolkit: D360Toolkit): ToolRegistration {
     async execute(rawInput, ctx) {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const sql = typeof input.sql === 'string' ? input.sql : '';
-      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
+      const { orgKey, dataspace: ds } = await resolveDataspace(toolkit, ctx?.projectId, input);
       const maxRows =
         typeof input.maxRows === 'number' && Number.isFinite(input.maxRows)
           ? input.maxRows
@@ -262,7 +326,7 @@ function queryDataGraphTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_query_data_graph',
     description:
-      'Query a Salesforce Data 360 Real-Time or Standard Data Graph by Primary Key ID or lookupKeys (read-only).',
+      'Query a Salesforce Data 360 Real-Time or Standard Data Graph by Primary Key ID or lookupKeys within a validated Data Space (read-only).',
     parameters: {
       type: 'object',
       required: ['graphEntityName'],
@@ -270,7 +334,10 @@ function queryDataGraphTool(toolkit: D360Toolkit): ToolRegistration {
         graphEntityName: { type: 'string', description: 'Data Graph entity name.' },
         graphType: { type: 'string', enum: ['real-time', 'standard'], description: 'Whether the graph is real-time or standard.' },
         org: { type: 'string', description: 'Optional Salesforce CLI org alias or username.' },
-        dataspace: { type: 'string', description: 'Optional Data Space API name.' },
+        dataspace: {
+          type: 'string',
+          description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'
+        },
         recordId: { type: 'string', description: 'Primary DMO record ID (for ID lookup mode).' },
         lookupKeys: {
           type: 'array',
@@ -289,7 +356,7 @@ function queryDataGraphTool(toolkit: D360Toolkit): ToolRegistration {
     async execute(rawInput, ctx) {
       const input = (rawInput ?? {}) as Record<string, unknown>;
       const graphEntityName = typeof input.graphEntityName === 'string' ? input.graphEntityName.trim() : '';
-      const { orgKey, dataspace: ds } = await resolveOrgAndDataspace(toolkit, ctx?.projectId, input);
+      const { orgKey, dataspace: ds } = await resolveDataspace(toolkit, ctx?.projectId, input);
       const recordId = typeof input.recordId === 'string' && input.recordId.trim() ? input.recordId.trim() : undefined;
       const lookupKeysRaw = Array.isArray(input.lookupKeys) ? input.lookupKeys : [];
       const lookupKeys = lookupKeysRaw
@@ -316,10 +383,23 @@ async function runOrgsCommand(toolkit: D360Toolkit, projectId: string | undefine
   return { exitCode: 0, stdout: JSON.stringify({ orgs }, null, 2) + '\n' };
 }
 
+async function runDataspacesCommand(
+  toolkit: D360Toolkit,
+  projectId: string | undefined,
+  rest: readonly string[]
+): Promise<CliResult> {
+  const result = await executeListDataspacesTool(
+    toolkit,
+    { org: parseFlag(rest, '--org'), refresh: rest.includes('--refresh') },
+    { projectId }
+  );
+  return { exitCode: 0, stdout: JSON.stringify(result, null, 2) + '\n' };
+}
+
 async function runQueryCommand(toolkit: D360Toolkit, projectId: string | undefined, rest: readonly string[]): Promise<CliResult> {
   const sql = parseFlag(rest, '--sql');
   if (!sql) return { exitCode: 1, stderr: 'Missing required --sql "<SQL>" flag.\n' };
-  const { orgKey, dataspace } = await resolveOrgAndDataspace(toolkit, projectId, {
+  const { orgKey, dataspace } = await resolveDataspace(toolkit, projectId, {
     org: parseFlag(rest, '--org'),
     dataspace: parseFlag(rest, '--dataspace')
   });
@@ -339,7 +419,7 @@ async function runQueryCommand(toolkit: D360Toolkit, projectId: string | undefin
 async function runGraphCommand(toolkit: D360Toolkit, projectId: string | undefined, rest: readonly string[]): Promise<CliResult> {
   const graphEntityName = findFirstPositionalArg(rest, GRAPH_VALUE_FLAGS);
   if (!graphEntityName) return { exitCode: 1, stderr: 'Missing <graphEntityName> argument.\n' };
-  const { orgKey, dataspace } = await resolveOrgAndDataspace(toolkit, projectId, {
+  const { orgKey, dataspace } = await resolveDataspace(toolkit, projectId, {
     org: parseFlag(rest, '--org'),
     dataspace: parseFlag(rest, '--dataspace')
   });
@@ -361,6 +441,7 @@ async function runGraphCommand(toolkit: D360Toolkit, projectId: string | undefin
 }
 
 export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
+  zcc.agents.registerTool(listDataspacesTool(toolkit));
   zcc.agents.registerTool(listObjectsTool(toolkit));
   zcc.agents.registerTool(describeObjectTool(toolkit));
   zcc.agents.registerTool(querySqlTool(toolkit));
@@ -368,17 +449,22 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
 
   zcc.cli.register({
     name: 'd360',
-    summary: 'Salesforce Data 360 Toolkit CLI (orgs, SQL queries, and Real-Time Data Graphs)',
+    summary: 'Salesforce Data 360 Toolkit CLI (orgs, Data Spaces, SQL queries, and Real-Time Data Graphs)',
     commands: [
       { name: 'orgs', summary: 'List discovered Salesforce CLI orgs', usage: 'zcc d360 orgs' },
       {
+        name: 'dataspaces',
+        summary: 'List Data Spaces for an org (API name, label, prefix)',
+        usage: 'zcc d360 dataspaces [--org <alias>] [--refresh]'
+      },
+      {
         name: 'query',
-        summary: 'Run a Data 360 SQL query',
+        summary: 'Run a Data 360 SQL query in a validated Data Space',
         usage: 'zcc d360 query --sql "<SQL>" [--org <alias>] [--dataspace <name>] [--limit 50]'
       },
       {
         name: 'graph',
-        summary: 'Query a Real-Time or Standard Data Graph',
+        summary: 'Query a Real-Time or Standard Data Graph in a validated Data Space',
         usage: 'zcc d360 graph <graphEntityName> (--id <id> | --lookup <DMO.field=val>) [--org <alias>] [--dataspace <name>] [--rt]'
       }
     ],
@@ -389,13 +475,14 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
         if (!sub || sub === 'help' || sub === '--help') {
           return {
             exitCode: 0,
-            stdout: 'Usage: zcc d360 <orgs|query|graph> [options]\n'
+            stdout: 'Usage: zcc d360 <orgs|dataspaces|query|graph> [options]\n'
           };
         }
         if (sub === 'orgs') return await runOrgsCommand(toolkit, ctx.projectId);
+        if (sub === 'dataspaces') return await runDataspacesCommand(toolkit, ctx.projectId, rest);
         if (sub === 'query') return await runQueryCommand(toolkit, ctx.projectId, rest);
         if (sub === 'graph') return await runGraphCommand(toolkit, ctx.projectId, rest);
-        return { exitCode: 1, stderr: `Unknown subcommand "${sub}". Expected orgs, query, or graph.\n` };
+        return { exitCode: 1, stderr: `Unknown subcommand "${sub}". Expected orgs, dataspaces, query, or graph.\n` };
       } catch (err) {
         return { exitCode: 1, stderr: `${formatError(err)}\n` };
       }
