@@ -94,6 +94,10 @@ export class DataspaceSelectionRequiredError extends Error {
 const SQL_POLL_MAX_ATTEMPTS = 40;
 const SQL_POLL_INTERVAL_MS = 350;
 const API_VERSIONS_WARMUP_TIMEOUT_MS = 1500;
+const CATALOG_SECTION_TIMEOUT_MS = 30_000;
+const CATALOG_DLO_TIMEOUT_MS = 15_000;
+const DATASPACE_MEMBER_PAGE_TIMEOUT_MS = 15_000;
+const DATASPACE_MEMBER_BUDGET_MS = 20_000;
 const REDACTED_TOKEN = '<REDACTED>';
 
 function redactGraphRequestPath(
@@ -1508,8 +1512,15 @@ export class D360Toolkit {
       const visitedPaths = new Set<string>();
       let nextPath: string | null = `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`;
       let sawValidPage = false;
+      const startedAt = this.now();
 
       for (let page = 0; page < MAX_DATASPACE_MEMBER_PAGES && nextPath; page++) {
+        if (this.now() - startedAt >= DATASPACE_MEMBER_BUDGET_MS) {
+          this.logger?.warn(
+            `Reached ${DATASPACE_MEMBER_BUDGET_MS}ms budget while loading Data Space members for ${orgKey}/${dataspace}; treating membership list as incomplete.`
+          );
+          return null;
+        }
         if (visitedPaths.has(nextPath)) {
           this.logger?.warn(
             `Stopped Data Space member pagination for ${orgKey}/${dataspace} due to repeated nextPageUrl; treating membership list as incomplete.`
@@ -1517,9 +1528,11 @@ export class D360Toolkit {
           return null;
         }
         visitedPaths.add(nextPath);
+        const remainingBudget = Math.max(1000, DATASPACE_MEMBER_BUDGET_MS - (this.now() - startedAt));
         const res = await this.transport.request(orgKey, {
           method: 'GET',
-          path: nextPath
+          path: nextPath,
+          timeoutMs: Math.min(DATASPACE_MEMBER_PAGE_TIMEOUT_MS, remainingBudget)
         });
         const names = parseDataSpaceMemberNames(res.data);
         if (!names) {
@@ -1624,7 +1637,8 @@ export class D360Toolkit {
     if (options.section === 'dlo') {
       const res = await this.transport.request(orgKey, {
         method: 'GET',
-        path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`
+        path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`,
+        timeoutMs: CATALOG_DLO_TIMEOUT_MS
       });
       const parsedDlos = parseDloList(res.data);
       const hasUnattributed = parsedDlos.some((entry) => entry.declaredSpaces === null);
@@ -1648,7 +1662,8 @@ export class D360Toolkit {
     if (options.section === 'ci') {
       const res = await this.transport.request(orgKey, {
         method: 'GET',
-        path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`
+        path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`,
+        timeoutMs: CATALOG_SECTION_TIMEOUT_MS
       });
       const objects = parseCalculatedInsights(res.data)
         .filter((entry) => matchesDataSpaceList(entry.declaredSpaces, scope.ds) !== false)
@@ -1660,7 +1675,8 @@ export class D360Toolkit {
     const limit = clampPositiveInt(options.limit, DMO_PAGE_SIZE, DMO_PAGE_SIZE);
     const res = await this.transport.request(orgKey, {
       method: 'GET',
-      path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`
+      path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`,
+      timeoutMs: CATALOG_SECTION_TIMEOUT_MS
     });
     const batch = parseDmoPage(res.data);
     return {

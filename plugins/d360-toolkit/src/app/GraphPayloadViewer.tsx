@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { DiffKind } from '../shared/d360-utils.ts';
 import { decodeEmbeddedJsonPayload, formatJsonPayload } from '../shared/json-payload-utils.ts';
 import { RT_PAYLOAD_LIMIT_BYTES, type DataGraphQueryResult } from '../shared/types.ts';
 import { SearchInput } from './SearchInput.tsx';
@@ -15,33 +14,9 @@ interface FlatJsonLine {
   path: string;
   value: unknown;
   isBranch: boolean;
-  diff?: DiffKind;
 }
 
-/**
- * Precompute every ancestor path prefix (split on `.` and `[`) from a diff map
- * so Diff Only filtering checks descendant changes in O(1) per visited node.
- */
-function buildDiffAncestorPaths(diffs: ReadonlyMap<string, DiffKind>): Set<string> {
-  const ancestors = new Set<string>();
-  for (const key of diffs.keys()) {
-    for (let i = 1; i < key.length; i += 1) {
-      const ch = key[i];
-      if (ch === '.' || ch === '[') {
-        ancestors.add(key.slice(0, i));
-      }
-    }
-  }
-  return ancestors;
-}
-
-function flattenPayloadForView(
-  payload: unknown,
-  diffs: Map<string, DiffKind>,
-  diffAncestors: ReadonlySet<string>,
-  diffOnly: boolean,
-  search: string
-): FlatJsonLine[] {
+function flattenPayloadForView(payload: unknown, search: string): FlatJsonLine[] {
   const lines: FlatJsonLine[] = [];
   const q = search.trim().toLowerCase();
 
@@ -49,12 +24,9 @@ function flattenPayloadForView(
     if (Array.isArray(node)) {
       node.forEach((item, idx) => {
         const p = `${path}[${idx}]`;
-        const diff = diffs.get(p);
         const isBranch = item !== null && typeof item === 'object';
-        if (!diffOnly || diff || diffAncestors.has(p)) {
-          if (!q || p.toLowerCase().includes(q) || (!isBranch && String(item).toLowerCase().includes(q)) || isBranch) {
-            lines.push({ depth, key: `[${idx}]`, path: p, value: isBranch ? '{…}' : item, isBranch, diff });
-          }
+        if (!q || p.toLowerCase().includes(q) || (!isBranch && String(item).toLowerCase().includes(q)) || isBranch) {
+          lines.push({ depth, key: `[${idx}]`, path: p, value: isBranch ? '{…}' : item, isBranch });
         }
         if (isBranch) walk(item, p, depth + 1);
       });
@@ -63,17 +35,14 @@ function flattenPayloadForView(
     if (node && typeof node === 'object') {
       for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
         const p = path ? `${path}.${k}` : k;
-        const diff = diffs.get(p);
         const isBranch = v !== null && typeof v === 'object';
-        if (diffOnly && !diff && !diffAncestors.has(p)) continue;
         if (q && !isBranch && !p.toLowerCase().includes(q) && !String(v).toLowerCase().includes(q)) continue;
         lines.push({
           depth,
           key: k,
           path: p,
           value: isBranch ? (Array.isArray(v) ? `[${v.length} items]` : '{…}') : v,
-          isBranch,
-          diff
+          isBranch
         });
         if (isBranch) walk(v, p, depth + 1);
       }
@@ -82,6 +51,23 @@ function flattenPayloadForView(
 
   walk(payload, '', 0);
   return lines;
+}
+
+/**
+ * Drop every line nested under a collapsed branch. Lines are in depth-first order,
+ * so a collapsed branch hides all following lines deeper than itself.
+ */
+function applyCollapsedBranches(lines: FlatJsonLine[], collapsed: ReadonlySet<string>): FlatJsonLine[] {
+  if (collapsed.size === 0) return lines;
+  const visible: FlatJsonLine[] = [];
+  let hiddenBelowDepth: number | null = null;
+  for (const line of lines) {
+    if (hiddenBelowDepth !== null && line.depth > hiddenBelowDepth) continue;
+    hiddenBelowDepth = null;
+    visible.push(line);
+    if (line.isBranch && collapsed.has(line.path)) hiddenBelowDepth = line.depth;
+  }
+  return visible;
 }
 
 const JSON_TOKEN_RE =
@@ -127,25 +113,20 @@ function renderHighlightedJson(formatted: string): ReactNode {
 
 export interface GraphPayloadViewerProps {
   result: DataGraphQueryResult | null;
-  diffMap: Map<string, DiffKind>;
-  watching: boolean;
-  watchRemainingSec: number;
   statusNotice: string | null;
 }
 
 export function GraphPayloadViewer({
   result,
-  diffMap,
-  watching,
-  watchRemainingSec,
   statusNotice
 }: GraphPayloadViewerProps) {
-  const [payloadView, setPayloadView] = useState<'tree' | 'diff' | 'raw'>('tree');
+  const [payloadView, setPayloadView] = useState<'tree' | 'raw'>('tree');
   const [jsonSearch, setJsonSearch] = useState('');
   const [decodeEnabled, setDecodeEnabled] = useState(false);
   const [jsonFormat, setJsonFormat] = useState<'raw' | 'beautify' | 'compact'>('raw');
   const [indentSize, setIndentSize] = useState<2 | 4>(2);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const [collapsedPaths, setCollapsedPaths] = useState<ReadonlySet<string>>(new Set());
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -167,15 +148,29 @@ export function GraphPayloadViewer({
 
   const displayPayload = decodeEnabled ? decodedInfo.value : rawActivePayload;
 
-  const diffAncestors = useMemo(() => buildDiffAncestorPaths(diffMap), [diffMap]);
-
   const flatLines = useMemo(
-    () =>
-      displayPayload !== null
-        ? flattenPayloadForView(displayPayload, diffMap, diffAncestors, payloadView === 'diff', jsonSearch)
-        : [],
-    [displayPayload, diffMap, diffAncestors, payloadView, jsonSearch]
+    () => (displayPayload !== null ? flattenPayloadForView(displayPayload, jsonSearch) : []),
+    [displayPayload, jsonSearch]
   );
+
+  // While searching, ignore collapsing so matches nested in collapsed branches stay visible.
+  const searching = jsonSearch.trim() !== '';
+  const visibleLines = useMemo(
+    () => (searching ? flatLines : applyCollapsedBranches(flatLines, collapsedPaths)),
+    [flatLines, collapsedPaths, searching]
+  );
+  const hasBranches = useMemo(() => flatLines.some((l) => l.isBranch), [flatLines]);
+
+  const toggleBranch = (path: string) => {
+    setCollapsedPaths((prev) => {
+      const next = new Set(prev);
+      if (!next.delete(path)) next.add(path);
+      return next;
+    });
+  };
+  const expandAll = () => setCollapsedPaths(new Set());
+  const collapseAll = () =>
+    setCollapsedPaths(new Set(flatLines.filter((l) => l.isBranch).map((l) => l.path)));
 
   const formattedJson = useMemo(
     () =>
@@ -221,15 +216,6 @@ export function GraphPayloadViewer({
               <span className="d360-meter-fill" style={{ width: `${sizePct}%` }} />
             </span>
           </span>
-          {watching && (
-            <span className="d360-badge d360-badge-rt">
-              WATCHING · auto-pause {Math.floor(watchRemainingSec / 60)}:
-              {String(watchRemainingSec % 60).padStart(2, '0')}
-            </span>
-          )}
-          {diffMap.size > 0 && (
-            <span className="d360-badge d360-badge-prod">{diffMap.size} live changes</span>
-          )}
           {statusNotice && <span style={{ opacity: 0.85 }}>{statusNotice}</span>}
         </div>
 
@@ -243,7 +229,7 @@ export function GraphPayloadViewer({
             style={{ width: 170 }}
           />
           <div className="d360-pills">
-            {(['tree', 'diff', 'raw'] as const).map((v) => (
+            {(['tree', 'raw'] as const).map((v) => (
               <button
                 key={v}
                 type="button"
@@ -253,12 +239,36 @@ export function GraphPayloadViewer({
                   if (v === 'raw') setJsonFormat('raw');
                 }}
               >
-                {v === 'tree' ? 'JSON Tree' : v === 'diff' ? 'Diff Only' : 'Raw JSON'}
+                {v === 'tree' ? 'JSON Tree' : 'Raw JSON'}
               </button>
             ))}
           </div>
 
           <span className="d360-toolbar-divider" aria-hidden="true" />
+
+          {payloadView !== 'raw' && (
+            <>
+              <button
+                type="button"
+                className="d360-pill"
+                disabled={!result || !hasBranches}
+                title="Expand all nodes in the JSON tree"
+                onClick={expandAll}
+              >
+                Expand all
+              </button>
+              <button
+                type="button"
+                className="d360-pill"
+                disabled={!result || !hasBranches}
+                title="Collapse all nodes in the JSON tree"
+                onClick={collapseAll}
+              >
+                Collapse all
+              </button>
+              <span className="d360-toolbar-divider" aria-hidden="true" />
+            </>
+          )}
 
           <button
             type="button"
@@ -335,8 +345,7 @@ export function GraphPayloadViewer({
       <div className="d360-payload">
         {!result ? (
           <div className="d360-empty">
-            Enter a lookup key or Primary Key ID and click <strong>Fetch Graph</strong> (or{' '}
-            <strong>Live Watch</strong> for Real-Time streaming inspection).
+            Enter a lookup key or Primary Key ID and click <strong>Fetch Graph</strong>.
           </div>
         ) : payloadView === 'raw' ? (
           <pre
@@ -347,28 +356,36 @@ export function GraphPayloadViewer({
             {renderedRawJson}
           </pre>
         ) : flatLines.length === 0 ? (
-          <div className="d360-empty">
-            {payloadView === 'diff'
-              ? 'No changes detected yet between polls.'
-              : 'No payload fields matched your filter.'}
-          </div>
+          <div className="d360-empty">No payload fields matched your filter.</div>
         ) : (
-          flatLines.map((line) => (
-            <div
-              key={line.path}
-              className={`d360-json-line ${line.diff ?? ''}`}
-              style={{ paddingLeft: line.depth * 16 + 6 }}
-            >
-              <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
-              <span style={{ opacity: 0.6 }}>:</span>
-              <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
-              {line.diff && (
-                <span className={`d360-badge ${line.diff === 'added' ? 'd360-badge-rt' : 'd360-badge-prod'}`}>
-                  {line.diff}
-                </span>
-              )}
-            </div>
-          ))
+          visibleLines.map((line) => {
+            const collapsed = line.isBranch && !searching && collapsedPaths.has(line.path);
+            return (
+              <div
+                key={line.path}
+                className="d360-json-line"
+                style={{ paddingLeft: line.depth * 16 + 6 }}
+              >
+                {line.isBranch ? (
+                  <button
+                    type="button"
+                    className="d360-json-caret"
+                    aria-expanded={!collapsed}
+                    aria-label={`${collapsed ? 'Expand' : 'Collapse'} ${line.path}`}
+                    disabled={searching}
+                    onClick={() => toggleBranch(line.path)}
+                  >
+                    {collapsed ? '▸' : '▾'}
+                  </button>
+                ) : (
+                  <span className="d360-json-caret" aria-hidden="true" />
+                )}
+                <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
+                <span style={{ opacity: 0.6 }}>:</span>
+                <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
+              </div>
+            );
+          })
         )}
       </div>
     </>

@@ -3,6 +3,13 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DataGraphView, GRAPH_TYPE_OVERRIDES_STORAGE_KEY } from '../app/DataGraphView.tsx';
 import { GraphPayloadViewer } from '../app/GraphPayloadViewer.tsx';
+import {
+  createDefaultGraphViewState,
+  loadGraphViewState,
+  MAX_GRAPH_VIEW_STATE_ENTRIES,
+  resetGraphViewStateStore,
+  saveGraphViewState
+} from '../app/graphViewStateStore.ts';
 import { decodeEmbeddedJsonPayload, decodeHtmlEntities, formatJsonPayload } from '../shared/json-payload-utils.ts';
 import {
   RT_PAYLOAD_LIMIT_BYTES,
@@ -208,6 +215,7 @@ describe('json-payload-utils', () => {
 describe('DataGraphView UX improvements', () => {
   beforeEach(() => {
     vi.stubGlobal('localStorage', createMemoryStorage());
+    resetGraphViewStateStore();
   });
 
   afterEach(() => {
@@ -559,7 +567,7 @@ describe('DataGraphView UX improvements', () => {
     expect(onWorkbenchChanged).toHaveBeenCalled();
   });
 
-  it('shows Copy failed instead of Copied when clipboard copy fails and filters nested Diff Only ancestors', async () => {
+  it('shows Copy failed instead of Copied when clipboard copy fails', async () => {
     const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked'));
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -588,9 +596,6 @@ describe('DataGraphView UX improvements', () => {
     render(
       <GraphPayloadViewer
         result={queryResult}
-        diffMap={new Map([['profile.items[0].score', 'changed']])}
-        watching={false}
-        watchRemainingSec={0}
         statusNotice={null}
       />
     );
@@ -599,14 +604,44 @@ describe('DataGraphView UX improvements', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy JSON result' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy JSON result' }).textContent).toBe('Copy failed'));
     expect(screen.queryByText('Copied')).toBeNull();
+  });
 
-    // Diff Only keeps ancestor nodes for profile.items[0].score and hides unrelated branches
-    fireEvent.click(screen.getByRole('button', { name: 'Diff Only' }));
-    expect(screen.getByText('profile')).toBeTruthy();
-    expect(screen.getByText('items')).toBeTruthy();
+  it('expands and collapses JSON tree nodes individually and all at once, ignoring collapse while searching', () => {
+    const queryResult = makeQueryResult({
+      graphEntityName: 'Unified_Profile_RT',
+      records: [{ profile: { items: [{ score: 25 }], name: 'Ann' }, tier: 'gold' }]
+    });
+
+    render(
+      <GraphPayloadViewer
+        result={queryResult}
+        statusNotice={null}
+      />
+    );
+
+    // Expanded by default
     expect(screen.getByText('score')).toBeTruthy();
-    expect(screen.queryByText('unchanged')).toBeNull();
-    expect(screen.queryByText('label')).toBeNull();
+
+    // Collapse a single node: its descendants disappear, siblings stay
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse profile' }));
+    expect(screen.queryByText('items')).toBeNull();
+    expect(screen.queryByText('score')).toBeNull();
+    expect(screen.getByText('tier')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Expand profile' }).getAttribute('aria-expanded')).toBe('false');
+
+    // Expand all restores everything
+    fireEvent.click(screen.getByRole('button', { name: 'Expand all' }));
+    expect(screen.getByText('score')).toBeTruthy();
+
+    // Collapse all leaves only top-level lines
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse all' }));
+    expect(screen.getByText('profile')).toBeTruthy();
+    expect(screen.queryByText('items')).toBeNull();
+    expect(screen.queryByText('score')).toBeNull();
+
+    // Searching shows matches even inside collapsed branches
+    fireEvent.change(screen.getByLabelText('Search Data Graph payload'), { target: { value: 'score' } });
+    expect(screen.getByText('score')).toBeTruthy();
   });
 
   it('opens the resizable Data Graph History drawer, supports All spaces, Copy Path without switching, cross-space reload, and records manual Fetch Graph', async () => {
@@ -943,5 +978,124 @@ describe('DataGraphView UX improvements', () => {
         noCache: false
       })
     );
+  });
+
+  it('restores the last-used inputs and result after the view is unmounted and re-opened', async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Account_360_Std',
+        graphType: 'standard',
+        records: [{ id: 'acc_remembered' }]
+      })
+    );
+    const renderView = (projectId = 'proj-1', dataspace = 'default') => (
+      <DataGraphView
+        projectId={projectId}
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace={dataspace}
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const first = render(renderView());
+    fireEvent.click(screen.getByText('Account_360_Std'));
+    fireEvent.change(screen.getByPlaceholderText(/^fields=/), { target: { value: 'fields=[Account.Id]' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() => expect(screen.getAllByText(/acc_remembered/).length).toBeGreaterThan(0));
+    first.unmount();
+
+    // Re-opening the view for the same project/org/Data Space restores everything.
+    const second = render(renderView());
+    expect((screen.getByPlaceholderText(/^fields=/) as HTMLInputElement).value).toBe('fields=[Account.Id]');
+    expect(screen.getAllByText(/acc_remembered/).length).toBeGreaterThan(0);
+    expect(rpcCall).toHaveBeenCalledTimes(1);
+    second.unmount();
+
+    // A different project starts clean.
+    render(renderView('proj-2'));
+    expect((screen.getByPlaceholderText(/^fields=/) as HTMLInputElement).value).toBe('');
+    expect(screen.queryByText(/acc_remembered/)).toBeNull();
+  });
+
+  it('resets all explorer fields and isolates snapshots when projectId changes on a mounted DataGraphView', async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Account_360_Std',
+        records: [{ id: 'acc_proj_1' }]
+      })
+    );
+
+    const graphs = makeSampleGraphs();
+    const makeProps = (projectId: string) => (
+      <DataGraphView
+        projectId={projectId}
+        orgKey="d360-uat"
+        orgAliases={[]}
+        isProdOrg={false}
+        apiVersion="v65.0"
+        dataspace="default"
+        graphs={graphs}
+        graphsLoading={false}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const view = render(makeProps('proj-1'));
+    fireEvent.click(screen.getByText('Account_360_Std'));
+    fireEvent.change(screen.getByPlaceholderText(/^fields=/), { target: { value: 'fields=[Account.Id]' } });
+    fireEvent.change(screen.getByPlaceholderText(/^filters=/), { target: { value: 'filters=[Account.Active=true]' } });
+    fireEvent.click(screen.getByLabelText(/live=true/i));
+    fireEvent.click(screen.getByLabelText(/noCache=true/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() => expect(screen.getAllByText(/acc_proj_1/).length).toBeGreaterThan(0));
+
+    // Switch projectId while staying mounted on the same org and Data Space
+    view.rerender(makeProps('proj-2'));
+    expect((screen.getByPlaceholderText(/^fields=/) as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText(/^filters=/) as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText(/live=true/i) as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText(/noCache=true/i) as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByText(/acc_proj_1/)).toBeNull();
+
+    // Edit proj-2 and switch back to proj-1 -> proj-1 snapshot is intact and restored
+    fireEvent.change(screen.getByPlaceholderText(/^fields=/), { target: { value: 'fields=[Proj2.Name]' } });
+    view.rerender(makeProps('proj-1'));
+    expect((screen.getByPlaceholderText(/^fields=/) as HTMLInputElement).value).toBe('fields=[Account.Id]');
+    expect((screen.getByPlaceholderText(/^filters=/) as HTMLInputElement).value).toBe('filters=[Account.Active=true]');
+    expect((screen.getByLabelText(/live=true/i) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText(/noCache=true/i) as HTMLInputElement).checked).toBe(true);
+    expect(screen.getAllByText(/acc_proj_1/).length).toBeGreaterThan(0);
+
+    // Switch back to proj-2 -> proj-2 snapshot was saved under proj-2's key
+    view.rerender(makeProps('proj-2'));
+    expect((screen.getByPlaceholderText(/^fields=/) as HTMLInputElement).value).toBe('fields=[Proj2.Name]');
+  });
+
+  it('caps graphViewStateStore with LRU eviction', () => {
+    for (let i = 0; i < MAX_GRAPH_VIEW_STATE_ENTRIES; i += 1) {
+      saveGraphViewState(`key-${i}`, { ...createDefaultGraphViewState(), fieldsProj: `f-${i}` });
+    }
+    // Touch key-0 so key-1 becomes the least recently used entry
+    expect(loadGraphViewState('key-0')?.fieldsProj).toBe('f-0');
+
+    saveGraphViewState('key-overflow', { ...createDefaultGraphViewState(), fieldsProj: 'f-overflow' });
+    expect(loadGraphViewState('key-0')?.fieldsProj).toBe('f-0');
+    expect(loadGraphViewState('key-1')).toBeUndefined();
+    expect(loadGraphViewState('key-overflow')?.fieldsProj).toBe('f-overflow');
   });
 });

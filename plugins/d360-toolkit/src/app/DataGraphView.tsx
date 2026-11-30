@@ -1,12 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import {
-  buildDataGraphQueryPath,
-  diffJsonSnapshots,
-  type DiffKind
-} from '../shared/d360-utils.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { buildDataGraphQueryPath } from '../shared/d360-utils.ts';
 import {
   DEFAULT_DATASPACE,
-  WATCH_AUTO_PAUSE_MS,
   type D360ObjectSummary,
   type DataGraphHistoryRecord,
   type DataGraphLookupKey,
@@ -20,6 +15,13 @@ import {
 import { GraphHistoryDrawer } from './GraphHistoryDrawer.tsx';
 import { GraphPayloadViewer } from './GraphPayloadViewer.tsx';
 import { buildSuggestedPresetName, GraphPresetsBar } from './GraphPresetsBar.tsx';
+import {
+  createDefaultGraphViewState,
+  graphViewStateKey,
+  loadGraphViewState,
+  saveGraphViewState,
+  type GraphViewState
+} from './graphViewStateStore.ts';
 import { buildGraphLookupCatalog, LookupKeyRow } from './LookupKeyCombo.tsx';
 import { ResizeHandle } from './ResizeHandle.tsx';
 import {
@@ -151,47 +153,37 @@ export function DataGraphView(props: DataGraphViewProps) {
   const setSidebarWidth = props.onSidebarWidthChange ?? setLocalSidebarWidth;
   const workspaceRef = useRef<HTMLDivElement | null>(null);
 
+  const contextKey = `${orgKey ?? ''}::${dataspace}`;
+  const stateKey = graphViewStateKey(projectId, contextKey);
+  // Restore the last-used inputs/result for this project + org + Data Space (kept until app reload).
+  const [savedState] = useState(() => loadGraphViewState(stateKey));
+
   const [typeOverrides, setTypeOverrides] = useState<Record<string, DataGraphType>>(() => readGraphTypeOverrides());
-  const [typeFilter, setTypeFilter] = useState<'all' | 'real-time' | 'standard'>('all');
-  const [selectedName, setSelectedName] = useState<string>('');
-  const [mode, setMode] = useState<'lookup' | 'id'>('lookup');
-  const [recordId, setRecordId] = useState('');
-  const [lookupKeys, setLookupKeys] = useState<DataGraphLookupKey[]>([{ fieldPath: '', value: '' }]);
-  const [fieldsProj, setFieldsProj] = useState('');
-  const [filtersProj, setFiltersProj] = useState('');
-  const [live, setLive] = useState(false);
-  const [noCache, setNoCache] = useState(false);
-  const [presetName, setPresetName] = useState('');
-  const [activePresetId, setActivePresetId] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<'all' | 'real-time' | 'standard'>(savedState?.typeFilter ?? 'all');
+  const [selectedName, setSelectedName] = useState<string>(savedState?.selectedName ?? '');
+  const [mode, setMode] = useState<'lookup' | 'id'>(savedState?.mode ?? 'lookup');
+  const [recordId, setRecordId] = useState(savedState?.recordId ?? '');
+  const [lookupKeys, setLookupKeys] = useState<DataGraphLookupKey[]>(
+    savedState?.lookupKeys ?? [{ fieldPath: '', value: '' }]
+  );
+  const [fieldsProj, setFieldsProj] = useState(savedState?.fieldsProj ?? '');
+  const [filtersProj, setFiltersProj] = useState(savedState?.filtersProj ?? '');
+  const [live, setLive] = useState(savedState?.live ?? false);
+  const [noCache, setNoCache] = useState(savedState?.noCache ?? false);
+  const [presetName, setPresetName] = useState(savedState?.presetName ?? '');
+  const [activePresetId, setActivePresetId] = useState<string | null>(savedState?.activePresetId ?? null);
   const [showAllSpacePresets, setShowAllSpacePresets] = useState(false);
 
   const [fetching, setFetching] = useState(false);
-  const [result, setResult] = useState<DataGraphQueryResult | null>(null);
-  const [diffMap, setDiffMap] = useState<Map<string, DiffKind>>(new Map());
+  const [result, setResult] = useState<DataGraphQueryResult | null>(savedState?.result ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  const [watching, setWatching] = useState(false);
-  const [watchIntervalMs, setWatchIntervalMs] = useState(2000);
-  const [watchRemainingSec, setWatchRemainingSec] = useState(WATCH_AUTO_PAUSE_MS / 1000);
-
-  const prevRecordsRef = useRef<unknown>(undefined);
-  const watchTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const fetchInFlightRef = useRef(false);
-  const executeFetchRef = useRef<((computeDiff: boolean) => Promise<void>) | null>(null);
-  const watchDeadlineRef = useRef<number>(0);
   const pendingPresetRef = useRef<DataGraphPresetRecord | null>(null);
 
-  const contextKey = `${orgKey ?? ''}::${dataspace}`;
-  const activeContextRef = useRef(contextKey);
-  activeContextRef.current = contextKey;
-
-  const stopWatch = useCallback(() => {
-    if (watchTimerRef.current) {
-      clearInterval(watchTimerRef.current);
-      watchTimerRef.current = null;
-    }
-    setWatching(false);
-  }, []);
+  const stateOwnerKeyRef = useRef(stateKey);
+  const activeStateKeyRef = useRef(stateKey);
+  activeStateKeyRef.current = stateKey;
 
   const applyPresetValues = (p: DataGraphPresetRecord) => {
     setSelectedName(p.graphEntityName);
@@ -207,9 +199,23 @@ export function DataGraphView(props: DataGraphViewProps) {
     setStatusNotice(`Loaded preset "${p.name}".`);
   };
 
+  const applySavedState = (saved: GraphViewState) => {
+    setTypeFilter(saved.typeFilter);
+    setSelectedName(saved.selectedName);
+    setMode(saved.mode);
+    setRecordId(saved.recordId);
+    setLookupKeys(saved.lookupKeys);
+    setFieldsProj(saved.fieldsProj);
+    setFiltersProj(saved.filtersProj);
+    setLive(saved.live);
+    setNoCache(saved.noCache);
+    setPresetName(saved.presetName);
+    setActivePresetId(saved.activePresetId);
+    setResult(saved.result);
+  };
+
   const applyMatchedHistoryValues = useCallback(
     (h: DataGraphHistoryRecord, matchedGraph: DataGraphSummary) => {
-      stopWatch();
       if (matchedGraph.type !== h.graphType) {
         const overrideKey = `${contextKey}::${matchedGraph.apiName}`;
         setTypeOverrides((prev) => {
@@ -230,37 +236,49 @@ export function DataGraphView(props: DataGraphViewProps) {
       setPresetName('');
       setStatusNotice(`Loaded history query for "${matchedGraph.entityName}".`);
     },
-    [contextKey, stopWatch]
+    [contextKey]
   );
 
-  // Stop Live Watch and reset selected graph / payload when switching org or Data Space.
-  const prevContextRef = useRef(contextKey);
+  // Reset or restore explorer state when switching project, org, or Data Space.
+  const prevStateKeyRef = useRef(stateKey);
   useEffect(() => {
-    if (prevContextRef.current !== contextKey) {
-      prevContextRef.current = contextKey;
-      const wasWatching = Boolean(watchTimerRef.current);
-      stopWatch();
+    if (prevStateKeyRef.current !== stateKey) {
+      prevStateKeyRef.current = stateKey;
       fetchInFlightRef.current = false;
       setFetching(false);
-      setResult(null);
-      setDiffMap(new Map());
-      prevRecordsRef.current = undefined;
-      if (wasWatching) {
-        setStatusNotice(`Live Watch stopped after switching to Data Space "${dataspace}".`);
-      } else {
-        setStatusNotice(null);
-      }
+      setStatusNotice(null);
       const pendingPreset = pendingPresetRef.current;
       pendingPresetRef.current = null;
       if (pendingPreset && (pendingPreset.dataspace || DEFAULT_DATASPACE) === dataspace) {
+        applySavedState(createDefaultGraphViewState());
         applyPresetValues(pendingPreset);
       } else {
-        setSelectedName('');
-        setActivePresetId(null);
-        setLookupKeys([{ fieldPath: '', value: '' }]);
+        const restored = loadGraphViewState(stateKey);
+        applySavedState(restored ?? createDefaultGraphViewState());
       }
+      stateOwnerKeyRef.current = stateKey;
     }
-  }, [contextKey, dataspace, stopWatch]);
+  }, [stateKey, dataspace]);
+
+  // Persist the explorer state so it survives leaving and re-entering the view.
+  // Depends on state only (not contextKey): during a context switch the state still
+  // belongs to the previous context until the restore above has been applied.
+  useEffect(() => {
+    saveGraphViewState(stateOwnerKeyRef.current, {
+      typeFilter,
+      selectedName,
+      mode,
+      recordId,
+      lookupKeys,
+      fieldsProj,
+      filtersProj,
+      live,
+      noCache,
+      presetName,
+      activePresetId,
+      result
+    });
+  }, [typeFilter, selectedName, mode, recordId, lookupKeys, fieldsProj, filtersProj, live, noCache, presetName, activePresetId, result]);
 
   const resolvedGraphs = useMemo(
     () =>
@@ -328,12 +346,6 @@ export function DataGraphView(props: DataGraphViewProps) {
     }
   }, [selectedGraph]);
 
-  useEffect(() => {
-    return () => {
-      if (watchTimerRef.current) clearInterval(watchTimerRef.current);
-    };
-  }, []);
-
   const handleMarkGraphType = (graph: DataGraphSummary, nextType: DataGraphType) => {
     const overrideKey = `${contextKey}::${graph.apiName}`;
     setTypeOverrides((prev) => {
@@ -382,18 +394,16 @@ export function DataGraphView(props: DataGraphViewProps) {
     }
   }, [selectedGraph, apiVersion, dataspace, mode, recordId, lookupKeys, fieldsProj, filtersProj, live, noCache]);
 
-  const executeFetch = async (computeDiff: boolean) => {
+  const executeFetch = async () => {
     if (!orgKey || !selectedGraph || fetchInFlightRef.current) return;
     if (
       live &&
       isProdOrg &&
-      !computeDiff &&
       !confirmProdAction('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on a Prod org. Continue?')
     ) {
       return;
     }
-    const fetchContext = `${orgKey}::${dataspace}`;
-    const shouldRecordHistory = !computeDiff;
+    const fetchStateKey = stateKey;
     fetchInFlightRef.current = true;
     setFetching(true);
     onError(null);
@@ -401,7 +411,7 @@ export function DataGraphView(props: DataGraphViewProps) {
       const res = await rpcCall<DataGraphQueryResult>('graphs.query', {
         orgKey,
         projectId,
-        recordHistory: shouldRecordHistory,
+        recordHistory: true,
         graphEntityName: selectedGraph.entityName,
         graphType: selectedGraph.type,
         dataspace,
@@ -413,79 +423,19 @@ export function DataGraphView(props: DataGraphViewProps) {
         live,
         noCache
       });
-      if (activeContextRef.current !== fetchContext) return;
-      const nextPayload = res.records.length === 1 ? res.records[0] : res.records;
-      if (computeDiff && prevRecordsRef.current !== undefined) {
-        setDiffMap(diffJsonSnapshots(prevRecordsRef.current, nextPayload));
-      } else if (!computeDiff) {
-        setDiffMap(new Map());
-      }
-      prevRecordsRef.current = nextPayload;
+      if (activeStateKeyRef.current !== fetchStateKey) return;
       setResult(res);
-      if (shouldRecordHistory) {
-        onWorkbenchChanged();
-      }
+      onWorkbenchChanged();
     } catch (err) {
-      if (activeContextRef.current !== fetchContext) return;
+      if (activeStateKeyRef.current !== fetchStateKey) return;
       onError(err instanceof Error ? err.message : String(err));
-      stopWatch();
-      if (shouldRecordHistory) {
-        onWorkbenchChanged();
-      }
+      onWorkbenchChanged();
     } finally {
-      if (activeContextRef.current === fetchContext) {
+      if (activeStateKeyRef.current === fetchStateKey) {
         fetchInFlightRef.current = false;
         setFetching(false);
       }
     }
-  };
-
-  useLayoutEffect(() => {
-    executeFetchRef.current = executeFetch;
-  });
-
-  const toggleWatch = () => {
-    if (watching) {
-      stopWatch();
-      setStatusNotice('Live Watch paused.');
-      return;
-    }
-    if (!orgKey || !selectedGraph) return;
-    if (
-      live &&
-      isProdOrg &&
-      !confirmProdAction('live=true bypasses the materialized Data Graph and consumes extra Data 360 credits on every poll in a Prod org. Start Live Watch anyway?')
-    ) {
-      return;
-    }
-    watchDeadlineRef.current = Date.now() + WATCH_AUTO_PAUSE_MS;
-    setWatchRemainingSec(Math.round(WATCH_AUTO_PAUSE_MS / 1000));
-    setWatching(true);
-    setStatusNotice(`Watching ${selectedGraph.entityName} in ${dataspace} every ${watchIntervalMs / 1000}s (auto-pauses after 5m).`);
-
-    watchTimerRef.current = setInterval(() => {
-      const remaining = Math.max(0, Math.round((watchDeadlineRef.current - Date.now()) / 1000));
-      setWatchRemainingSec(remaining);
-      if (remaining <= 0) {
-        stopWatch();
-        setStatusNotice('Live Watch auto-paused after 5 minutes to protect API limits.');
-        return;
-      }
-      void executeFetchRef.current?.(true);
-    }, watchIntervalMs);
-    void executeFetch(true);
-  };
-
-  const handleToggleLive = (checked: boolean) => {
-    if (
-      checked &&
-      watching &&
-      isProdOrg &&
-      !confirmProdAction('Enabling live=true while Live Watch is active consumes extra Data 360 credits on every poll in a Prod org. Enable anyway?')
-    ) {
-      return;
-    }
-    setLive(checked);
   };
 
   const handleRefreshGraph = async () => {
@@ -632,7 +582,6 @@ export function DataGraphView(props: DataGraphViewProps) {
                 key={g.apiName}
                 className={`d360-dg-card ${selectedGraph?.entityName === g.entityName ? 'selected' : ''}`}
                 onClick={() => {
-                  stopWatch();
                   setSelectedName(g.entityName);
                   if (g.entityName !== selectedGraph?.entityName) {
                     setActivePresetId(null);
@@ -701,7 +650,7 @@ export function DataGraphView(props: DataGraphViewProps) {
         onReset={() => setSidebarWidth(DEFAULT_SIDEBAR_WIDTH)}
       />
 
-      {/* Builder + Live Watch Viewer */}
+      {/* Builder + Payload Viewer */}
       <div className="d360-main">
         <div className="d360-dg-builder">
           <div className="d360-row-between" style={{ flexWrap: 'wrap' }}>
@@ -757,30 +706,10 @@ export function DataGraphView(props: DataGraphViewProps) {
                 type="button"
                 className="d360-btn d360-btn-primary"
                 disabled={!selectedGraph || !orgKey || fetching}
-                onClick={() => void executeFetch(false)}
+                onClick={() => void executeFetch()}
               >
                 {fetching ? 'Fetching…' : 'Fetch Graph'}
               </button>
-              <button
-                type="button"
-                className={`d360-btn ${watching ? 'd360-btn-danger' : 'd360-btn-rt'}`}
-                disabled={!selectedGraph || !orgKey}
-                onClick={toggleWatch}
-              >
-                {watching ? '⏸ Pause Watch' : `◉ Live Watch (${watchIntervalMs / 1000}s)`}
-              </button>
-              <select
-                className="d360-input"
-                aria-label="Watch polling interval"
-                value={watchIntervalMs}
-                disabled={watching}
-                onChange={(e) => setWatchIntervalMs(Number(e.target.value))}
-              >
-                <option value={2000}>2s</option>
-                <option value={5000}>5s</option>
-                <option value={10000}>10s</option>
-                <option value={30000}>30s</option>
-              </select>
               <button
                 type="button"
                 className="d360-btn"
@@ -871,7 +800,7 @@ export function DataGraphView(props: DataGraphViewProps) {
               <input
                 type="checkbox"
                 checked={live}
-                onChange={(e) => handleToggleLive(e.target.checked)}
+                onChange={(e) => setLive(e.target.checked)}
               />
               <span>
                 <code>live=true</code> (higher credit cost)
@@ -906,9 +835,6 @@ export function DataGraphView(props: DataGraphViewProps) {
 
         <GraphPayloadViewer
           result={result}
-          diffMap={diffMap}
-          watching={watching}
-          watchRemainingSec={watchRemainingSec}
           statusNotice={statusNotice}
         />
       </div>

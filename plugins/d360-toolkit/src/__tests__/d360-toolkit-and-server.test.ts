@@ -1214,7 +1214,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       noCache: true
     });
 
-    // 2. Live Watch tick with recordHistory=false does NOT add a history entry
+    // 2. Query with recordHistory=false does NOT add a history entry
     await host.callRpc('graphs.query', {
       projectId: 'proj-gh',
       recordHistory: false,

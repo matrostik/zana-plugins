@@ -46,6 +46,8 @@ vi.mock('../app/SqlEditor.tsx', () => ({
 }));
 
 import { D360ProjectTab } from '../app/D360ProjectTab.tsx';
+import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
+import { loadCatalogIncremental } from '../app/loadCatalogIncremental.ts';
 import { ensureStylesInjected, STYLE_ELEMENT_ID } from '../app/injectStyles.ts';
 import { MIN_RESULT_COL_WIDTH } from '../app/SqlResultsTable.tsx';
 import {
@@ -252,6 +254,7 @@ describe('D360 Toolkit UX improvements', () => {
 
   beforeEach(() => {
     mockContext = { projectId: 'proj-1', threadId: null };
+    resetGraphViewStateStore();
     mockRpcCall.mockReset();
     mockRpcCall.mockImplementation(createDefaultRpcMock());
     memoryStorage = createMemoryStorage();
@@ -1130,5 +1133,258 @@ describe('D360 Toolkit UX improvements', () => {
     // Focusing inactive org's picker triggers lazy discovery
     fireEvent.focus(screen.getByLabelText('API version for d360-uat'));
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('orgs.apiVersions', { orgKey: 'd360-uat' }));
+  });
+
+  it('skips dmo-page on default cold catalog load so loading clears and caches once metadata, DLOs, and CIs finish', async () => {
+    const fallback = createDefaultRpcMock();
+    const requestedSections: string[] = [];
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'catalog.getCached') return null;
+      if (method === 'catalog.loadSection') {
+        const section = String(args?.section ?? '');
+        requestedSections.push(section);
+        if (section === 'metadata') {
+          return {
+            orgKey: 'd360-prod',
+            dataspace: 'default',
+            section: 'metadata',
+            objects: [
+              {
+                name: 'ssot__Individual__dlm',
+                displayName: 'Individual',
+                kind: 'dmo',
+                mapped: true,
+                fields: [{ name: 'ssot__Id__c', type: 'TEXT', isPrimaryKey: true }]
+              }
+            ]
+          } satisfies CatalogSectionResult;
+        }
+        return { orgKey: 'd360-prod', dataspace: 'default', section, objects: [], hasMore: false };
+      }
+      if (method === 'catalog.saveCache') {
+        return {
+          orgKey: String(args?.orgKey),
+          dataspace: String(args?.dataspace),
+          cachedAt: 2000,
+          includesUnmappedDmos: Boolean(args?.includesUnmappedDmos),
+          objects: (args?.objects ?? []) as SchemaCatalog['objects']
+        } satisfies SchemaCatalog;
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('catalog.saveCache', expect.any(Object)));
+    expect(requestedSections).not.toContain('dmo-page');
+    expect(requestedSections.sort()).toEqual(['ci', 'dlo', 'metadata']);
+    expect(screen.queryByText(/Loading DMOs/i)).toBeNull();
+    expect(screen.getByRole('button', { name: /Refresh$/i })).toBeTruthy();
+  });
+
+  it('shows loading rings during initial workbench load and Data Space discovery', async () => {
+    const fallback = createDefaultRpcMock();
+    let resolveWorkbench!: (value: unknown) => void;
+    let resolveDataspaces!: (value: unknown) => void;
+
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'workbench.load') {
+        return new Promise((resolve) => {
+          resolveWorkbench = resolve;
+        });
+      }
+      if (method === 'dataspaces.list') {
+        return new Promise((resolve) => {
+          resolveDataspaces = resolve;
+        });
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+
+    // Initial workbench hydration shows a spinner instead of flashing an empty state
+    const wbLoading = await screen.findByTestId('d360-workbench-loading');
+    expect(wbLoading.querySelector('.d360-spinner')).toBeTruthy();
+
+    await waitFor(() => expect(resolveWorkbench).toBeTypeOf('function'));
+    await act(async () => {
+      resolveWorkbench(await fallback('workbench.load', { projectId: 'proj-1' }));
+    });
+
+    // Data Space discovery gate and toolbar Space control both display a loading ring
+    const dsLoading = await screen.findByTestId('d360-dataspace-loading');
+    expect(dsLoading.querySelector('.d360-spinner')).toBeTruthy();
+    const refreshSpacesBtn = screen.getByRole('button', { name: 'Refresh Data Spaces' });
+    expect(refreshSpacesBtn.querySelector('.d360-spinner')).toBeTruthy();
+
+    await waitFor(() => expect(resolveDataspaces).toBeTypeOf('function'));
+    await act(async () => {
+      resolveDataspaces(await fallback('dataspaces.list', { orgKey: 'd360-prod' }));
+    });
+
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(screen.queryByTestId('d360-dataspace-loading')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Refresh Data Spaces' }).querySelector('.d360-spinner')).toBeNull();
+  });
+
+  it('unblocks UI after grace window when DLO hangs and CI fails, marks partial, and skips cache persistence', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let rejectLateDlo!: (err: Error) => void;
+    const updates: Array<{
+      count: number;
+      loading: boolean;
+      pendingLabels: string[];
+      partial?: boolean;
+      failedLabels?: string[];
+    }> = [];
+    let savedToCache = false;
+
+    const rpcCall = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'catalog.getCached') return null;
+      if (method === 'catalog.loadSection') {
+        if (args?.section === 'dlo') {
+          return new Promise<CatalogSectionResult>((_resolve, reject) => {
+            rejectLateDlo = reject;
+          });
+        }
+        if (args?.section === 'ci') {
+          throw new Error('400 Bad Request: batchSize exceeds maximum');
+        }
+        if (args?.section === 'metadata') {
+          return {
+            orgKey: 'd360-prod',
+            dataspace: 'US1_Market',
+            section: 'metadata',
+            objects: [
+              { name: 'US1_Individual__dlm', displayName: 'Individual', kind: 'dmo', mapped: true, fields: [] },
+              { name: 'US1_Events__dll', displayName: 'Events', kind: 'dlo', mapped: true, fields: [] }
+            ]
+          } satisfies CatalogSectionResult;
+        }
+        return { orgKey: 'd360-prod', dataspace: 'US1_Market', section: args?.section, objects: [] };
+      }
+      if (method === 'catalog.saveCache') {
+        savedToCache = true;
+        return {
+          orgKey: String(args?.orgKey),
+          dataspace: String(args?.dataspace),
+          cachedAt: 2000,
+          includesUnmappedDmos: Boolean(args?.includesUnmappedDmos),
+          objects: (args?.objects ?? []) as SchemaCatalog['objects']
+        } satisfies SchemaCatalog;
+      }
+      return null;
+    });
+
+    await loadCatalogIncremental({
+      orgKey: 'd360-prod',
+      dataspace: 'US1_Market',
+      refresh: false,
+      includeUnmappedDmos: false,
+      dloGraceMs: 25,
+      rpcCall: rpcCall as never,
+      isCurrent: () => true,
+      onUpdate: (catalog, progress) => {
+        updates.push({
+          count: catalog.objects.length,
+          loading: progress.loading,
+          pendingLabels: progress.pendingLabels,
+          partial: progress.partial,
+          failedLabels: progress.failedLabels
+        });
+      }
+    });
+
+    expect(savedToCache).toBe(false);
+    const last = updates[updates.length - 1];
+    expect(last).toEqual({
+      count: 2,
+      loading: false,
+      pendingLabels: [],
+      partial: true,
+      failedLabels: ['CIs', 'DLOs']
+    });
+
+    // Late DLO rejection after grace window must not emit stale updates or throw
+    const updateCountBeforeLateReject = updates.length;
+    rejectLateDlo(new Error('late timeout'));
+    await Promise.resolve();
+    expect(updates.length).toBe(updateCountBeforeLateReject);
+    warnSpy.mockRestore();
+  });
+
+  it('reconciles resolved unattributed DLOs even when CI hangs past the grace window', async () => {
+    const catalogs: SchemaCatalog[] = [];
+    const progresses: Array<{ loading: boolean; partial?: boolean; failedLabels?: string[] }> = [];
+    let savedToCache = false;
+
+    const rpcCall = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'catalog.getCached') return null;
+      if (method === 'catalog.loadSection') {
+        if (args?.section === 'dlo') {
+          return {
+            orgKey: 'd360-prod',
+            dataspace: 'US1_Market',
+            section: 'dlo',
+            objects: [],
+            unattributedObjects: [
+              {
+                name: 'US1_Orders__dll',
+                displayName: 'Orders DLO (enriched)',
+                kind: 'dlo',
+                mapped: true,
+                fields: [{ name: 'order_id__c', type: 'TEXT' }]
+              }
+            ]
+          } satisfies CatalogSectionResult;
+        }
+        if (args?.section === 'ci') {
+          return new Promise<CatalogSectionResult>(() => {});
+        }
+        if (args?.section === 'metadata') {
+          return {
+            orgKey: 'd360-prod',
+            dataspace: 'US1_Market',
+            section: 'metadata',
+            objects: [
+              { name: 'US1_Orders__dll', displayName: 'Orders', kind: 'dmo', mapped: true, fields: [] }
+            ]
+          } satisfies CatalogSectionResult;
+        }
+        return { orgKey: 'd360-prod', dataspace: 'US1_Market', section: args?.section, objects: [] };
+      }
+      if (method === 'catalog.saveCache') {
+        savedToCache = true;
+        return null;
+      }
+      return null;
+    });
+
+    await loadCatalogIncremental({
+      orgKey: 'd360-prod',
+      dataspace: 'US1_Market',
+      refresh: false,
+      includeUnmappedDmos: false,
+      dloGraceMs: 25,
+      rpcCall: rpcCall as never,
+      isCurrent: () => true,
+      onUpdate: (catalog, progress) => {
+        catalogs.push(catalog);
+        progresses.push({
+          loading: progress.loading,
+          partial: progress.partial,
+          failedLabels: progress.failedLabels
+        });
+      }
+    });
+
+    expect(savedToCache).toBe(false);
+    expect(progresses.at(-1)).toEqual({ loading: false, partial: true, failedLabels: ['CIs'] });
+    const orders = catalogs.at(-1)?.objects.find((o) => o.name === 'US1_Orders__dll');
+    expect(orders?.kind).toBe('dlo');
+    expect(orders?.fields).toEqual([{ name: 'order_id__c', type: 'TEXT' }]);
   });
 });

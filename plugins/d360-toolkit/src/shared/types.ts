@@ -14,7 +14,6 @@ export const AGENT_SQL_DEFAULT_ROWS = 50;
 export const AGENT_SQL_MAX_ROWS = 200;
 export const AGENT_LIST_MAX_OBJECTS = 150;
 export const AGENT_CELL_MAX_CHARS = 500;
-export const WATCH_AUTO_PAUSE_MS = 5 * 60 * 1000;
 export const MAX_HISTORY_ENTRIES = 100;
 export const DMO_PAGE_SIZE = 100;
 export const MAX_UNMAPPED_DMO_PAGES = 15;
