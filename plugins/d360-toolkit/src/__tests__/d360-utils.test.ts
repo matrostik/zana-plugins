@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDataGraphQueryPath,
   buildStarterSql,
-  diffJsonSnapshots,
   extractDataGraphRecords,
   formatRowsAsCsv,
   isValidApiVersion,
@@ -157,7 +156,7 @@ describe('d360-utils', () => {
       expect(built.path).toContain('filters=%5BSalesOrder__dlm.Total__c+%3E+100%5D');
     });
 
-    it('omits live=true on Real-Time graphs with a clear warning and warns on multiple contact keys', () => {
+    it('passes live=true through on Real-Time graph lookups and warns on multiple contact keys', () => {
       const built = buildDataGraphQueryPath('v65.0', {
         graphEntityName: 'RT_Profile',
         graphType: 'real-time',
@@ -168,12 +167,11 @@ describe('d360-utils', () => {
         ],
         live: true
       });
-      expect(built.effectiveLive).toBe(false);
-      expect(built.path).not.toContain('live=true');
+      expect(built.effectiveLive).toBe(true);
+      expect(built.path).toContain('live=true');
       expect(built.path).toContain('lookupKeys=');
-      expect(built.warnings.length).toBe(2);
-      expect(built.warnings.some((w) => w.includes('contact lookups'))).toBe(true);
-      expect(built.warnings.some((w) => w.includes('live=true is not supported'))).toBe(true);
+      expect(built.warnings.length).toBe(1);
+      expect(built.warnings[0]).toContain('contact lookups');
     });
 
     it.each(['a,b', 'a]b', 'a=b'])('rejects an ambiguous lookup value %s', (value) => {
@@ -244,36 +242,6 @@ describe('d360-utils', () => {
       expect(res.records).toEqual([{ id: '1' }]);
       expect(res.dataspacePrefix).toBe('emea');
       expect(res.warnings.some((w) => w.includes('200 KB'))).toBe(true);
-    });
-  });
-
-  describe('diffJsonSnapshots', () => {
-    it('detects added, changed, and removed fields across nested objects and arrays', () => {
-      const prev = {
-        score: 70,
-        tier: 'Gold',
-        removedKey: true,
-        events: [{ id: 'e1', qty: 1 }, { id: 'e2', qty: 2 }],
-        shapeShift: [1, 2]
-      };
-      const next = {
-        score: 88,
-        tier: 'Gold',
-        addedKey: 'new',
-        events: [{ id: 'e1', qty: 3 }],
-        shapeShift: { converted: true }
-      };
-      const diffs = diffJsonSnapshots(prev, next);
-      expect(diffs.get('score')).toBe('changed');
-      expect(diffs.get('tier')).toBeUndefined();
-      expect(diffs.get('removedKey')).toBe('removed');
-      expect(diffs.get('addedKey')).toBe('added');
-      expect(diffs.get('events[0].qty')).toBe('changed');
-      expect(diffs.get('events[1]')).toBe('removed');
-      expect(diffs.get('shapeShift')).toBe('changed');
-
-      const addedArr = diffJsonSnapshots([1], [1, 2]);
-      expect(addedArr.get('[1]')).toBe('added');
     });
   });
 

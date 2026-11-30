@@ -45,6 +45,7 @@ vi.mock('../app/SqlEditor.tsx', () => ({
 
 import appEntry from '../../app.tsx';
 import { D360DetachedPlaceholder, D360ProjectTab } from '../app/D360ProjectTab.tsx';
+import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
 
 const SAMPLE_ORGS: SfOrgSummary[] = [
   {
@@ -173,6 +174,7 @@ const SAMPLE_GRAPHS: DataGraphSummary[] = [
 describe('D360 Toolkit frontend', () => {
   beforeEach(() => {
     mockContext = { projectId: 'proj-1', threadId: null };
+    resetGraphViewStateStore();
     mockRpcCall.mockReset();
 
     let graphFetchCount = 0;
@@ -327,33 +329,6 @@ describe('D360 Toolkit frontend', () => {
     }
   });
 
-  it('uses edited projections on the next idle Live Watch tick', async () => {
-    render(<D360ProjectTab />);
-    fireEvent.click(await screen.findByRole('button', { name: /Data Graphs/i }));
-    await waitFor(() => expect(screen.getAllByText('Unified_Profile_RT').length).toBeGreaterThan(0));
-    const fallback = mockRpcCall.getMockImplementation()!;
-    let release!: (value: unknown) => void;
-    const pending = new Promise((resolve) => { release = resolve; });
-    let graphCalls = 0;
-    mockRpcCall.mockImplementation((method, args) => {
-      if (method === 'graphs.query' && graphCalls++ === 0) return pending;
-      return fallback(method, args);
-    });
-    vi.useFakeTimers();
-    try {
-      fireEvent.click(screen.getByRole('button', { name: /Live Watch/i }));
-      fireEvent.change(screen.getByPlaceholderText(/fields=\[/), { target: { value: 'Profile.name' } });
-      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      expect(graphCalls).toBe(1);
-      await act(async () => { release(await fallback('graphs.query', {})); });
-      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
-      expect(graphCalls).toBe(2);
-      expect(mockRpcCall).toHaveBeenLastCalledWith('graphs.query', expect.objectContaining({ fields: 'Profile.name' }));
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it.each(['workbench.saveTab', 'workbench.deleteTab', 'workbench.saveQuery', 'workbench.deleteSavedQuery', 'graphs.presets.save'])(
     'shows the error when %s fails',
     async (target) => {
@@ -453,7 +428,7 @@ describe('D360 Toolkit frontend', () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('ui_00200'));
   });
 
-  it('exercises Data Graph Explorer lookupKeys, presets, nested hierarchy, Live Watch diff, and Prod refresh', async () => {
+  it('exercises Data Graph Explorer lookupKeys, presets, nested hierarchy, manual fetch, and Prod refresh', async () => {
     render(<D360ProjectTab />);
     await waitFor(() => expect(screen.getByRole('button', { name: /Data Graphs/i })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
@@ -480,10 +455,7 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.change(screen.getByPlaceholderText(/fields=\[/), { target: { value: 'UnifiedIndividual__dlm.ssot__Id__c' } });
     fireEvent.change(screen.getByPlaceholderText(/filters=\[/), { target: { value: 'score > 50' } });
 
-    // live=true must be disabled on Real-Time graphs
-    expect((screen.getByLabelText(/live=true/i) as HTMLInputElement).disabled).toBe(true);
-
-    // Fetch Graph -> then Live Watch -> Diff Only -> Raw JSON
+    // Fetch Graph -> search -> Fetch Graph again for latest -> Raw JSON
     fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
     await waitFor(() => expect(screen.getByText('32 ms')).toBeTruthy());
     expect(screen.getByText('80')).toBeTruthy();
@@ -491,11 +463,8 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.change(screen.getByPlaceholderText('Search payload...'), { target: { value: 'score' } });
     fireEvent.change(screen.getByPlaceholderText('Search payload...'), { target: { value: '' } });
 
-    fireEvent.click(screen.getByRole('button', { name: /Live Watch/ }));
-    await waitFor(() => expect(screen.getByText(/1 live changes/)).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'Diff Only' }));
-    expect(screen.getByText('changed')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Pause Watch/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() => expect(screen.getByText('95')).toBeTruthy());
 
     fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
     expect(screen.getByText(/"score": 95/)).toBeTruthy();
@@ -731,7 +700,7 @@ describe('D360 Toolkit frontend', () => {
     expect(mockRpcCall).toHaveBeenCalledWith("graphs.list", expect.objectContaining({ orgKey: "d360-prod", dataspace: "retail" }));
   });
 
-  it("shows Discovery Error Gate with Retry and explicit unverified escape hatch, and confirms Live Watch with live=true on Prod", async () => {
+  it("shows Discovery Error Gate with Retry and explicit unverified escape hatch, and confirms Fetch Graph with live=true on Prod", async () => {
     const fallback = mockRpcCall.getMockImplementation()!;
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       if (method === "dataspaces.list") {
@@ -756,16 +725,16 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByLabelText(/live=true/i));
 
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(mockRpcCall).not.toHaveBeenCalledWith("graphs.query", expect.anything());
 
-    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
     expect(confirmSpy).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith("graphs.query", expect.objectContaining({ live: true })));
   });
 
-  it("auto-switches Data Space on cross-space Saved Query & Preset click, supports Copy SQL without switching, and stops Live Watch on space switch", async () => {
+  it("auto-switches Data Space on cross-space Saved Query & Preset click, supports Copy SQL without switching, and clears Graph payload on space switch", async () => {
     const fallback = mockRpcCall.getMockImplementation()!;
     let currentDs = "default";
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -833,15 +802,14 @@ describe('D360 Toolkit frontend', () => {
       )
     );
 
-    // Switch to Data Graphs, start Live Watch, then switch Data Space via topbar -> Live Watch stops & clears payload
+    // Switch to Data Graphs, fetch a payload, then switch Data Space via topbar -> clears payload
     fireEvent.click(screen.getByRole("button", { name: /Data Graphs/i }));
     await waitFor(() => expect(screen.getAllByText("Unified_Profile_RT").length).toBeGreaterThan(0));
-    fireEvent.click(screen.getByRole("button", { name: /Live Watch/ }));
-    await waitFor(() => expect(screen.getByText(/WATCHING ·/)).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
+    await waitFor(() => expect(screen.getByText("32 ms")).toBeTruthy());
 
     fireEvent.change(screen.getByLabelText("Space"), { target: { value: "default" } });
-    await waitFor(() => expect(screen.queryByText(/WATCHING ·/)).toBeNull());
-    expect(screen.getByText(/Live Watch stopped after switching to Data Space "default"/i)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("32 ms")).toBeNull());
 
     // Enable "All spaces" in Graph Presets and pick cross-space preset -> auto-switches back to "retail"
     fireEvent.click(screen.getByLabelText(/All spaces \(2\)/i));

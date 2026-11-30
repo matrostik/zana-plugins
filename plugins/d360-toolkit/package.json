@@ -2,14 +2,14 @@
   "name": "@zcc-ext/d360-toolkit",
   "version": "0.1.0",
   "type": "module",
-  "description": "Project-level Salesforce Data 360 & Personalization Toolkit: Query Studio for DLOs/DMOs/CIs, Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
+  "description": "Project-level Salesforce Data 360 & Personalization Toolkit: Query Studio for DLOs/DMOs/CIs, Real-Time Data Graph Explorer, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
   "engines": {
     "zcc": ">=1.0.0",
     "zccPluginSdk": ">=0.1.0"
   },
   "zcc": {
     "name": "D360 Toolkit",
-    "description": "Project-level Salesforce Data 360 & Personalization Toolkit: Query Studio for DLOs/DMOs/CIs, Real-Time Data Graph Explorer with Live Watch & Diff, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
+    "description": "Project-level Salesforce Data 360 & Personalization Toolkit: Query Studio for DLOs/DMOs/CIs, Real-Time Data Graph Explorer, zero-OAuth-app Salesforce CLI auth, and read-only agent tools.",
     "branding": {
       "icon": "Database"
     },

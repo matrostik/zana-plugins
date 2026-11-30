@@ -19,6 +19,8 @@ import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   DMO_PAGE_SIZE,
+  MAX_DATASPACE_MEMBER_PAGES,
+  MAX_DATASPACE_PAGES,
   MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
@@ -48,6 +50,7 @@ import {
   type TransportMode
 } from '../shared/types.ts';
 import type { SfTransport } from './sf-transport.ts';
+import { paginateSsotPages } from './ssot-pagination.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
 export type LoggerLike = Pick<ZccPluginApi['log'], 'debug' | 'info' | 'warn' | 'error'>;
@@ -92,6 +95,10 @@ export class DataspaceSelectionRequiredError extends Error {
 const SQL_POLL_MAX_ATTEMPTS = 40;
 const SQL_POLL_INTERVAL_MS = 350;
 const API_VERSIONS_WARMUP_TIMEOUT_MS = 1500;
+const CATALOG_SECTION_TIMEOUT_MS = 30_000;
+const CATALOG_DLO_TIMEOUT_MS = 15_000;
+const DATASPACE_MEMBER_PAGE_TIMEOUT_MS = 15_000;
+const DATASPACE_MEMBER_BUDGET_MS = 20_000;
 const REDACTED_TOKEN = '<REDACTED>';
 
 function redactGraphRequestPath(
@@ -1434,13 +1441,40 @@ export class D360Toolkit {
     }
 
     const version = await this.resolveApiVersion(cleanOrg);
-    const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
-      method: 'GET',
-      path: `/services/data/${version}/ssot/data-spaces`
+    const collected: DataSpaceInfo[] = [];
+    const seen = new Set<string>();
+    const outcome = await paginateSsotPages({
+      initialPath: `/services/data/${version}/ssot/data-spaces`,
+      maxPages: MAX_DATASPACE_PAGES,
+      now: this.now,
+      fetchPage: async (path) => {
+        const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
+          method: 'GET',
+          path
+        });
+        return res.data;
+      },
+      onPage: (data) => {
+        for (const ds of parseDataSpacesResponse(data)) {
+          const key = ds.name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          collected.push(ds);
+        }
+        return true;
+      }
     });
-    const parsed = parseDataSpacesResponse(res.data);
-    const items = parsed.length > 0 ? parsed : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
-    this.setCachedDataSpaces(cleanOrg, items);
+
+    if (!outcome.completed) {
+      this.logger?.warn(
+        `Incomplete /ssot/data-spaces pagination for ${cleanOrg} (${outcome.reason}); skipping cache.`
+      );
+    }
+
+    const items = collected.length > 0 ? collected : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
+    if (outcome.completed) {
+      this.setCachedDataSpaces(cleanOrg, items);
+    }
     return items;
   }
 
@@ -1450,11 +1484,38 @@ export class D360Toolkit {
     dataspace: string
   ): Promise<Set<string> | null> {
     try {
-      const res = await this.transport.request(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`
+      const allNames = new Set<string>();
+      const outcome = await paginateSsotPages({
+        initialPath: `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`,
+        maxPages: MAX_DATASPACE_MEMBER_PAGES,
+        budgetMs: DATASPACE_MEMBER_BUDGET_MS,
+        pageTimeoutMs: DATASPACE_MEMBER_PAGE_TIMEOUT_MS,
+        now: this.now,
+        fetchPage: async (path, timeoutMs) => {
+          const res = await this.transport.request(orgKey, {
+            method: 'GET',
+            path,
+            timeoutMs
+          });
+          return res.data;
+        },
+        onPage: (data) => {
+          const names = parseDataSpaceMemberNames(data);
+          if (!names) return false;
+          for (const name of names) {
+            allNames.add(name);
+          }
+          return true;
+        }
       });
-      return parseDataSpaceMemberNames(res.data);
+
+      if (!outcome.completed) {
+        this.logger?.warn(
+          `Incomplete Data Space member pagination for ${orgKey}/${dataspace} (${outcome.reason}); treating membership list as incomplete.`
+        );
+        return null;
+      }
+      return outcome.pagesFetched > 0 ? allNames : null;
     } catch (err) {
       this.logger?.debug(`Unable to load data space members for ${orgKey}/${dataspace}: ${String(err)}`);
       return null;
@@ -1536,7 +1597,8 @@ export class D360Toolkit {
     if (options.section === 'dlo') {
       const res = await this.transport.request(orgKey, {
         method: 'GET',
-        path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`
+        path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`,
+        timeoutMs: CATALOG_DLO_TIMEOUT_MS
       });
       const parsedDlos = parseDloList(res.data);
       const hasUnattributed = parsedDlos.some((entry) => entry.declaredSpaces === null);
@@ -1560,7 +1622,8 @@ export class D360Toolkit {
     if (options.section === 'ci') {
       const res = await this.transport.request(orgKey, {
         method: 'GET',
-        path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`
+        path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`,
+        timeoutMs: CATALOG_SECTION_TIMEOUT_MS
       });
       const objects = parseCalculatedInsights(res.data)
         .filter((entry) => matchesDataSpaceList(entry.declaredSpaces, scope.ds) !== false)
@@ -1572,7 +1635,8 @@ export class D360Toolkit {
     const limit = clampPositiveInt(options.limit, DMO_PAGE_SIZE, DMO_PAGE_SIZE);
     const res = await this.transport.request(orgKey, {
       method: 'GET',
-      path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`
+      path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`,
+      timeoutMs: CATALOG_SECTION_TIMEOUT_MS
     });
     const batch = parseDmoPage(res.data);
     return {
@@ -2045,7 +2109,7 @@ export class D360Toolkit {
         fields: meta.input.fields,
         filters: retainValues ? meta.input.filters : undefined,
         live: Boolean(meta.input.live),
-        noCache: meta.input.noCache !== false,
+        noCache: Boolean(meta.input.noCache),
         requestPath,
         status: outcome.status,
         recordCount: outcome.recordCount,

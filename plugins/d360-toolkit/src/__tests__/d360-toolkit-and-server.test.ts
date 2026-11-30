@@ -877,7 +877,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       noCache: true
     });
     expect(queryRes.records).toEqual([{ ssot__Id__c: 'ui_1', affinity: 0.94 }]);
-    expect(queryRes.warnings.some((w) => w.includes('live=true'))).toBe(true);
+    expect(queryRes.requestPath).toContain('live=true');
+    expect(queryRes.warnings.some((w) => w.includes('live=true'))).toBe(false);
 
     // Presets & Refresh RPC
     const preset = await host.callRpc<{ id: string }>('graphs.presets.save', {
@@ -1213,7 +1214,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       noCache: true
     });
 
-    // 2. Live Watch tick with recordHistory=false does NOT add a history entry
+    // 2. Query with recordHistory=false does NOT add a history entry
     await host.callRpc('graphs.query', {
       projectId: 'proj-gh',
       recordHistory: false,
@@ -1245,6 +1246,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       dataspace: 'retail',
       mode: 'id',
       recordId: undefined,
+      noCache: false,
       status: 'FAILED',
       recordCount: 0,
       error: '404 Graph record <REDACTED> not found'
@@ -1356,5 +1358,212 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     ).rejects.toThrow(/Salesforce upstream 503/);
 
     spy.mockRestore();
+  });
+
+  it('paginates /ssot/data-spaces across nextPageUrl pages, deduplicates, and guards against cycles', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-ds-pages', name: 'DS Pages', path: '/repos/ds-pages' }]
+    });
+    const requestedPaths: string[] = [];
+    const transport = createFakeTransport((_org, req) => {
+      requestedPaths.push(req.path);
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [
+            { name: 'AU1_Market', label: 'AUS1_Market', prefix: 'AU1', status: 'Active' },
+            { name: 'default', label: 'Default', status: 'Active' }
+          ],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2') {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [
+            { name: 'default', label: 'Default Duplicate', status: 'Active' },
+            { name: 'US1_Market', label: 'USA1_Market', prefix: 'US1', status: 'Active' }
+          ],
+          // Cycle back to page 1 to verify visitedPaths stops infinite looping
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces'
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const spaces = await toolkit.listDataSpaces('d360-uat', { refresh: true });
+
+    expect(spaces.map((s) => s.name)).toEqual(['AU1_Market', 'default', 'US1_Market']);
+    expect(requestedPaths.filter((p) => p.includes('/ssot/data-spaces'))).toEqual([
+      '/services/data/v65.0/ssot/data-spaces',
+      '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2'
+    ]);
+  });
+
+  it('paginates /ssot/data-spaces/{ds}/members across continuationToken nextPageUrl pages', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-member-pages', name: 'Member Pages', path: '/repos/member-pages' }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({ dataSpaces: [{ name: 'US1_Market', label: 'USA1_Market', prefix: 'US1' }] });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members') {
+        return ok({
+          members: ['Page1_DLO__dll'],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces/US1_Market/members?batchSize=50&continuationToken=tok2'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members?batchSize=50&continuationToken=tok2') {
+        return ok({
+          members: ['Page2_DLO__dll']
+        });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Page1_DLO__dll', label: 'Page 1 DLO', fields: [] },
+            { name: 'Page2_DLO__dll', label: 'Page 2 DLO', fields: [] },
+            { name: 'Other_Space_DLO__dll', label: 'Other DLO', fields: [] }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/metadata')) return ok({ metadata: [] });
+      if (req.path.includes('/ssot/calculated-insights')) return ok({ metadata: [] });
+      if (req.path.includes('/ssot/data-graphs/metadata')) return ok({ dataGraphMetadata: [] });
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const result = await toolkit.loadCatalogSection('d360-uat', 'US1_Market', { section: 'dlo' });
+    expect(result.objects.map((o) => o.name)).toEqual(['Page1_DLO__dll', 'Page2_DLO__dll']);
+  });
+
+  it('fails open when /ssot/data-spaces/{ds}/members pagination is truncated or unparseable on a later page', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-member-trunc', name: 'Member Trunc', path: '/repos/member-trunc' }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({ dataSpaces: [{ name: 'US1_Market', label: 'USA1_Market', prefix: 'US1' }] });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members') {
+        return ok({
+          members: ['Page1_DLO__dll'],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces/US1_Market/members?continuationToken=bad'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members?continuationToken=bad') {
+        return ok({ unexpected: true });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Page1_DLO__dll', label: 'Page 1 DLO', fields: [] },
+            { name: 'Page2_DLO__dll', label: 'Page 2 DLO', fields: [] }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const result = await toolkit.loadCatalogSection('d360-uat', 'US1_Market', { section: 'dlo' });
+    expect(result.objects.map((o) => o.name)).toEqual(['Page1_DLO__dll', 'Page2_DLO__dll']);
+  });
+
+it("skips caching /ssot/data-spaces when a cyclic continuation URL stops before reaching all spaces", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-ds-cycle", name: "DS Cycle", path: "/repos/ds-cycle" }]
+    });
+    let cyclic = true;
+    const requestedPaths: string[] = [];
+    const transport = createFakeTransport((_org, req) => {
+      requestedPaths.push(req.path);
+      if (req.path === "/services/data/v65.0/ssot/data-spaces") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "default", label: "Default" }],
+          nextPageUrl: "/services/data/v65.0/ssot/data-spaces?offset=1"
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces?offset=1") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "US1_Market", label: "USA", prefix: "US1" }],
+          nextPageUrl: cyclic
+            ? "/services/data/v65.0/ssot/data-spaces"
+            : "/services/data/v65.0/ssot/data-spaces?offset=2"
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces?offset=2") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "EU1_Market", label: "EMEA", prefix: "EU1" }]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const first = await toolkit.listDataSpaces("d360-uat");
+    expect(first.map((s) => s.name)).toEqual(["default", "US1_Market"]);
+
+    // Because the first discovery ended in a cycle, it must NOT be cached:
+    // calling listDataSpaces() without refresh retries and discovers EU1_Market.
+    cyclic = false;
+    const second = await toolkit.listDataSpaces("d360-uat");
+    expect(second.map((s) => s.name)).toEqual(["default", "US1_Market", "EU1_Market"]);
+
+    // Now that discovery completed cleanly, a third call hits the cache.
+    const countAfterSecond = requestedPaths.length;
+    const third = await toolkit.listDataSpaces("d360-uat");
+    expect(third.map((s) => s.name)).toEqual(["default", "US1_Market", "EU1_Market"]);
+    expect(requestedPaths.length).toBe(countAfterSecond);
+  });
+
+  it("treats invalid continuation URLs as incomplete pagination in both Data Space discovery and member loading", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-invalid-next", name: "Invalid Next", path: "/repos/invalid-next" }]
+    });
+    let invalidDataSpacesNext = true;
+    let dsCalls = 0;
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === "/services/data/v65.0/ssot/data-spaces") {
+        dsCalls += 1;
+        return ok({
+          totalSize: 2,
+          dataSpaces: [{ name: "US1_Market", label: "USA", prefix: "US1" }],
+          ...(invalidDataSpacesNext ? { nextPageUrl: "https://evil.example/not-salesforce" } : {})
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces/US1_Market/members") {
+        return ok({
+          members: ["Page1_DLO__dll"],
+          nextPageUrl: "not-a-valid-continuation-url"
+        });
+      }
+      if (req.path.includes("/ssot/data-lake-objects")) {
+        return ok({
+          dataLakeObjects: [
+            { name: "Page1_DLO__dll", label: "Page 1 DLO", fields: [] },
+            { name: "Page2_DLO__dll", label: "Page 2 DLO", fields: [] }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    // 1. Invalid continuation in /ssot/data-spaces skips caching
+    await toolkit.listDataSpaces("d360-uat");
+    invalidDataSpacesNext = false;
+    await toolkit.listDataSpaces("d360-uat");
+    expect(dsCalls).toBe(2);
+
+    // 2. Invalid continuation in /ssot/data-spaces/{ds}/members fails open so Page2_DLO__dll is not dropped
+    const dloSection = await toolkit.loadCatalogSection("d360-uat", "US1_Market", { section: "dlo" });
+    expect(dloSection.objects.map((o) => o.name)).toEqual(["Page1_DLO__dll", "Page2_DLO__dll"]);
   });
 });

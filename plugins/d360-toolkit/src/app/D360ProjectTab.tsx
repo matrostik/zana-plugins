@@ -208,9 +208,12 @@ function DataSpaceGate({
   if (phase === 'loading') {
     return (
       <div className="d360-gate-wrap">
-        <div className="d360-gate-card">
+        <div className="d360-gate-card" role="status" data-testid="d360-dataspace-loading">
           <div className="d360-section-label">Step 1 · Data Space Discovery</div>
-          <strong style={{ fontSize: 15 }}>Loading Data Spaces for <code>{orgKey}</code>…</strong>
+          <div className="d360-gate-loading-head">
+            <span className="d360-spinner d360-spinner-md" aria-hidden="true" />
+            <strong style={{ fontSize: 15 }}>Loading Data Spaces for <code>{orgKey}</code>…</strong>
+          </div>
           <div style={{ fontSize: 12, opacity: 0.75 }}>
             Establishing Data Space context before loading objects, SQL tabs, and Data Graphs.
           </div>
@@ -363,6 +366,20 @@ function ProjectWorkspaceBody({
         rpcCall={rpcCall}
         onError={state.setError}
       />
+    );
+  }
+
+  if (!state.workbench && !state.error) {
+    return (
+      <div className="d360-gate-wrap">
+        <div className="d360-gate-card" role="status" data-testid="d360-workbench-loading">
+          <div className="d360-section-label">Initializing D360 Toolkit</div>
+          <div className="d360-gate-loading-head">
+            <span className="d360-spinner d360-spinner-md" aria-hidden="true" />
+            <strong style={{ fontSize: 15 }}>Loading project org &amp; Data Space context…</strong>
+          </div>
+        </div>
+      </div>
     );
   }
 
@@ -616,7 +633,7 @@ function ProjectContextControls({
           disabled={!activeOrgKey || dataspacePhase === 'loading'}
           onClick={onRefreshDataspaces}
         >
-          ↻
+          {dataspacePhase === 'loading' ? <span className="d360-spinner" aria-hidden="true" /> : '↻'}
         </button>
       </div>
 

@@ -264,8 +264,8 @@ export interface BuiltDataGraphRequest {
 
 /**
  * Build the Connect REST API path for querying a Data Graph by ID or lookupKeys.
- * Enforces Data 360 constraints (e.g., live=true unsupported on real-time graphs)
- * and prevents dot-segment path traversal outside `/ssot/data-graphs/data/`.
+ * Forwards `live=true` and `noCache=true` when explicitly requested, validates
+ * lookup keys/IDs, and prevents dot-segment path traversal outside `/ssot/data-graphs/data/`.
  */
 export function buildDataGraphQueryPath(
   apiVersion: string,
@@ -274,7 +274,6 @@ export function buildDataGraphQueryPath(
   const version = apiVersion || DEFAULT_API_VERSION;
   const entityName = validateSalesforceIdentifier(input.graphEntityName, 'Data Graph entity name');
   const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
-  const graphType: DataGraphType = input.graphType ?? 'standard';
   const warnings: string[] = [];
 
   const params = new URLSearchParams();
@@ -301,11 +300,8 @@ export function buildDataGraphQueryPath(
     params.set('filters', filters.startsWith('[') ? filters : `[${filters}]`);
   }
 
-  let effectiveLive = Boolean(input.live);
-  if (effectiveLive && graphType === 'real-time') {
-    effectiveLive = false;
-    warnings.push('live=true is not supported on Real-Time Data Graphs (already updated in real time) and was omitted.');
-  } else if (effectiveLive) {
+  const effectiveLive = Boolean(input.live);
+  if (effectiveLive) {
     params.set('live', 'true');
   }
   if (input.noCache) {
@@ -398,80 +394,6 @@ export function normalizeDataGraphResult(params: {
     transportMode: params.transportMode,
     warnings
   };
-}
-
-export type DiffKind = 'added' | 'changed' | 'removed';
-
-function diffJsonArrays(
-  a: readonly unknown[],
-  b: readonly unknown[],
-  path: string,
-  diffs: Map<string, DiffKind>,
-  walk: (x: unknown, y: unknown, p: string) => void
-): void {
-  const maxLen = Math.max(a.length, b.length);
-  for (let i = 0; i < maxLen; i++) {
-    const childPath = `${path}[${i}]`;
-    if (i >= a.length) {
-      diffs.set(childPath, 'added');
-    } else if (i >= b.length) {
-      diffs.set(childPath, 'removed');
-    } else {
-      walk(a[i], b[i], childPath);
-    }
-  }
-}
-
-function diffJsonObjects(
-  objA: Record<string, unknown>,
-  objB: Record<string, unknown>,
-  path: string,
-  diffs: Map<string, DiffKind>,
-  walk: (x: unknown, y: unknown, p: string) => void
-): void {
-  const keys = new Set([...Object.keys(objA), ...Object.keys(objB)]);
-  for (const key of keys) {
-    const childPath = path ? `${path}.${key}` : key;
-    if (!(key in objA)) {
-      diffs.set(childPath, 'added');
-    } else if (!(key in objB)) {
-      diffs.set(childPath, 'removed');
-    } else {
-      walk(objA[key], objB[key], childPath);
-    }
-  }
-}
-
-/**
- * Compute structural JSON diffs between two Data Graph snapshots for Live Watch mode.
- * Returns a map from canonical JSONPath-like keys (e.g. "a.b[0].c") to change kind.
- */
-export function diffJsonSnapshots(prev: unknown, next: unknown): Map<string, DiffKind> {
-  const diffs = new Map<string, DiffKind>();
-
-  function walk(a: unknown, b: unknown, path: string): void {
-    if (Object.is(a, b)) return;
-    if (a === undefined && b !== undefined) {
-      if (path) diffs.set(path, 'added');
-      return;
-    }
-    if (a !== undefined && b === undefined) {
-      if (path) diffs.set(path, 'removed');
-      return;
-    }
-    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) {
-      if (path) diffs.set(path, 'changed');
-      return;
-    }
-    if (Array.isArray(a) && Array.isArray(b)) {
-      diffJsonArrays(a, b, path, diffs, walk);
-      return;
-    }
-    diffJsonObjects(a as Record<string, unknown>, b as Record<string, unknown>, path, diffs, walk);
-  }
-
-  walk(prev, next, '');
-  return diffs;
 }
 
 function sanitizeCsvFormulaCell(value: unknown, text: string): string {

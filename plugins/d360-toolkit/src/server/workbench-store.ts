@@ -274,7 +274,7 @@ function toGraphHistoryRecord(
     fields: entry.fields,
     filters: entry.filters,
     live: Boolean(entry.live),
-    noCache: entry.noCache !== false,
+    noCache: Boolean(entry.noCache),
     requestPath: entry.requestPath,
     status: entry.status,
     recordCount: entry.recordCount,
@@ -896,7 +896,7 @@ export class WorkbenchStore {
         input.fields ?? null,
         input.filters ?? null,
         input.live ? 1 : 0,
-        input.noCache === false ? 0 : 1,
+        input.noCache ? 1 : 0,
         createdAt
       );
     if (changes === 0) throw new Error('This record belongs to another project.');
@@ -912,7 +912,7 @@ export class WorkbenchStore {
       fields: input.fields,
       filters: input.filters,
       live: Boolean(input.live),
-      noCache: input.noCache !== false,
+      noCache: Boolean(input.noCache),
       createdAt
     };
   }

@@ -317,7 +317,7 @@ function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store
       fields: optionalString(p, 'fields'),
       filters: optionalString(p, 'filters'),
       live: Boolean(p.live),
-      noCache: p.noCache !== false
+      noCache: Boolean(p.noCache)
     });
   });
 
