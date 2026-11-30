@@ -935,7 +935,11 @@ export function DataGraphView(props: DataGraphViewProps) {
           onDeletePreset={actions.handleDeletePreset}
         />
 
-        <GraphPayloadViewer result={viewState.result} statusNotice={statusNotice} />
+        <GraphPayloadViewer
+          result={viewState.result}
+          statusNotice={statusNotice}
+          onClear={() => patchViewState({ result: null })}
+        />
       </div>
 
       {historyController.historyOpen && (

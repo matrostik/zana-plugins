@@ -1198,4 +1198,60 @@ it("uses unique request tokens so a stale fetch from context A cannot overwrite 
     expect(screen.getByText("literalLeaf")).toBeTruthy();
     expect(screen.queryByText("nestedLeaf")).toBeNull();
   });
+
+  it("clears Data Graph JSON result, resets payload search, and persists cleared state across remounts", async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: "Unified_Profile_RT",
+        dataspace: "default",
+        records: [{ id: "clear_me_123", email: "clear@example.com" }],
+        warnings: ["Sample warning"]
+      })
+    );
+
+    const renderView = () => (
+      <DataGraphView
+        projectId="proj-clear"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const view = render(renderView());
+    const clearBtn = screen.getByRole("button", { name: "Clear JSON result" }) as HTMLButtonElement;
+    expect(clearBtn.disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
+    await waitFor(() => expect(screen.getAllByText(/clear_me_123/).length).toBeGreaterThan(0));
+    expect(clearBtn.disabled).toBe(false);
+    expect(screen.getByText("Sample warning")).toBeTruthy();
+
+    const searchInput = screen.getByLabelText("Search Data Graph payload") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "clear_me" } });
+    expect(searchInput.value).toBe("clear_me");
+
+    fireEvent.click(clearBtn);
+    expect(screen.queryByText(/clear_me_123/)).toBeNull();
+    expect(screen.queryByText("Sample warning")).toBeNull();
+    expect(searchInput.value).toBe("");
+    expect(clearBtn.disabled).toBe(true);
+    expect(loadGraphViewState("proj-clear::d360-dev::default")?.result).toBeNull();
+
+    // Remounting should stay cleared
+    view.unmount();
+    render(renderView());
+    expect(screen.queryByText(/clear_me_123/)).toBeNull();
+    expect((screen.getByRole("button", { name: "Clear JSON result" }) as HTMLButtonElement).disabled).toBe(true);
+  });
 });
