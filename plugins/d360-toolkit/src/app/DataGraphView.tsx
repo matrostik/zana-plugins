@@ -160,7 +160,7 @@ export function DataGraphView(props: DataGraphViewProps) {
   const [fieldsProj, setFieldsProj] = useState('');
   const [filtersProj, setFiltersProj] = useState('');
   const [live, setLive] = useState(false);
-  const [noCache, setNoCache] = useState(true);
+  const [noCache, setNoCache] = useState(false);
   const [presetName, setPresetName] = useState('');
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [showAllSpacePresets, setShowAllSpacePresets] = useState(false);
@@ -201,7 +201,7 @@ export function DataGraphView(props: DataGraphViewProps) {
     setFieldsProj(p.fields ?? '');
     setFiltersProj(p.filters ?? '');
     setLive(Boolean(p.live));
-    setNoCache(p.noCache !== false);
+    setNoCache(Boolean(p.noCache));
     setActivePresetId(p.id);
     setPresetName(p.name);
     setStatusNotice(`Loaded preset "${p.name}".`);
@@ -224,8 +224,8 @@ export function DataGraphView(props: DataGraphViewProps) {
       setLookupKeys(h.lookupKeys.length > 0 ? h.lookupKeys : [{ fieldPath: '', value: '' }]);
       setFieldsProj(h.fields ?? '');
       setFiltersProj(h.filters ?? '');
-      setLive(h.graphType === 'real-time' ? false : Boolean(h.live));
-      setNoCache(h.noCache !== false);
+      setLive(Boolean(h.live));
+      setNoCache(Boolean(h.noCache));
       setActivePresetId(null);
       setPresetName('');
       setStatusNotice(`Loaded history query for "${matchedGraph.entityName}".`);
@@ -323,9 +323,6 @@ export function DataGraphView(props: DataGraphViewProps) {
     if (selectedGraph && selectedName !== selectedGraph.entityName) {
       setSelectedName(selectedGraph.entityName);
     }
-    if (selectedGraph?.type === 'real-time' && live) {
-      setLive(false);
-    }
     if (selectedGraph && lookupKeys.length === 1 && !lookupKeys[0].fieldPath && selectedGraph.lookupCandidates[0]) {
       setLookupKeys([{ fieldPath: selectedGraph.lookupCandidates[0], value: lookupKeys[0].value }]);
     }
@@ -344,9 +341,6 @@ export function DataGraphView(props: DataGraphViewProps) {
       writeGraphTypeOverrides(next);
       return next;
     });
-    if (nextType === 'real-time' && live) {
-      setLive(false);
-    }
     setStatusNotice(
       `Marked "${graph.entityName}" as ${nextType === 'real-time' ? 'Real-Time' : 'Standard'}.`
     );
@@ -873,16 +867,14 @@ export function DataGraphView(props: DataGraphViewProps) {
           />
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 11.5 }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, opacity: selectedGraph?.type === 'real-time' ? 0.5 : 1 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
               <input
                 type="checkbox"
                 checked={live}
-                disabled={selectedGraph?.type === 'real-time'}
                 onChange={(e) => handleToggleLive(e.target.checked)}
               />
               <span>
-                <code>live=true</code>{' '}
-                {selectedGraph?.type === 'real-time' ? '(N/A on Real-Time graphs)' : '(higher credit cost)'}
+                <code>live=true</code> (higher credit cost)
               </span>
             </label>
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>

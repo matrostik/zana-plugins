@@ -18,6 +18,8 @@ export const WATCH_AUTO_PAUSE_MS = 5 * 60 * 1000;
 export const MAX_HISTORY_ENTRIES = 100;
 export const DMO_PAGE_SIZE = 100;
 export const MAX_UNMAPPED_DMO_PAGES = 15;
+export const MAX_DATASPACE_PAGES = 20;
+export const MAX_DATASPACE_MEMBER_PAGES = 20;
 export const SCHEMA_GROUP_PAGE_SIZE = 100;
 
 export type TransportMode = 'native-fetch' | 'sf-cli-rest';
@@ -229,6 +231,7 @@ export interface DataGraphLookupKey {
 
 export interface DataGraphQueryInput {
   graphEntityName: string;
+  /** Informational graph classification used for telemetry/payload-limit warnings and history; not sent in the query URL. */
   graphType?: DataGraphType;
   dataspace?: string;
   mode: 'id' | 'lookup';

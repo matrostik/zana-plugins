@@ -19,6 +19,8 @@ import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   DMO_PAGE_SIZE,
+  MAX_DATASPACE_MEMBER_PAGES,
+  MAX_DATASPACE_PAGES,
   MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
@@ -246,6 +248,28 @@ function parseDataSpacesResponse(raw: unknown): DataSpaceInfo[] {
     });
   }
   return spaces;
+}
+
+function extractNextPagePath(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const rec = raw as Record<string, unknown>;
+  const candidate =
+    typeof rec.nextPageUrl === 'string'
+      ? rec.nextPageUrl.trim()
+      : typeof rec.nextRecordsUrl === 'string'
+        ? rec.nextRecordsUrl.trim()
+        : '';
+  if (!candidate) return null;
+  if (candidate.startsWith('/')) return candidate;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.pathname.startsWith('/services/data/')) {
+      return `${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    // Ignore malformed nextPageUrl values
+  }
+  return null;
 }
 
 function parseDataSpaceMemberNames(raw: unknown): Set<string> | null {
@@ -1434,13 +1458,43 @@ export class D360Toolkit {
     }
 
     const version = await this.resolveApiVersion(cleanOrg);
-    const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
-      method: 'GET',
-      path: `/services/data/${version}/ssot/data-spaces`
-    });
-    const parsed = parseDataSpacesResponse(res.data);
-    const items = parsed.length > 0 ? parsed : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
-    this.setCachedDataSpaces(cleanOrg, items);
+    const collected: DataSpaceInfo[] = [];
+    const seen = new Set<string>();
+    const visitedPaths = new Set<string>();
+    let nextPath: string | null = `/services/data/${version}/ssot/data-spaces`;
+
+    let truncated = false;
+    for (let page = 0; page < MAX_DATASPACE_PAGES && nextPath; page++) {
+      if (visitedPaths.has(nextPath)) {
+        this.logger?.warn(`Stopped /ssot/data-spaces pagination for ${cleanOrg} due to repeated nextPageUrl.`);
+        nextPath = null;
+        break;
+      }
+      visitedPaths.add(nextPath);
+      const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
+        method: 'GET',
+        path: nextPath
+      });
+      for (const ds of parseDataSpacesResponse(res.data)) {
+        const key = ds.name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        collected.push(ds);
+      }
+      nextPath = extractNextPagePath(res.data);
+    }
+
+    if (nextPath) {
+      truncated = true;
+      this.logger?.warn(
+        `Reached ${MAX_DATASPACE_PAGES}-page limit while listing Data Spaces for ${cleanOrg}; results may be incomplete.`
+      );
+    }
+
+    const items = collected.length > 0 ? collected : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
+    if (!truncated) {
+      this.setCachedDataSpaces(cleanOrg, items);
+    }
     return items;
   }
 
@@ -1450,11 +1504,45 @@ export class D360Toolkit {
     dataspace: string
   ): Promise<Set<string> | null> {
     try {
-      const res = await this.transport.request(orgKey, {
-        method: 'GET',
-        path: `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`
-      });
-      return parseDataSpaceMemberNames(res.data);
+      const allNames = new Set<string>();
+      const visitedPaths = new Set<string>();
+      let nextPath: string | null = `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`;
+      let sawValidPage = false;
+
+      for (let page = 0; page < MAX_DATASPACE_MEMBER_PAGES && nextPath; page++) {
+        if (visitedPaths.has(nextPath)) {
+          this.logger?.warn(
+            `Stopped Data Space member pagination for ${orgKey}/${dataspace} due to repeated nextPageUrl; treating membership list as incomplete.`
+          );
+          return null;
+        }
+        visitedPaths.add(nextPath);
+        const res = await this.transport.request(orgKey, {
+          method: 'GET',
+          path: nextPath
+        });
+        const names = parseDataSpaceMemberNames(res.data);
+        if (!names) {
+          this.logger?.warn(
+            `Unparseable Data Space members page for ${orgKey}/${dataspace}; treating membership list as incomplete.`
+          );
+          return null;
+        }
+        sawValidPage = true;
+        for (const name of names) {
+          allNames.add(name);
+        }
+        nextPath = extractNextPagePath(res.data);
+      }
+
+      if (nextPath) {
+        this.logger?.warn(
+          `Reached ${MAX_DATASPACE_MEMBER_PAGES}-page limit while loading Data Space members for ${orgKey}/${dataspace}; treating membership list as incomplete.`
+        );
+        return null;
+      }
+
+      return sawValidPage ? allNames : null;
     } catch (err) {
       this.logger?.debug(`Unable to load data space members for ${orgKey}/${dataspace}: ${String(err)}`);
       return null;
@@ -2045,7 +2133,7 @@ export class D360Toolkit {
         fields: meta.input.fields,
         filters: retainValues ? meta.input.filters : undefined,
         live: Boolean(meta.input.live),
-        noCache: meta.input.noCache !== false,
+        noCache: Boolean(meta.input.noCache),
         requestPath,
         status: outcome.status,
         recordCount: outcome.recordCount,

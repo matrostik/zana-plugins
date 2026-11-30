@@ -877,7 +877,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       noCache: true
     });
     expect(queryRes.records).toEqual([{ ssot__Id__c: 'ui_1', affinity: 0.94 }]);
-    expect(queryRes.warnings.some((w) => w.includes('live=true'))).toBe(true);
+    expect(queryRes.requestPath).toContain('live=true');
+    expect(queryRes.warnings.some((w) => w.includes('live=true'))).toBe(false);
 
     // Presets & Refresh RPC
     const preset = await host.callRpc<{ id: string }>('graphs.presets.save', {
@@ -1245,6 +1246,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       dataspace: 'retail',
       mode: 'id',
       recordId: undefined,
+      noCache: false,
       status: 'FAILED',
       recordCount: 0,
       error: '404 Graph record <REDACTED> not found'
@@ -1356,5 +1358,118 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     ).rejects.toThrow(/Salesforce upstream 503/);
 
     spy.mockRestore();
+  });
+
+  it('paginates /ssot/data-spaces across nextPageUrl pages, deduplicates, and guards against cycles', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-ds-pages', name: 'DS Pages', path: '/repos/ds-pages' }]
+    });
+    const requestedPaths: string[] = [];
+    const transport = createFakeTransport((_org, req) => {
+      requestedPaths.push(req.path);
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [
+            { name: 'AU1_Market', label: 'AUS1_Market', prefix: 'AU1', status: 'Active' },
+            { name: 'default', label: 'Default', status: 'Active' }
+          ],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2') {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [
+            { name: 'default', label: 'Default Duplicate', status: 'Active' },
+            { name: 'US1_Market', label: 'USA1_Market', prefix: 'US1', status: 'Active' }
+          ],
+          // Cycle back to page 1 to verify visitedPaths stops infinite looping
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces'
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const spaces = await toolkit.listDataSpaces('d360-uat', { refresh: true });
+
+    expect(spaces.map((s) => s.name)).toEqual(['AU1_Market', 'default', 'US1_Market']);
+    expect(requestedPaths.filter((p) => p.includes('/ssot/data-spaces'))).toEqual([
+      '/services/data/v65.0/ssot/data-spaces',
+      '/services/data/v65.0/ssot/data-spaces?batchSize=2&offset=2'
+    ]);
+  });
+
+  it('paginates /ssot/data-spaces/{ds}/members across continuationToken nextPageUrl pages', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-member-pages', name: 'Member Pages', path: '/repos/member-pages' }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({ dataSpaces: [{ name: 'US1_Market', label: 'USA1_Market', prefix: 'US1' }] });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members') {
+        return ok({
+          members: ['Page1_DLO__dll'],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces/US1_Market/members?batchSize=50&continuationToken=tok2'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members?batchSize=50&continuationToken=tok2') {
+        return ok({
+          members: ['Page2_DLO__dll']
+        });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Page1_DLO__dll', label: 'Page 1 DLO', fields: [] },
+            { name: 'Page2_DLO__dll', label: 'Page 2 DLO', fields: [] },
+            { name: 'Other_Space_DLO__dll', label: 'Other DLO', fields: [] }
+          ]
+        });
+      }
+      if (req.path.includes('/ssot/metadata')) return ok({ metadata: [] });
+      if (req.path.includes('/ssot/calculated-insights')) return ok({ metadata: [] });
+      if (req.path.includes('/ssot/data-graphs/metadata')) return ok({ dataGraphMetadata: [] });
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const result = await toolkit.loadCatalogSection('d360-uat', 'US1_Market', { section: 'dlo' });
+    expect(result.objects.map((o) => o.name)).toEqual(['Page1_DLO__dll', 'Page2_DLO__dll']);
+  });
+
+  it('fails open when /ssot/data-spaces/{ds}/members pagination is truncated or unparseable on a later page', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-member-trunc', name: 'Member Trunc', path: '/repos/member-trunc' }]
+    });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === '/services/data/v65.0/ssot/data-spaces') {
+        return ok({ dataSpaces: [{ name: 'US1_Market', label: 'USA1_Market', prefix: 'US1' }] });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members') {
+        return ok({
+          members: ['Page1_DLO__dll'],
+          nextPageUrl: '/services/data/v65.0/ssot/data-spaces/US1_Market/members?continuationToken=bad'
+        });
+      }
+      if (req.path === '/services/data/v65.0/ssot/data-spaces/US1_Market/members?continuationToken=bad') {
+        return ok({ unexpected: true });
+      }
+      if (req.path.includes('/ssot/data-lake-objects')) {
+        return ok({
+          dataLakeObjects: [
+            { name: 'Page1_DLO__dll', label: 'Page 1 DLO', fields: [] },
+            { name: 'Page2_DLO__dll', label: 'Page 2 DLO', fields: [] }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const result = await toolkit.loadCatalogSection('d360-uat', 'US1_Market', { section: 'dlo' });
+    expect(result.objects.map((o) => o.name)).toEqual(['Page1_DLO__dll', 'Page2_DLO__dll']);
   });
 });

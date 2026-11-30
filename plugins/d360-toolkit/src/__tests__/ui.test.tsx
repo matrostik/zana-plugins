@@ -480,9 +480,6 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.change(screen.getByPlaceholderText(/fields=\[/), { target: { value: 'UnifiedIndividual__dlm.ssot__Id__c' } });
     fireEvent.change(screen.getByPlaceholderText(/filters=\[/), { target: { value: 'score > 50' } });
 
-    // live=true must be disabled on Real-Time graphs
-    expect((screen.getByLabelText(/live=true/i) as HTMLInputElement).disabled).toBe(true);
-
     // Fetch Graph -> then Live Watch -> Diff Only -> Raw JSON
     fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
     await waitFor(() => expect(screen.getByText('32 ms')).toBeTruthy());

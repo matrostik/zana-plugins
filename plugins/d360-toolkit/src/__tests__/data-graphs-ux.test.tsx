@@ -249,7 +249,6 @@ describe('DataGraphView UX improvements', () => {
     // Sidebar displays summary counts and explicit Real-Time / Standard labels
     expect(screen.getByText('1 Real-Time · 1 Standard')).toBeTruthy();
 
-    // Switch to Standard graph -> live=true is initially enabled
     fireEvent.click(screen.getByText('Account_360_Std'));
     const liveCheckbox = screen.getByLabelText(/live=true/i) as HTMLInputElement;
     expect(liveCheckbox.disabled).toBe(false);
@@ -257,7 +256,7 @@ describe('DataGraphView UX improvements', () => {
     // Mark Account_360_Std as Real-Time
     fireEvent.click(screen.getByRole('button', { name: 'Mark as Real-Time' }));
     expect(screen.getByText('2 Real-Time · 0 Standard')).toBeTruthy();
-    expect(liveCheckbox.disabled).toBe(true);
+    expect(liveCheckbox.disabled).toBe(false);
     expect(screen.getByText(/Marked "Account_360_Std" as Real-Time/)).toBeTruthy();
 
     // Persisted to localStorage
@@ -902,5 +901,47 @@ describe('DataGraphView UX improvements', () => {
       />
     );
     expect(screen.queryByDisplayValue('retail_id_77')).toBeNull();
+  });
+
+  it('defaults noCache to false so Data Graph queries do not bypass the real-time cache unless opted in', async () => {
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Unified_Profile_RT',
+        records: [{ ssot__Id__c: 'ui_1' }]
+      })
+    );
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v68.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn()}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const noCacheCheckbox = screen.getByLabelText(/noCache=true/i) as HTMLInputElement;
+    expect(noCacheCheckbox.checked).toBe(false);
+    expect(screen.queryByText(/noCache=true/i, { selector: 'div' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() => expect(rpcCall).toHaveBeenCalled());
+    expect(rpcCall).toHaveBeenCalledWith(
+      'graphs.query',
+      expect.objectContaining({
+        graphEntityName: 'Unified_Profile_RT',
+        noCache: false
+      })
+    );
   });
 });

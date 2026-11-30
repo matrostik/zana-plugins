@@ -157,7 +157,7 @@ describe('d360-utils', () => {
       expect(built.path).toContain('filters=%5BSalesOrder__dlm.Total__c+%3E+100%5D');
     });
 
-    it('omits live=true on Real-Time graphs with a clear warning and warns on multiple contact keys', () => {
+    it('passes live=true through on Real-Time graph lookups and warns on multiple contact keys', () => {
       const built = buildDataGraphQueryPath('v65.0', {
         graphEntityName: 'RT_Profile',
         graphType: 'real-time',
@@ -168,12 +168,11 @@ describe('d360-utils', () => {
         ],
         live: true
       });
-      expect(built.effectiveLive).toBe(false);
-      expect(built.path).not.toContain('live=true');
+      expect(built.effectiveLive).toBe(true);
+      expect(built.path).toContain('live=true');
       expect(built.path).toContain('lookupKeys=');
-      expect(built.warnings.length).toBe(2);
-      expect(built.warnings.some((w) => w.includes('contact lookups'))).toBe(true);
-      expect(built.warnings.some((w) => w.includes('live=true is not supported'))).toBe(true);
+      expect(built.warnings.length).toBe(1);
+      expect(built.warnings[0]).toContain('contact lookups');
     });
 
     it.each(['a,b', 'a]b', 'a=b'])('rejects an ambiguous lookup value %s', (value) => {

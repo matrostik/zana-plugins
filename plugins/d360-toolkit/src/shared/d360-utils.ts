@@ -264,8 +264,8 @@ export interface BuiltDataGraphRequest {
 
 /**
  * Build the Connect REST API path for querying a Data Graph by ID or lookupKeys.
- * Enforces Data 360 constraints (e.g., live=true unsupported on real-time graphs)
- * and prevents dot-segment path traversal outside `/ssot/data-graphs/data/`.
+ * Forwards `live=true` and `noCache=true` when explicitly requested, validates
+ * lookup keys/IDs, and prevents dot-segment path traversal outside `/ssot/data-graphs/data/`.
  */
 export function buildDataGraphQueryPath(
   apiVersion: string,
@@ -274,7 +274,6 @@ export function buildDataGraphQueryPath(
   const version = apiVersion || DEFAULT_API_VERSION;
   const entityName = validateSalesforceIdentifier(input.graphEntityName, 'Data Graph entity name');
   const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
-  const graphType: DataGraphType = input.graphType ?? 'standard';
   const warnings: string[] = [];
 
   const params = new URLSearchParams();
@@ -301,11 +300,8 @@ export function buildDataGraphQueryPath(
     params.set('filters', filters.startsWith('[') ? filters : `[${filters}]`);
   }
 
-  let effectiveLive = Boolean(input.live);
-  if (effectiveLive && graphType === 'real-time') {
-    effectiveLive = false;
-    warnings.push('live=true is not supported on Real-Time Data Graphs (already updated in real time) and was omitted.');
-  } else if (effectiveLive) {
+  const effectiveLive = Boolean(input.live);
+  if (effectiveLive) {
     params.set('live', 'true');
   }
   if (input.noCache) {
