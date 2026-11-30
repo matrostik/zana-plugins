@@ -2,6 +2,7 @@ import {
   AGENT_CELL_MAX_CHARS,
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
+  MAX_API_VERSION_OPTIONS,
   RT_PAYLOAD_LIMIT_BYTES,
   type D360ObjectSummary,
   type DataGraphLookupKey,
@@ -69,8 +70,8 @@ export function buildStarterSql(
     options.sampleObjectName?.trim() ||
     (prefix && ds.toLowerCase() !== DEFAULT_DATASPACE ? `${prefix}_Individual__dlm` : 'ssot__Individual__dlm');
   const header = prefix
-    ? `-- Data 360 SQL Workbench · Data Space: ${ds} (prefix: ${prefix})`
-    : `-- Data 360 SQL Workbench · Data Space: ${ds}`;
+    ? `-- Data 360 Query Studio · Data Space: ${ds} (prefix: ${prefix})`
+    : `-- Data 360 Query Studio · Data Space: ${ds}`;
   return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
 }
 
@@ -514,6 +515,25 @@ export function truncateCellForAgent(value: unknown, maxChars = AGENT_CELL_MAX_C
 
 export function isValidApiVersion(version: string): boolean {
   return /^v\d{2,3}\.0$/.test(version.trim());
+}
+
+/**
+ * Parse the `GET /services/data` response (`[{ version: "66.0", label, url }]`) into
+ * normalized `vNN.0` versions, newest first, capped at `limit`. Malformed entries are skipped.
+ */
+export function parseApiVersionsResponse(raw: unknown, limit = MAX_API_VERSION_OPTIONS): string[] {
+  if (!Array.isArray(raw) || limit <= 0) return [];
+  const versions = new Set<string>();
+  for (const entry of raw) {
+    const rawVersion = entry && typeof entry === 'object' ? (entry as { version?: unknown }).version : undefined;
+    if (typeof rawVersion !== 'string') continue;
+    const trimmed = rawVersion.trim();
+    const normalized = trimmed.startsWith('v') ? trimmed : `v${trimmed}`;
+    if (isValidApiVersion(normalized)) versions.add(normalized);
+  }
+  return Array.from(versions)
+    .sort((a, b) => Number.parseFloat(b.slice(1)) - Number.parseFloat(a.slice(1)))
+    .slice(0, limit);
 }
 
 function mergeDataSpaces(a?: readonly string[], b?: readonly string[]): string[] | undefined {

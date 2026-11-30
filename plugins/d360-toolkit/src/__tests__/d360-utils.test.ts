@@ -8,6 +8,7 @@ import {
   isValidApiVersion,
   mergeCatalogObjects,
   normalizeDataGraphResult,
+  parseApiVersionsResponse,
   stripLeadingSqlComments,
   truncateCellForAgent,
   validateReadOnlySql
@@ -312,6 +313,33 @@ describe('d360-utils', () => {
       expect(isValidApiVersion('v100.0')).toBe(true);
       expect(isValidApiVersion('65.0')).toBe(false);
       expect(isValidApiVersion('v65.1')).toBe(false);
+    });
+  });
+
+  describe('parseApiVersionsResponse', () => {
+    const entry = (version: unknown) => ({ label: 'x', url: `/services/data/v${version}`, version });
+
+    it('returns the 5 newest versions, newest first, normalized to vNN.0', () => {
+      const raw = ['60.0', '61.0', '62.0', '63.0', '64.0', '65.0', '66.0'].map(entry);
+      expect(parseApiVersionsResponse(raw)).toEqual(['v66.0', 'v65.0', 'v64.0', 'v63.0', 'v62.0']);
+    });
+
+    it('sorts numerically, de-dupes, and accepts already-prefixed versions', () => {
+      const raw = [entry('9.0'), entry('100.0'), entry('66.0'), entry('v66.0'), entry('65.0')];
+      expect(parseApiVersionsResponse(raw)).toEqual(['v100.0', 'v66.0', 'v65.0']);
+    });
+
+    it('skips malformed entries', () => {
+      const raw = [null, 'v66.0', {}, entry(66), entry('66.5'), entry(' 64.0 '), entry('abc')];
+      expect(parseApiVersionsResponse(raw)).toEqual(['v64.0']);
+    });
+
+    it('handles empty, non-array, and limit boundary inputs', () => {
+      expect(parseApiVersionsResponse([])).toEqual([]);
+      expect(parseApiVersionsResponse({ versions: [] })).toEqual([]);
+      expect(parseApiVersionsResponse(null)).toEqual([]);
+      expect(parseApiVersionsResponse([entry('66.0'), entry('65.0')], 1)).toEqual(['v66.0']);
+      expect(parseApiVersionsResponse([entry('66.0')], 0)).toEqual([]);
     });
   });
 });

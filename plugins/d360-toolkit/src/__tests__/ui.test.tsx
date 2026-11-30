@@ -182,6 +182,8 @@ describe('D360 Toolkit frontend', () => {
           return SAMPLE_WORKBENCH;
         case 'orgs.list':
           return SAMPLE_ORGS;
+        case 'orgs.apiVersions':
+          return ['v67.0', 'v66.0', 'v65.0', 'v64.0', 'v63.0'];
         case 'dataspaces.list':
           return [
             { name: 'default', label: 'Default', status: 'Active' },
@@ -380,10 +382,12 @@ describe('D360 Toolkit frontend', () => {
     }
   );
 
-  it('exercises SQL Workbench schema search, tabs, saved/history drawers, pagination, export, and ID jump', async () => {
+  it('exercises Query Studio schema search, tabs, saved/history drawers, pagination, export, and cell highlight/copy', async () => {
     URL.createObjectURL = vi.fn(() => 'blob:mock');
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
 
     render(<D360ProjectTab />);
 
@@ -423,7 +427,7 @@ describe('D360 Toolkit frontend', () => {
     expect(screen.getByText('42 ms', { exact: false })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
-    // Run SQL, paginate Next & Prev, Export CSV & JSON, then jump to Data Graph via ID cell
+    // Run SQL, paginate Next & Prev, Export CSV & JSON, then highlight & copy ID cell (no link navigation)
     fireEvent.click(screen.getByRole('button', { name: /Run Query/ }));
     await waitFor(() => expect(screen.getByText('ui_0019f')).toBeTruthy());
 
@@ -438,9 +442,15 @@ describe('D360 Toolkit frontend', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Export JSON' }));
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.export', expect.objectContaining({ format: 'json', dataspace: 'default' })));
 
-    // Click ID cell to jump into Data Graph Explorer
-    fireEvent.click(screen.getByText('ui_00200'));
-    await waitFor(() => expect(screen.getByDisplayValue('ui_00200')).toBeTruthy());
+    // Click ID cell to highlight (no Data Graphs link) and copy via cell copy button
+    const idText = screen.getByText('ui_00200');
+    expect(idText.closest('button')).toBeNull();
+    const idTd = idText.closest('td')!;
+    fireEvent.click(idTd);
+    expect(idTd.className).toContain('d360-td-selected');
+    expect(screen.getByTestId('d360-results-table')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy ssot__Id__c value' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('ui_00200'));
   });
 
   it('exercises Data Graph Explorer lookupKeys, presets, nested hierarchy, Live Watch diff, and Prod refresh', async () => {
@@ -539,10 +549,26 @@ describe('D360 Toolkit frontend', () => {
       expect(mockRpcCall).toHaveBeenCalledWith('orgs.setPrefs', expect.objectContaining({ isProdOverride: false }))
     );
 
-    const apiSelects = screen.getAllByDisplayValue('v65.0 (default)');
-    fireEvent.change(apiSelects[0], { target: { value: 'v66.0' } });
+    // API version: unpinned orgs default to the org's latest discovered version, with the last 5 offered.
+    const apiSelect = screen.getByLabelText('API version for d360-prod') as HTMLSelectElement;
+    await waitFor(() => expect(screen.getAllByText('Latest (v67.0)').length).toBeGreaterThan(0));
+    expect(mockRpcCall).toHaveBeenCalledWith('orgs.apiVersions', { orgKey: 'd360-prod' });
+    expect(apiSelect.value).toBe('auto');
+    expect(Array.from(apiSelect.options).map((o) => o.value)).toEqual([
+      'auto',
+      'v67.0',
+      'v66.0',
+      'v65.0',
+      'v64.0',
+      'v63.0'
+    ]);
+    fireEvent.change(apiSelect, { target: { value: 'v66.0' } });
     await waitFor(() =>
       expect(mockRpcCall).toHaveBeenCalledWith('orgs.setPrefs', expect.objectContaining({ apiVersion: 'v66.0' }))
+    );
+    fireEvent.change(apiSelect, { target: { value: 'auto' } });
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.setPrefs', expect.objectContaining({ apiVersion: null }))
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Use for Project' }));

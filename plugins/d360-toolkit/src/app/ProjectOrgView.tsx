@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DataSpaceInfo, ProjectOrgBinding, SfCliStatus, SfOrgSummary } from '../shared/types.ts';
 
 export interface ProjectOrgViewProps {
@@ -118,7 +118,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
 
   const updateOrgPref = async (
     org: SfOrgSummary,
-    patch: { apiVersion?: string; isProdOverride?: boolean; defaultDataspace?: string | null }
+    patch: { apiVersion?: string | null; isProdOverride?: boolean; defaultDataspace?: string | null }
   ) => {
     const key = org.alias ?? org.username;
     try {
@@ -126,6 +126,16 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
       onRescanOrgs();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const loadApiVersionsForOrg = async (org: SfOrgSummary): Promise<string[]> => {
+    const key = org.alias ?? org.username;
+    try {
+      return await rpcCall<string[]>('orgs.apiVersions', { orgKey: key });
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+      return [];
     }
   };
 
@@ -225,6 +235,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
             onBindOrg={onBindOrg}
             onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
             onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
+            loadApiVersions={loadApiVersionsForOrg}
             onDefaultDataspaceChange={(org, defaultDataspace) => updateOrgPref(org, { defaultDataspace })}
             onLoadSpaces={loadSpacesForOrg}
             onRemoveOrg={removeOrg}
@@ -364,10 +375,12 @@ function AgentToolsCard() {
   );
 }
 
-function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
+function OrgPrefsControls({ org, isActive, onToggleProd, onApiVersionChange, loadApiVersions }: {
   org: SfOrgSummary;
+  isActive: boolean;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
-  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
+  loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
 }) {
   return (
     <>
@@ -387,17 +400,98 @@ function OrgPrefsControls({ org, onToggleProd, onApiVersionChange }: {
         </span>
       </td>
       <td>
-        <select
-          className="d360-input"
-          value={org.apiVersion}
-          onChange={(e) => void onApiVersionChange(org, e.target.value)}
-        >
-          <option value="v64.0">v64.0</option>
-          <option value="v65.0">v65.0 (default)</option>
-          <option value="v66.0">v66.0</option>
-        </select>
+        <ApiVersionSelect
+          org={org}
+          isActive={isActive}
+          loadApiVersions={loadApiVersions}
+          onApiVersionChange={onApiVersionChange}
+        />
       </td>
     </>
+  );
+}
+
+/** `<select>` value meaning "follow the org's latest supported version" (sent to the server as `null`). */
+const AUTO_API_VERSION_VALUE = 'auto';
+
+/** Orgs whose CLI auth is known-broken are skipped so the table doesn't fire failing discovery calls. */
+function canDiscoverApiVersions(org: SfOrgSummary): boolean {
+  return !org.connectedStatus || org.connectedStatus === 'Connected';
+}
+
+/**
+ * API Version picker: "Latest" (auto, the default) plus the org's 5 most recent supported versions.
+ * Reuses prefetched discovery for the active org and discovers inactive orgs lazily when the
+ * picker is focused or opened, avoiding N concurrent Salesforce requests on table mount.
+ */
+function ApiVersionSelect({ org, isActive, loadApiVersions, onApiVersionChange }: {
+  org: SfOrgSummary;
+  isActive: boolean;
+  loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
+  onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
+}) {
+  const [versions, setVersions] = useState<string[]>([]);
+  const orgKey = org.alias ?? org.username;
+  const discoverable = canDiscoverApiVersions(org);
+  const requestedOrgRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    requestedOrgRef.current = null;
+    setVersions([]);
+  }, [orgKey]);
+
+  const discoverVersions = useCallback(() => {
+    if (!discoverable || requestedOrgRef.current === orgKey) return;
+    requestedOrgRef.current = orgKey;
+    loadApiVersions(org)
+      .then((list) => {
+        if (mountedRef.current && requestedOrgRef.current === orgKey) {
+          setVersions(Array.isArray(list) ? list : []);
+        }
+      })
+      .catch(() => {
+        // loadApiVersions reports errors itself; keep the fallback options.
+      });
+  }, [discoverable, orgKey, org, loadApiVersions]);
+
+  useEffect(() => {
+    if (isActive && discoverable) {
+      discoverVersions();
+    }
+  }, [isActive, discoverable, orgKey]);
+
+  const pinned = Boolean(org.hasExplicitApiVersion);
+  const latest = versions[0] ?? (pinned ? null : org.apiVersion);
+  const options = versions.includes(org.apiVersion) ? versions : [...versions, org.apiVersion];
+
+  return (
+    <select
+      className="d360-input"
+      aria-label={`API version for ${orgKey}`}
+      value={pinned ? org.apiVersion : AUTO_API_VERSION_VALUE}
+      onFocus={discoverVersions}
+      onPointerDown={discoverVersions}
+      onMouseDown={discoverVersions}
+      onChange={(e) => {
+        const next = e.target.value;
+        void onApiVersionChange(org, next === AUTO_API_VERSION_VALUE ? null : next);
+      }}
+    >
+      <option value={AUTO_API_VERSION_VALUE}>{latest ? `Latest (${latest})` : 'Latest'}</option>
+      {options.map((v) => (
+        <option key={v} value={v}>
+          {v}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -479,6 +573,7 @@ function ProjectOrgRow({
   onBindOrg,
   onToggleProd,
   onApiVersionChange,
+  loadApiVersions,
   onDefaultDataspaceChange,
   onLoadSpaces,
   onRemoveOrg
@@ -492,7 +587,8 @@ function ProjectOrgRow({
   removing: boolean;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
-  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
+  loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
   onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
   onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
@@ -513,7 +609,13 @@ function ProjectOrgRow({
         <strong>{org.alias ?? org.username}</strong>
         {org.alias && <div style={{ fontSize: 11, opacity: 0.7 }}>{org.username}</div>}
       </td>
-      <OrgPrefsControls org={org} onToggleProd={onToggleProd} onApiVersionChange={onApiVersionChange} />
+      <OrgPrefsControls
+        org={org}
+        isActive={isActive}
+        onToggleProd={onToggleProd}
+        onApiVersionChange={onApiVersionChange}
+        loadApiVersions={loadApiVersions}
+      />
       <DefaultDataspaceCell
         org={org}
         orgKey={key}
@@ -584,6 +686,7 @@ function ProjectOrgsTable({
   onBindOrg,
   onToggleProd,
   onApiVersionChange,
+  loadApiVersions,
   onDefaultDataspaceChange,
   onLoadSpaces,
   onRemoveOrg
@@ -597,7 +700,8 @@ function ProjectOrgsTable({
   removingOrgKey: string | null;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
-  onApiVersionChange: (org: SfOrgSummary, version: string) => Promise<void>;
+  onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
+  loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
   onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
   onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
@@ -639,6 +743,7 @@ function ProjectOrgsTable({
               onBindOrg={onBindOrg}
               onToggleProd={onToggleProd}
               onApiVersionChange={onApiVersionChange}
+              loadApiVersions={loadApiVersions}
               onDefaultDataspaceChange={onDefaultDataspaceChange}
               onLoadSpaces={onLoadSpaces}
               onRemoveOrg={onRemoveOrg}

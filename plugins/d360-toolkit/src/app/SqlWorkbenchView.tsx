@@ -60,8 +60,7 @@ export interface SqlWorkbenchViewProps {
   history: QueryHistoryRecord[];
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
-  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<void>;
-  onInspectIdInGraph: (recordId: string) => void;
+  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<boolean | void>;
   onError: (msg: string | null) => void;
 }
 
@@ -70,6 +69,7 @@ const FALLBACK_SPLIT_HEIGHT_PX = 500;
 const DEFAULT_DRAWER_WIDTH = 300;
 const MIN_DRAWER_WIDTH = 220;
 const MAX_DRAWER_WIDTH = 520;
+const SKELETON_ROW_WIDTHS = ['78%', '64%', '86%', '70%', '58%', '82%'] as const;
 
 function triggerTextDownload(filename: string, content: string, mime: string): void {
   if (typeof document === 'undefined' || typeof URL === 'undefined') return;
@@ -103,7 +103,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     rpcCall,
     onWorkbenchChanged,
     onSwitchDataspace,
-    onInspectIdInGraph,
     onError
   } = props;
 
@@ -763,7 +762,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               </div>
             </div>
 
-            <SqlResultsTable result={result} onInspectIdInGraph={onInspectIdInGraph} />
+            <SqlResultsTable result={result} />
           </div>
         </div>
       </div>
@@ -1122,7 +1121,14 @@ function SchemaExplorer({
             onClick={onRefreshCatalog}
             disabled={!orgKey || catalogLoading}
           >
-            {catalogLoading ? 'Loading…' : '↻ Refresh'}
+            {catalogLoading ? (
+              <>
+                <span className="d360-spinner" aria-hidden="true" />
+                Loading…
+              </>
+            ) : (
+              '↻ Refresh'
+            )}
           </button>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
@@ -1153,7 +1159,10 @@ function SchemaExplorer({
         </div>
         {showIncrementalBar && (
           <div className="d360-progress-strip" role="status">
-            Loading {catalogProgress!.pendingLabels.join(', ')}… ({catalog!.objects.length} loaded)
+            <span className="d360-spinner" aria-hidden="true" />
+            <span>
+              Loading {catalogProgress!.pendingLabels.join(', ')}… ({catalog!.objects.length} loaded)
+            </span>
           </div>
         )}
         {showPartialWarning && (
@@ -1167,24 +1176,40 @@ function SchemaExplorer({
         {!orgKey ? (
           <div className="d360-empty">Select an org above to browse Data 360 schemas.</div>
         ) : groupedObjects.length === 0 ? (
-          <div className="d360-empty">
-            <div>
-              {catalogLoading ? `Loading metadata for ${dataspace}…` : `No matching objects in ${dataspace}.`}
+          catalogLoading ? (
+            <div className="d360-schema-loading" role="status" data-testid="d360-schema-loading">
+              <div className="d360-schema-loading-head">
+                <span className="d360-spinner" aria-hidden="true" />
+                <span>Loading metadata for {dataspace}…</span>
+              </div>
+              <div className="d360-skeleton-group-head" aria-hidden="true" />
+              <div className="d360-skeleton-list" aria-hidden="true">
+                {SKELETON_ROW_WIDTHS.map((width, idx) => (
+                  <div key={idx} className="d360-skeleton-row">
+                    <span className="d360-skeleton-bar" style={{ width }} />
+                    <span className="d360-skeleton-pill" />
+                  </div>
+                ))}
+              </div>
             </div>
-            {!catalogLoading && hasActiveFilter && (
-              <button
-                type="button"
-                className="d360-btn d360-btn-sm"
-                style={{ marginTop: 8 }}
-                onClick={() => {
-                  onSchemaSearchChange('');
-                  onKindFilterChange('all');
-                }}
-              >
-                Clear search &amp; filter
-              </button>
-            )}
-          </div>
+          ) : (
+            <div className="d360-empty">
+              <div>No matching objects in {dataspace}.</div>
+              {hasActiveFilter && (
+                <button
+                  type="button"
+                  className="d360-btn d360-btn-sm"
+                  style={{ marginTop: 8 }}
+                  onClick={() => {
+                    onSchemaSearchChange('');
+                    onKindFilterChange('all');
+                  }}
+                >
+                  Clear search &amp; filter
+                </button>
+              )}
+            </div>
+          )
         ) : (
           groupedObjects.map((group) => {
             const visibleLimit = groupLimits[group.kind] ?? SCHEMA_GROUP_PAGE_SIZE;
@@ -1237,7 +1262,10 @@ function SchemaExplorer({
                             </button>
                           </div>
                           {obj.fields.length === 0 && describingObj === obj.name ? (
-                            <div style={{ fontSize: 11, opacity: 0.7, padding: '3px 6px' }}>Loading fields…</div>
+                            <div className="d360-inline-loading" role="status">
+                              <span className="d360-spinner" aria-hidden="true" />
+                              <span>Loading fields…</span>
+                            </div>
                           ) : (
                             obj.fields.map((f) => (
                               <div

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildDataGraphQueryPath,
   diffJsonSnapshots,
@@ -8,6 +8,7 @@ import {
   DEFAULT_DATASPACE,
   WATCH_AUTO_PAUSE_MS,
   type D360ObjectSummary,
+  type DataGraphHistoryRecord,
   type DataGraphLookupKey,
   type DataGraphNode,
   type DataGraphPresetRecord,
@@ -16,6 +17,7 @@ import {
   type DataGraphType,
   type SchemaCatalog
 } from '../shared/types.ts';
+import { GraphHistoryDrawer } from './GraphHistoryDrawer.tsx';
 import { GraphPayloadViewer } from './GraphPayloadViewer.tsx';
 import { buildSuggestedPresetName, GraphPresetsBar } from './GraphPresetsBar.tsx';
 import { buildGraphLookupCatalog, LookupKeyRow } from './LookupKeyCombo.tsx';
@@ -26,6 +28,12 @@ import {
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH
 } from './ui-utils.ts';
+import {
+  DEFAULT_HISTORY_DRAWER_WIDTH,
+  MAX_HISTORY_DRAWER_WIDTH,
+  MIN_HISTORY_DRAWER_WIDTH,
+  useGraphHistoryController
+} from './useGraphHistoryController.ts';
 
 export const GRAPH_TYPE_OVERRIDES_STORAGE_KEY = 'd360-toolkit:graph-type-overrides';
 
@@ -58,6 +66,7 @@ function writeGraphTypeOverrides(next: Record<string, DataGraphType>): void {
 export interface DataGraphViewProps {
   projectId: string;
   orgKey: string | null;
+  orgAliases?: readonly string[];
   isProdOrg: boolean;
   dataspace: string;
   dataspacePrefix?: string;
@@ -67,11 +76,11 @@ export interface DataGraphViewProps {
   catalog?: SchemaCatalog | null;
   onDescribeObject?: (objectName: string) => Promise<D360ObjectSummary | null | void>;
   presets: DataGraphPresetRecord[];
-  initialRecordId?: string | null;
+  history?: DataGraphHistoryRecord[];
   sidebarWidth?: number;
   onSidebarWidthChange?: (updater: number | ((prev: number) => number)) => void;
   onRefreshGraphs: () => void;
-  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<void>;
+  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<boolean | void>;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
   onError: (msg: string | null) => void;
@@ -120,6 +129,7 @@ export function DataGraphView(props: DataGraphViewProps) {
   const {
     projectId,
     orgKey,
+    orgAliases,
     isProdOrg,
     dataspace,
     dataspacePrefix,
@@ -128,7 +138,7 @@ export function DataGraphView(props: DataGraphViewProps) {
     graphsLoading,
     catalog = null,
     presets,
-    initialRecordId,
+    history = [],
     onRefreshGraphs,
     onSwitchDataspace,
     rpcCall,
@@ -175,13 +185,13 @@ export function DataGraphView(props: DataGraphViewProps) {
   const activeContextRef = useRef(contextKey);
   activeContextRef.current = contextKey;
 
-  const stopWatch = () => {
+  const stopWatch = useCallback(() => {
     if (watchTimerRef.current) {
       clearInterval(watchTimerRef.current);
       watchTimerRef.current = null;
     }
     setWatching(false);
-  };
+  }, []);
 
   const applyPresetValues = (p: DataGraphPresetRecord) => {
     setSelectedName(p.graphEntityName);
@@ -196,6 +206,32 @@ export function DataGraphView(props: DataGraphViewProps) {
     setPresetName(p.name);
     setStatusNotice(`Loaded preset "${p.name}".`);
   };
+
+  const applyMatchedHistoryValues = useCallback(
+    (h: DataGraphHistoryRecord, matchedGraph: DataGraphSummary) => {
+      stopWatch();
+      if (matchedGraph.type !== h.graphType) {
+        const overrideKey = `${contextKey}::${matchedGraph.apiName}`;
+        setTypeOverrides((prev) => {
+          const next = { ...prev, [overrideKey]: h.graphType };
+          writeGraphTypeOverrides(next);
+          return next;
+        });
+      }
+      setSelectedName(matchedGraph.entityName);
+      setMode(h.mode);
+      setRecordId(h.recordId ?? '');
+      setLookupKeys(h.lookupKeys.length > 0 ? h.lookupKeys : [{ fieldPath: '', value: '' }]);
+      setFieldsProj(h.fields ?? '');
+      setFiltersProj(h.filters ?? '');
+      setLive(h.graphType === 'real-time' ? false : Boolean(h.live));
+      setNoCache(h.noCache !== false);
+      setActivePresetId(null);
+      setPresetName('');
+      setStatusNotice(`Loaded history query for "${matchedGraph.entityName}".`);
+    },
+    [contextKey, stopWatch]
+  );
 
   // Stop Live Watch and reset selected graph / payload when switching org or Data Space.
   const prevContextRef = useRef(contextKey);
@@ -214,17 +250,17 @@ export function DataGraphView(props: DataGraphViewProps) {
       } else {
         setStatusNotice(null);
       }
-      const pending = pendingPresetRef.current;
-      if (pending && (pending.dataspace || DEFAULT_DATASPACE) === dataspace) {
-        pendingPresetRef.current = null;
-        applyPresetValues(pending);
+      const pendingPreset = pendingPresetRef.current;
+      pendingPresetRef.current = null;
+      if (pendingPreset && (pendingPreset.dataspace || DEFAULT_DATASPACE) === dataspace) {
+        applyPresetValues(pendingPreset);
       } else {
         setSelectedName('');
         setActivePresetId(null);
         setLookupKeys([{ fieldPath: '', value: '' }]);
       }
     }
-  }, [contextKey, dataspace]);
+  }, [contextKey, dataspace, stopWatch]);
 
   const resolvedGraphs = useMemo(
     () =>
@@ -235,6 +271,25 @@ export function DataGraphView(props: DataGraphViewProps) {
       }),
     [graphs, contextKey, typeOverrides]
   );
+
+  const clearPendingPreset = useCallback(() => {
+    pendingPresetRef.current = null;
+  }, []);
+
+  const historyController = useGraphHistoryController({
+    orgKey,
+    orgAliases,
+    dataspace,
+    contextKey,
+    graphsLoading,
+    resolvedGraphs,
+    history,
+    workspaceRef,
+    onSwitchDataspace,
+    onApplyMatchedHistory: applyMatchedHistoryValues,
+    onBeforeCrossSpaceSwitch: clearPendingPreset,
+    onError
+  });
 
   const realTimeCount = useMemo(
     () => resolvedGraphs.filter((g) => g.type === 'real-time').length,
@@ -275,13 +330,6 @@ export function DataGraphView(props: DataGraphViewProps) {
       setLookupKeys([{ fieldPath: selectedGraph.lookupCandidates[0], value: lookupKeys[0].value }]);
     }
   }, [selectedGraph]);
-
-  useEffect(() => {
-    if (initialRecordId) {
-      setMode('id');
-      setRecordId(initialRecordId);
-    }
-  }, [initialRecordId]);
 
   useEffect(() => {
     return () => {
@@ -351,12 +399,15 @@ export function DataGraphView(props: DataGraphViewProps) {
       return;
     }
     const fetchContext = `${orgKey}::${dataspace}`;
+    const shouldRecordHistory = !computeDiff;
     fetchInFlightRef.current = true;
     setFetching(true);
     onError(null);
     try {
       const res = await rpcCall<DataGraphQueryResult>('graphs.query', {
         orgKey,
+        projectId,
+        recordHistory: shouldRecordHistory,
         graphEntityName: selectedGraph.entityName,
         graphType: selectedGraph.type,
         dataspace,
@@ -377,10 +428,16 @@ export function DataGraphView(props: DataGraphViewProps) {
       }
       prevRecordsRef.current = nextPayload;
       setResult(res);
+      if (shouldRecordHistory) {
+        onWorkbenchChanged();
+      }
     } catch (err) {
       if (activeContextRef.current !== fetchContext) return;
       onError(err instanceof Error ? err.message : String(err));
       stopWatch();
+      if (shouldRecordHistory) {
+        onWorkbenchChanged();
+      }
     } finally {
       if (activeContextRef.current === fetchContext) {
         fetchInFlightRef.current = false;
@@ -513,10 +570,14 @@ export function DataGraphView(props: DataGraphViewProps) {
     const presetSpace = p.dataspace || DEFAULT_DATASPACE;
     if (presetSpace !== dataspace) {
       pendingPresetRef.current = p;
-      await onSwitchDataspace(
+      historyController.clearPendingReplay();
+      const switched = await onSwitchDataspace(
         presetSpace,
         `Switched Data Space to "${presetSpace}" to apply preset "${p.name}".`
       );
+      if (switched === false) {
+        pendingPresetRef.current = null;
+      }
       return;
     }
     applyPresetValues(p);
@@ -734,6 +795,13 @@ export function DataGraphView(props: DataGraphViewProps) {
               >
                 ↻ Refresh
               </button>
+              <button
+                type="button"
+                className={`d360-btn d360-btn-sm ${historyController.historyOpen ? 'd360-btn-primary' : ''}`}
+                onClick={() => historyController.setHistoryOpen((prev) => !prev)}
+              >
+                ◷ History ({historyController.spaceHistoryCount})
+              </button>
             </div>
           </div>
 
@@ -798,6 +866,10 @@ export function DataGraphView(props: DataGraphViewProps) {
             onSavePreset={handleSavePreset}
             onApplyPreset={applyPreset}
             onDeletePreset={handleDeletePreset}
+            onClearActivePreset={() => {
+              setActivePresetId(null);
+              setPresetName('');
+            }}
           />
 
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', fontSize: 11.5 }}>
@@ -848,6 +920,32 @@ export function DataGraphView(props: DataGraphViewProps) {
           statusNotice={statusNotice}
         />
       </div>
+
+      {historyController.historyOpen && (
+        <>
+          <ResizeHandle
+            orientation="vertical"
+            ariaLabel="Resize Data Graph History drawer width"
+            valueNow={historyController.drawerWidth}
+            valueMin={MIN_HISTORY_DRAWER_WIDTH}
+            valueMax={MAX_HISTORY_DRAWER_WIDTH}
+            step={16}
+            onDelta={historyController.handleDrawerDelta}
+            onStep={(delta) => historyController.handleDrawerDelta(delta)}
+            onReset={() => historyController.setDrawerWidth(DEFAULT_HISTORY_DRAWER_WIDTH)}
+          />
+          <GraphHistoryDrawer
+            width={historyController.drawerWidth}
+            activeDataspace={dataspace}
+            showAllSpaces={historyController.showAllSpaceHistory}
+            onToggleAllSpaces={historyController.setShowAllSpaceHistory}
+            history={historyController.visibleHistory}
+            totalHistoryCount={historyController.orgHistoryCount}
+            onClose={() => historyController.setHistoryOpen(false)}
+            onLoadHistory={historyController.handleLoadHistory}
+          />
+        </>
+      )}
     </div>
   );
 }

@@ -217,8 +217,8 @@ export function useD360ProjectData(
   }, [activeScopeKey]);
 
   const bindProject = useCallback(
-    async (nextOrg: string | null, nextDs?: string | null, notice?: string) => {
-      if (!projectId) return;
+    async (nextOrg: string | null, nextDs?: string | null, notice?: string): Promise<boolean> => {
+      if (!projectId) return false;
       setError(null);
       if (nextOrg !== activeOrgKey || nextDs) {
         setUnverifiedOverride((prev) => (prev && prev.orgKey === nextOrg && nextDs === prev.dataspace ? prev : null));
@@ -231,8 +231,10 @@ export function useD360ProjectData(
         await rpcCall('orgs.bindProject', args);
         await loadWorkbench();
         if (notice) setContextNotice(notice);
+        return true;
       } catch (err) {
         setError(toErrorMessage(err));
+        return false;
       }
     },
     [projectId, activeOrgKey, rpcCall, loadWorkbench]
@@ -434,9 +436,9 @@ export function useD360ProjectData(
   }, [activeOrgKey, activeDataspace, dataspacePhase, showUnmappedDmos, cliUnavailable, loadCatalog]);
 
   const switchDataspace = useCallback(
-    async (nextDs: string, notice?: string) => {
-      if (!activeOrgKey) return;
-      await bindProject(activeOrgKey, nextDs, notice);
+    async (nextDs: string, notice?: string): Promise<boolean> => {
+      if (!activeOrgKey) return false;
+      return bindProject(activeOrgKey, nextDs, notice);
     },
     [activeOrgKey, bindProject]
   );

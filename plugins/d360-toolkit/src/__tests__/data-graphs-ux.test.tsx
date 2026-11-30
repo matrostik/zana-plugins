@@ -6,6 +6,7 @@ import { GraphPayloadViewer } from '../app/GraphPayloadViewer.tsx';
 import { decodeEmbeddedJsonPayload, decodeHtmlEntities, formatJsonPayload } from '../shared/json-payload-utils.ts';
 import {
   RT_PAYLOAD_LIMIT_BYTES,
+  type DataGraphHistoryRecord,
   type DataGraphPresetRecord,
   type DataGraphQueryResult,
   type DataGraphSummary,
@@ -375,7 +376,7 @@ describe('DataGraphView UX improvements', () => {
     expect(screen.queryByRole('option', { name: /UnifiedIndividual__dlm/ })).toBeNull();
   });
 
-  it('decodes embedded JSON blobs, beautifies with 2sp/4sp indentation, compacts, and copies JSON', async () => {
+  it('auto-decodes embedded JSON by default on Beautify, allows toggling Decode off, formats 2sp/4sp, compacts, and copies JSON', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
@@ -419,21 +420,30 @@ describe('DataGraphView UX improvements', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
     await waitFor(() => expect(screen.getByText('25 ms')).toBeTruthy());
 
-    // Decode button detects 1 embedded JSON string
-    const decodeBtn = screen.getByRole('button', { name: 'Decode (1)' });
-    fireEvent.click(decodeBtn);
-    expect(screen.getByRole('button', { name: 'Decoded (1)' })).toBeTruthy();
-    // Nested decoded keys now appear in JSON Tree
-    expect(screen.getByText('segment')).toBeTruthy();
-    expect(screen.getByText('"VIP"')).toBeTruthy();
+    // Initially in Tree view, Decode is not yet enabled
+    expect(screen.getByRole('button', { name: 'Decode (1)' })).toBeTruthy();
 
-    // Beautify switches to syntax-highlighted Raw JSON with 2sp/4sp toggle
+    // Clicking Beautify automatically enables Decode by default and renders decoded, highlighted JSON
     fireEvent.click(screen.getByRole('button', { name: 'Beautify' }));
+    expect(screen.getByRole('button', { name: 'Decoded (1)' })).toBeTruthy();
     const rawPre = screen.getByTestId('d360-raw-json');
     expect(rawPre.querySelector('.d360-json-key')).toBeTruthy();
     expect(rawPre.textContent).toContain('\n  "json_blob__c": {\n    "segment": "VIP"');
 
-    // Toggle indentation to 4sp
+    // User can still manually toggle Decoded off to inspect the raw stringified blob
+    fireEvent.click(screen.getByRole('button', { name: 'Decoded (1)' }));
+    expect(screen.getByRole('button', { name: 'Decode (1)' })).toBeTruthy();
+    expect(screen.getByTestId('d360-raw-json').textContent).toContain('"json_blob__c": "{\\"segment\\":\\"VIP\\",\\"score\\":98}"');
+
+    // Re-enable Decode and verify decoded keys also appear in JSON Tree
+    fireEvent.click(screen.getByRole('button', { name: 'Decode (1)' }));
+    expect(screen.getByRole('button', { name: 'Decoded (1)' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'JSON Tree' }));
+    expect(screen.getByText('segment')).toBeTruthy();
+    expect(screen.getByText('"VIP"')).toBeTruthy();
+
+    // Switch back to Beautify and toggle indentation to 4sp
+    fireEvent.click(screen.getByRole('button', { name: 'Beautify' }));
     fireEvent.click(screen.getByRole('button', { name: '2sp' }));
     expect(screen.getByRole('button', { name: '4sp' })).toBeTruthy();
     expect(screen.getByTestId('d360-raw-json').textContent).toContain('\n    "json_blob__c": {\n        "segment": "VIP"');
@@ -452,7 +462,7 @@ describe('DataGraphView UX improvements', () => {
     expect(screen.getByText('Copied')).toBeTruthy();
   });
 
-  it('supports friendly preset saving (auto-name, Enter, Update, ID mode) and deleting existing presets', async () => {
+  it('keeps presets in the combobox without pills, and reveals Update & Delete once a preset is selected', async () => {
     const rpcCall = vi.fn().mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       if (method === 'graphs.presets.save') {
         return {
@@ -492,6 +502,10 @@ describe('DataGraphView UX improvements', () => {
       />
     );
 
+    // Preset pill strip is not rendered; presets live in the combobox and Delete is hidden until selected
+    expect(screen.queryByLabelText('Saved Data Graph presets')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Delete preset/i })).toBeNull();
+
     // 1. Auto-suggested name when clicking Save Preset with blank input
     fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'alice@example.com' } });
     fireEvent.click(screen.getByRole('button', { name: /Save Preset/ }));
@@ -512,12 +526,14 @@ describe('DataGraphView UX improvements', () => {
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith(
         'graphs.presets.save',
-        expect.objectContaining({ name: 'Quick Enter Preset' })
+        expect.objectContaining({ name: 'Quick Enter Preset' }
+        )
       )
     );
 
-    // 3. Load existing preset chip -> Update button appears and overwrites by id
-    fireEvent.click(screen.getByRole('button', { name: 'VIP Lookup' }));
+    // 3. Select existing preset from combobox -> Update and Delete buttons appear
+    const presetSelect = screen.getByLabelText('Load Data Graph preset') as HTMLSelectElement;
+    fireEvent.change(presetSelect, { target: { value: 'preset-1' } });
     const updateBtn = screen.getByRole('button', { name: 'Update “VIP Lookup”' });
     fireEvent.click(updateBtn);
     await waitFor(() =>
@@ -531,7 +547,7 @@ describe('DataGraphView UX improvements', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Primary Key ID' }));
     expect(screen.getByTestId('d360-preset-bar')).toBeTruthy();
 
-    // 5. Delete existing preset via chip delete button
+    // 5. Delete selected preset via the Delete button
     fireEvent.click(screen.getByRole('button', { name: 'Delete preset VIP Lookup' }));
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith('graphs.presets.delete', {
@@ -540,6 +556,7 @@ describe('DataGraphView UX improvements', () => {
       })
     );
     expect(screen.getByText('Deleted preset "VIP Lookup".')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Delete preset/i })).toBeNull();
     expect(onWorkbenchChanged).toHaveBeenCalled();
   });
 
@@ -591,5 +608,299 @@ describe('DataGraphView UX improvements', () => {
     expect(screen.getByText('score')).toBeTruthy();
     expect(screen.queryByText('unchanged')).toBeNull();
     expect(screen.queryByText('label')).toBeNull();
+  });
+
+  it('opens the resizable Data Graph History drawer, supports All spaces, Copy Path without switching, cross-space reload, and records manual Fetch Graph', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const sampleHistory: DataGraphHistoryRecord[] = [
+      {
+        id: 'dgh-1',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'default',
+        graphEntityName: 'Account_360_Std',
+        graphType: 'standard',
+        mode: 'id',
+        recordId: 'acct_999',
+        lookupKeys: [],
+        fields: 'ssot__Account__dlm.ssot__Name__c',
+        live: true,
+        noCache: true,
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Account_360_Std/acct_999?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 42,
+        byteLength: 1536,
+        executedAt: 1744243200000
+      },
+      {
+        id: 'dgh-2',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'retail',
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'real-time',
+        mode: 'lookup',
+        lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'retail@example.com' }],
+        live: false,
+        noCache: true,
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Unified_Profile_RT?dataspace=retail',
+        status: 'FAILED',
+        recordCount: 0,
+        latencyMs: 0,
+        byteLength: 0,
+        executedAt: 1744243100000,
+        error: 'Record not found'
+      }
+    ];
+
+    const rpcCall = vi.fn().mockResolvedValue(
+      makeQueryResult({
+        graphEntityName: 'Unified_Profile_RT',
+        records: [{ ssot__Id__c: 'ui_1' }]
+      })
+    );
+    const onSwitchDataspace = vi.fn().mockResolvedValue(undefined);
+    const onWorkbenchChanged = vi.fn();
+
+    render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        history={sampleHistory}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={onSwitchDataspace}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={onWorkbenchChanged}
+        onError={vi.fn()}
+      />
+    );
+
+    // History button displays space-scoped count (1 in "default"), drawer starts closed
+    expect(screen.queryByTestId('d360-graph-history-drawer')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /◷ History \(1\)/ }));
+
+    const drawer = screen.getByTestId('d360-graph-history-drawer');
+    expect(drawer.style.width).toBe('300px');
+    expect(screen.getByText('ID: acct_999')).toBeTruthy();
+    expect(screen.queryByText('Record not found')).toBeNull();
+
+    // Resizable drawer handle works with keyboard ArrowLeft (+16px wider)
+    const resizeHandle = screen.getByRole('separator', { name: 'Resize Data Graph History drawer width' });
+    fireEvent.keyDown(resizeHandle, { key: 'ArrowLeft' });
+    expect(drawer.style.width).toBe('316px');
+
+    // Enabling "All spaces (2)" reveals cross-space entry; Copy Path does NOT switch space
+    fireEvent.click(screen.getByLabelText(/All spaces \(2\)/i));
+    expect(screen.getByText('Record not found')).toBeTruthy();
+
+    const copyButtons = screen.getAllByRole('button', { name: 'Copy Path' });
+    fireEvent.click(copyButtons[1]);
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith(
+        '/services/data/v66.0/ssot/data-graphs/data/Unified_Profile_RT?dataspace=retail'
+      )
+    );
+    expect(onSwitchDataspace).not.toHaveBeenCalled();
+
+    // Clicking same-space history entry loads its graph, mode, recordId, and fields
+    fireEvent.click(screen.getByText('ID: acct_999'));
+    expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_999');
+    expect((screen.getByPlaceholderText(/fields=\[/) as HTMLInputElement).value).toBe('ssot__Account__dlm.ssot__Name__c');
+    expect(screen.getByText('Loaded history query for "Account_360_Std".')).toBeTruthy();
+
+    // Manual Fetch Graph passes projectId + recordHistory=true and refreshes workbench
+    fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
+    await waitFor(() =>
+      expect(rpcCall).toHaveBeenCalledWith(
+        'graphs.query',
+        expect.objectContaining({
+          projectId: 'proj-1',
+          recordHistory: true,
+          graphEntityName: 'Account_360_Std',
+          mode: 'id',
+          recordId: 'acct_999'
+        })
+      )
+    );
+    expect(onWorkbenchChanged).toHaveBeenCalled();
+
+    // Clicking cross-space history entry triggers onSwitchDataspace
+    fireEvent.click(screen.getByText('Record not found'));
+    await waitFor(() =>
+      expect(onSwitchDataspace).toHaveBeenCalledWith(
+        'retail',
+        'Switched Data Space to "retail" to load history query for "Unified_Profile_RT".'
+      )
+    );
+
+    // Close button closes the drawer
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByTestId('d360-graph-history-drawer')).toBeNull();
+  });
+
+  it('scopes history to the active org, restores graphType, rejects unavailable graphs, clears failed switches, and reports copy failure', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const history: DataGraphHistoryRecord[] = [
+      {
+        id: 'dgh-other-org',
+        projectId: 'proj-1',
+        orgKey: 'd360-prod-other',
+        dataspace: 'default',
+        graphEntityName: 'Account_360_Std',
+        graphType: 'standard',
+        mode: 'id',
+        recordId: 'secret_other_org_id',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Account_360_Std/secret_other_org_id?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 12,
+        byteLength: 256,
+        executedAt: 1744243300000
+      },
+      {
+        id: 'dgh-alias-match',
+        projectId: 'proj-1',
+        orgKey: 'dev@example.com',
+        dataspace: 'default',
+        graphEntityName: 'Account_360_Std',
+        graphType: 'real-time',
+        mode: 'id',
+        recordId: 'acct_rt_override',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Account_360_Std/acct_rt_override?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 15,
+        byteLength: 512,
+        executedAt: 1744243200000
+      },
+      {
+        id: 'dgh-missing-graph',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'default',
+        graphEntityName: 'Deleted_Graph_Old',
+        graphType: 'standard',
+        mode: 'id',
+        recordId: 'old_id_999',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Deleted_Graph_Old/old_id_999?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 18,
+        byteLength: 256,
+        executedAt: 1744243100000
+      },
+      {
+        id: 'dgh-cross-space',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'retail',
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'real-time',
+        mode: 'id',
+        recordId: 'retail_id_77',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Unified_Profile_RT/retail_id_77?dataspace=retail',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 20,
+        byteLength: 256,
+        executedAt: 1744243000000
+      }
+    ];
+
+    const onError = vi.fn();
+    const onSwitchDataspace = vi.fn().mockResolvedValue(false);
+    const { rerender } = render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        orgAliases={['d360-dev', 'dev@example.com']}
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        history={history}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={onSwitchDataspace}
+        rpcCall={vi.fn()}
+        onWorkbenchChanged={vi.fn()}
+        onError={onError}
+      />
+    );
+
+    // Only active-org entries count (2 in default, 3 total across spaces — other org excluded)
+    fireEvent.click(screen.getByRole('button', { name: /◷ History \(2\)/ }));
+    expect(screen.queryByText(/secret_other_org_id/)).toBeNull();
+    expect(screen.getByLabelText(/All spaces \(3\)/i)).toBeTruthy();
+
+    // Copy Path reports failure instead of "Copied" when clipboard fails
+    const copyBtns = screen.getAllByRole('button', { name: 'Copy Path' });
+    fireEvent.click(copyBtns[0]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy());
+
+    // Entries load via native <button> (keyboard accessible), restoring recorded graphType
+    const loadAliasBtn = screen.getByRole('button', { name: 'Load Account_360_Std' });
+    fireEvent.click(loadAliasBtn);
+    expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_rt_override');
+    expect(screen.getByRole('button', { name: 'Mark as Real-Time' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Unavailable graph shows error and does NOT overwrite the builder
+    const loadMissingBtn = screen.getByRole('button', { name: 'Load Deleted_Graph_Old' });
+    fireEvent.click(loadMissingBtn);
+    expect(onError).toHaveBeenCalledWith(
+      'Data Graph "Deleted_Graph_Old" is not available in Data Space "default".'
+    );
+    expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_rt_override');
+
+    // Failed cross-space switch clears pending replay so a later visit to "retail" does NOT apply it
+    fireEvent.click(screen.getByLabelText(/All spaces \(3\)/i));
+    fireEvent.click(screen.getByRole('button', { name: /Switch to "retail" and load Unified_Profile_RT/ }));
+    await waitFor(() => expect(onSwitchDataspace).toHaveBeenCalled());
+
+    rerender(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        orgAliases={['d360-dev', 'dev@example.com']}
+        isProdOrg={false}
+        dataspace="retail"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs().map((g) => ({ ...g, dataspace: 'retail' }))}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        history={history}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={onSwitchDataspace}
+        rpcCall={vi.fn()}
+        onWorkbenchChanged={vi.fn()}
+        onError={onError}
+      />
+    );
+    expect(screen.queryByDisplayValue('retail_id_77')).toBeNull();
   });
 });

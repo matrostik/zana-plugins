@@ -278,8 +278,11 @@ export function GraphPayloadViewer({
             type="button"
             className={`d360-pill ${payloadView === 'raw' && jsonFormat === 'beautify' ? 'active' : ''}`}
             disabled={!result}
-            title="Format and beautify JSON output with syntax highlighting"
+            title="Decode embedded JSON and format output with syntax highlighting"
             onClick={() => {
+              if (!(payloadView === 'raw' && jsonFormat === 'beautify')) {
+                setDecodeEnabled(true);
+              }
               setJsonFormat('beautify');
               setPayloadView('raw');
             }}

@@ -6,6 +6,7 @@ import {
   isValidApiVersion,
   mergeCatalogObjects,
   normalizeDataGraphResult,
+  parseApiVersionsResponse,
   truncateCellForAgent,
   validateReadOnlySql,
   validateSalesforceIdentifier
@@ -13,10 +14,12 @@ import {
 import {
   AGENT_SQL_DEFAULT_ROWS,
   AGENT_SQL_MAX_ROWS,
+  API_VERSIONS_CACHE_TTL_MS,
   DATASPACE_CACHE_TTL_MS,
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   DMO_PAGE_SIZE,
+  MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
   UI_SQL_PAGE_SIZE,
@@ -25,6 +28,8 @@ import {
   type D360FieldInfo,
   type D360ObjectKind,
   type D360ObjectSummary,
+  type DataGraphHistoryStatus,
+  type DataGraphLookupKey,
   type DataGraphNode,
   type DataGraphQueryInput,
   type DataGraphQueryResult,
@@ -58,10 +63,12 @@ export interface D360ToolkitDeps {
   store: WorkbenchStore;
   logger?: LoggerLike;
   defaultApiVersion?: () => string;
+  retainGraphHistoryValues?: () => boolean;
   resolveProject?: (projectId: string) => Promise<ProjectInfo | null>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   dataspaceCacheTtlMs?: number;
+  apiVersionsWarmupTimeoutMs?: number;
 }
 
 export class DataspaceSelectionRequiredError extends Error {
@@ -84,6 +91,59 @@ export class DataspaceSelectionRequiredError extends Error {
 
 const SQL_POLL_MAX_ATTEMPTS = 40;
 const SQL_POLL_INTERVAL_MS = 350;
+const API_VERSIONS_WARMUP_TIMEOUT_MS = 1500;
+const REDACTED_TOKEN = '<REDACTED>';
+
+function redactGraphRequestPath(
+  requestPath: string,
+  mode: 'id' | 'lookup',
+  lookupKeys: readonly DataGraphLookupKey[]
+): string {
+  const qIdx = requestPath.indexOf('?');
+  let basePath = qIdx >= 0 ? requestPath.slice(0, qIdx) : requestPath;
+  const queryPart = qIdx >= 0 ? requestPath.slice(qIdx + 1) : '';
+
+  if (mode === 'id') {
+    const lastSlash = basePath.lastIndexOf('/');
+    if (lastSlash >= 0) {
+      basePath = `${basePath.slice(0, lastSlash + 1)}${REDACTED_TOKEN}`;
+    }
+  }
+
+  if (!queryPart) return basePath;
+  const params = new URLSearchParams(queryPart);
+  if (params.has('lookupKeys')) {
+    const redactedPairs = lookupKeys
+      .map((k) => k.fieldPath.trim())
+      .filter(Boolean)
+      .map((fp) => `${fp}=${REDACTED_TOKEN}`);
+    params.set('lookupKeys', redactedPairs.length > 0 ? `[${redactedPairs.join(',')}]` : REDACTED_TOKEN);
+  }
+  if (params.has('filters')) {
+    params.set('filters', REDACTED_TOKEN);
+  }
+  return `${basePath}?${params.toString()}`;
+}
+
+function redactGraphError(
+  error: string | undefined,
+  sensitiveValues: readonly (string | undefined)[]
+): string | undefined {
+  if (!error) return undefined;
+  const tokens = new Set<string>();
+  for (const raw of sensitiveValues) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    tokens.add(trimmed);
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) tokens.add(encoded);
+  }
+  let sanitized = error;
+  for (const token of Array.from(tokens).sort((a, b) => b.length - a.length)) {
+    sanitized = sanitized.split(token).join(REDACTED_TOKEN);
+  }
+  return sanitized;
+}
 
 function sameName(a: string | undefined | null, b: string | undefined | null): boolean {
   if (!a || !b) return false;
@@ -725,6 +785,36 @@ interface CachedDataSpaces {
   fetchedAt: number;
 }
 
+interface CachedApiVersions {
+  /** Newest first; empty when discovery failed. */
+  items: string[];
+  fetchedAt: number;
+  ttlMs: number;
+}
+
+/** Failed discovery is retried sooner than a successful result is refreshed. */
+const API_VERSIONS_FAILURE_TTL_MS = 60 * 1000;
+/** `orgs.setPrefs` sentinel (alongside `null`) that unpins the API version. */
+const AUTO_API_VERSION = 'auto';
+
+/** Apply an `apiVersion` pref patch on top of the existing prefs (see `D360Toolkit.setOrgPrefs`). */
+function resolveApiVersionPref(
+  requested: string | null | undefined,
+  existing: OrgPrefs
+): { apiVersion: string; hasExplicitApiVersion: boolean } {
+  if (requested === undefined) {
+    return { apiVersion: existing.apiVersion, hasExplicitApiVersion: Boolean(existing.hasExplicitApiVersion) };
+  }
+  const trimmed = requested?.trim() ?? '';
+  if (!trimmed || trimmed === AUTO_API_VERSION) {
+    return { apiVersion: existing.apiVersion, hasExplicitApiVersion: false };
+  }
+  if (!isValidApiVersion(trimmed)) {
+    throw new Error(`Invalid Salesforce API version "${trimmed}". Expected format like "v65.0".`);
+  }
+  return { apiVersion: trimmed, hasExplicitApiVersion: true };
+}
+
 interface CatalogScopeInfo {
   version: string;
   ds: string;
@@ -742,22 +832,31 @@ export class D360Toolkit {
   private readonly store: WorkbenchStore;
   private readonly logger?: LoggerLike;
   private readonly defaultApiVersion: () => string;
+  private readonly retainGraphHistoryValues: () => boolean;
   private readonly resolveProject: (projectId: string) => Promise<ProjectInfo | null>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly dataspaceCacheTtlMs: number;
+  private readonly apiVersionsWarmupTimeoutMs: number;
   private readonly knownOrgKeys = new Map<string, string[]>();
   private readonly dataSpacesCache = new Map<string, CachedDataSpaces>();
+  private readonly apiVersionsCache = new Map<string, CachedApiVersions>();
+  /** De-dupes concurrent cold `/services/data` lookups (e.g. parallel catalog section loads). */
+  private readonly apiVersionsInFlight = new Map<string, Promise<string[]>>();
+  /** Monotonic generation per org key; prevents stale in-flight lookups from repopulating or overwriting cache. */
+  private readonly apiVersionsGeneration = new Map<string, number>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
     this.store = deps.store;
     this.logger = deps.logger;
     this.defaultApiVersion = deps.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
+    this.retainGraphHistoryValues = deps.retainGraphHistoryValues ?? (() => false);
     this.resolveProject = deps.resolveProject ?? (async () => null);
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
     this.dataspaceCacheTtlMs = deps.dataspaceCacheTtlMs ?? DATASPACE_CACHE_TTL_MS;
+    this.apiVersionsWarmupTimeoutMs = deps.apiVersionsWarmupTimeoutMs ?? API_VERSIONS_WARMUP_TIMEOUT_MS;
   }
 
   private recordOrgAliases(orgs: readonly SfOrgSummary[]): void {
@@ -821,6 +920,116 @@ export class D360Toolkit {
     }
   }
 
+  private getCachedApiVersions(orgKey: string): CachedApiVersions | null {
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      const hit = this.apiVersionsCache.get(key);
+      if (hit && this.now() - hit.fetchedAt < hit.ttlMs) {
+        return hit;
+      }
+    }
+    return null;
+  }
+
+  private setCachedApiVersions(orgKey: string, items: string[], ttlMs: number): void {
+    const entry: CachedApiVersions = { items, fetchedAt: this.now(), ttlMs };
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      this.apiVersionsCache.set(key, entry);
+    }
+  }
+
+  private getApiVersionsGeneration(orgKey: string): number {
+    let maxGen = 0;
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      const gen = this.apiVersionsGeneration.get(key) ?? 0;
+      if (gen > maxGen) maxGen = gen;
+    }
+    return maxGen;
+  }
+
+  private bumpApiVersionsGeneration(orgKeys: readonly string[]): number {
+    const expanded = new Set<string>();
+    for (const k of orgKeys) {
+      for (const alias of this.getOrgKeyAliases(k)) {
+        expanded.add(alias);
+      }
+    }
+    let nextGen = 0;
+    for (const key of expanded) {
+      const gen = this.apiVersionsGeneration.get(key) ?? 0;
+      if (gen > nextGen) nextGen = gen;
+    }
+    nextGen += 1;
+    for (const key of expanded) {
+      this.apiVersionsGeneration.set(key, nextGen);
+    }
+    return nextGen;
+  }
+
+  private clearApiVersionsCache(orgKeys: readonly string[]): void {
+    this.bumpApiVersionsGeneration(orgKeys);
+    for (const k of orgKeys) {
+      for (const alias of this.getOrgKeyAliases(k)) {
+        this.apiVersionsCache.delete(alias);
+        this.apiVersionsInFlight.delete(alias);
+      }
+    }
+  }
+
+  /** Latest org-supported version from the warm cache, without triggering a network call. */
+  private getCachedLatestApiVersion(orgKey: string): string | null {
+    return this.getCachedApiVersions(orgKey)?.items[0] ?? null;
+  }
+
+  /**
+   * The org's most recent supported API versions (newest first, capped at MAX_API_VERSION_OPTIONS),
+   * discovered via `GET /services/data`. Returns an empty list when discovery fails so callers can
+   * fall back to the configured default version.
+   */
+  async listApiVersions(orgKey: string, options: { refresh?: boolean } = {}): Promise<string[]> {
+    const cleanOrg = orgKey.trim();
+    if (!cleanOrg) {
+      throw new Error('Target Salesforce org is required.');
+    }
+    if (!options.refresh) {
+      const cached = this.getCachedApiVersions(cleanOrg);
+      if (cached) return cached.items;
+      const pending = this.apiVersionsInFlight.get(cleanOrg);
+      if (pending) return pending;
+    }
+
+    const generation = options.refresh
+      ? this.bumpApiVersionsGeneration([cleanOrg])
+      : this.getApiVersionsGeneration(cleanOrg);
+
+    const lookup: Promise<string[]> = this.fetchApiVersions(cleanOrg, generation).finally(() => {
+      // A later refresh may have replaced this entry; only clear our own.
+      if (this.apiVersionsInFlight.get(cleanOrg) === lookup) this.apiVersionsInFlight.delete(cleanOrg);
+    });
+    this.apiVersionsInFlight.set(cleanOrg, lookup);
+    return lookup;
+  }
+
+  private async fetchApiVersions(orgKey: string, generation: number): Promise<string[]> {
+    try {
+      const res = await this.transport.request(orgKey, { method: 'GET', path: '/services/data' });
+      const items = parseApiVersionsResponse(res.data);
+      if (this.getApiVersionsGeneration(orgKey) === generation) {
+        this.setCachedApiVersions(
+          orgKey,
+          items,
+          items.length > 0 ? API_VERSIONS_CACHE_TTL_MS : API_VERSIONS_FAILURE_TTL_MS
+        );
+      }
+      return items;
+    } catch (err) {
+      this.logger?.warn(`Unable to discover API versions for ${orgKey}; using ${this.defaultApiVersion()}: ${String(err)}`);
+      if (this.getApiVersionsGeneration(orgKey) === generation) {
+        this.setCachedApiVersions(orgKey, [], API_VERSIONS_FAILURE_TTL_MS);
+      }
+      return [];
+    }
+  }
+
   private findCachedDataspaceInfo(orgKey: string, dataspace: string): DataSpaceInfo | null {
     const cached = this.getCachedDataSpaces(orgKey);
     if (!cached) return null;
@@ -847,19 +1056,29 @@ export class D360Toolkit {
     return {
       orgKey: cleanKey,
       apiVersion: this.defaultApiVersion(),
+      hasExplicitApiVersion: false,
       defaultDataspace: DEFAULT_DATASPACE,
       hasExplicitDefaultDataspace: false,
       isProdOverride: null
     };
   }
 
+  /** Synchronous best-effort version: explicit pin, else cached org latest, else configured default. */
   getApiVersion(orgKey: string): string {
-    const prefsMap = this.store.listAllOrgPrefs();
-    return this.findPrefsInMap(orgKey, prefsMap)?.apiVersion ?? this.defaultApiVersion();
+    const prefs = this.findPrefsInMap(orgKey, this.store.listAllOrgPrefs());
+    if (prefs?.hasExplicitApiVersion) return prefs.apiVersion;
+    return this.getCachedLatestApiVersion(orgKey) ?? this.defaultApiVersion();
   }
 
+  /**
+   * Version used for every org request: the user's explicit pin when set, otherwise the
+   * newest version the org supports (discovered + cached), otherwise the configured default.
+   */
   private async resolveApiVersion(orgKey: string): Promise<string> {
-    return (await this.resolveOrgPrefs(orgKey)).apiVersion;
+    const prefs = await this.resolveOrgPrefs(orgKey);
+    if (prefs.hasExplicitApiVersion) return prefs.apiVersion;
+    const [latest] = await this.listApiVersions(orgKey);
+    return latest ?? this.defaultApiVersion();
   }
 
   async resolveOrgOnly(projectId?: string, explicitOrg?: string): Promise<{
@@ -1037,6 +1256,7 @@ export class D360Toolkit {
       savedQueries: this.store.listSavedQueries(projectId),
       history: this.store.listHistory(projectId),
       graphPresets: this.store.listGraphPresets(projectId),
+      graphHistory: this.store.listGraphHistory(projectId, MAX_HISTORY_ENTRIES),
       cliStatus: this.transport.getCliStatus?.()
     };
   }
@@ -1046,19 +1266,61 @@ export class D360Toolkit {
     const rawOrgs = await this.transport.listOrgs(project?.path ?? undefined);
     this.recordOrgAliases(rawOrgs);
     const prefsMap = this.store.listAllOrgPrefs();
+    if (projectId) {
+      await this.warmProjectOrgApiVersions(projectId, project?.path ?? null, rawOrgs, prefsMap);
+    }
 
     return rawOrgs.map((org) => {
       const key = org.alias ?? org.username;
       const prefs = this.findPrefsInMap(key, prefsMap) ?? this.findPrefsInMap(org.username, prefsMap);
-      if (!prefs) return { ...org, hasExplicitDefaultDataspace: false };
+      // Unpinned orgs report the cached latest version (only the project's org is warmed above).
+      const autoApiVersion = this.getCachedLatestApiVersion(key) ?? org.apiVersion;
+      if (!prefs) return { ...org, apiVersion: autoApiVersion, hasExplicitApiVersion: false, hasExplicitDefaultDataspace: false };
+      const hasExplicitApiVersion = Boolean(prefs.hasExplicitApiVersion);
       return {
         ...org,
-        apiVersion: prefs.apiVersion,
+        apiVersion: hasExplicitApiVersion ? prefs.apiVersion : autoApiVersion,
+        hasExplicitApiVersion,
         defaultDataspace: prefs.defaultDataspace,
         hasExplicitDefaultDataspace: Boolean(prefs.hasExplicitDefaultDataspace),
         isProd: prefs.isProdOverride !== null ? prefs.isProdOverride : org.isProd
       };
     });
+  }
+
+  /**
+   * Discover API versions for the project's bound (or sf-default) org so the listing reports its
+   * latest version on first open. Bounded by a short timeout so a slow org never blocks `listOrgs`.
+   */
+  private async warmProjectOrgApiVersions(
+    projectId: string,
+    projectPath: string | null,
+    orgs: readonly SfOrgSummary[],
+    prefsMap: Map<string, OrgPrefs>
+  ): Promise<void> {
+    const projectOrgKey =
+      this.store.getProjectBinding(projectId).orgKey ?? this.transport.detectProjectDefaultOrg(projectPath);
+    if (!projectOrgKey) return;
+    const isListed = orgs.some((o) => o.alias === projectOrgKey || o.username === projectOrgKey);
+    if (!isListed || this.findPrefsInMap(projectOrgKey, prefsMap)?.hasExplicitApiVersion) return;
+
+    const warmup = this.listApiVersions(projectOrgKey).catch(() => []);
+    if (this.apiVersionsWarmupTimeoutMs <= 0) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        warmup,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.apiVersionsWarmupTimeoutMs);
+          if (typeof (timer as { unref?: () => void }).unref === 'function') {
+            (timer as { unref: () => void }).unref();
+          }
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async connectOrg(input: { alias?: string; instanceUrl?: string; projectId?: string }): Promise<SfOrgSummary[]> {
@@ -1084,25 +1346,27 @@ export class D360Toolkit {
     });
     this.store.clearOrgConnectionData(relatedKeys);
     this.clearDataSpacesCache(relatedKeys);
+    this.clearApiVersionsCache(relatedKeys);
     for (const k of relatedKeys) {
       this.knownOrgKeys.delete(k);
     }
     return this.listOrgs(input.projectId);
   }
 
+  /**
+   * Update org prefs. `apiVersion`: a version string pins it; `null` or `"auto"` unpins it so the
+   * org's latest supported version is used; `undefined` leaves the current choice untouched.
+   */
   setOrgPrefs(input: {
     orgKey: string;
-    apiVersion?: string;
+    apiVersion?: string | null;
     defaultDataspace?: string | null;
     isProdOverride?: boolean | null;
   }): OrgPrefs {
     const cleanKey = input.orgKey.trim();
     const prefsMap = this.store.listAllOrgPrefs();
     const existing = this.findPrefsInMap(cleanKey, prefsMap) ?? this.store.getOrgPrefs(cleanKey, this.defaultApiVersion());
-    const apiVersion = input.apiVersion?.trim() || existing.apiVersion;
-    if (!isValidApiVersion(apiVersion)) {
-      throw new Error(`Invalid Salesforce API version "${apiVersion}". Expected format like "v65.0".`);
-    }
+    const { apiVersion, hasExplicitApiVersion } = resolveApiVersionPref(input.apiVersion, existing);
     let defaultDataspace = existing.defaultDataspace;
     let hasExplicitDefaultDataspace = Boolean(existing.hasExplicitDefaultDataspace);
     if (input.defaultDataspace !== undefined) {
@@ -1118,6 +1382,7 @@ export class D360Toolkit {
     return this.store.saveOrgPrefs({
       orgKey: existing.orgKey || cleanKey,
       apiVersion,
+      hasExplicitApiVersion,
       defaultDataspace,
       hasExplicitDefaultDataspace,
       isProdOverride: input.isProdOverride !== undefined ? input.isProdOverride : existing.isProdOverride
@@ -1731,20 +1996,107 @@ export class D360Toolkit {
     return parseDataGraphsMetadata(res.data, ds);
   }
 
-  async queryDataGraph(orgKey: string, input: DataGraphQueryInput): Promise<DataGraphQueryResult> {
+  private recordGraphHistorySafely(
+    projectId: string | undefined,
+    recordHistory: boolean | undefined,
+    meta: {
+      orgKey: string;
+      dataspace: string;
+      graphEntityName: string;
+      graphType: DataGraphType;
+      input: DataGraphQueryInput;
+      requestPath: string;
+    },
+    outcome: {
+      status: DataGraphHistoryStatus;
+      recordCount: number;
+      latencyMs: number;
+      byteLength: number;
+      error?: string;
+    }
+  ): void {
+    if (!projectId || recordHistory === false) return;
+    const retainValues = this.retainGraphHistoryValues();
+    const rawLookupKeys = meta.input.lookupKeys ?? [];
+    const lookupKeys = retainValues
+      ? rawLookupKeys
+      : rawLookupKeys.map((k) => ({ fieldPath: k.fieldPath, value: '' }));
+    const requestPath = retainValues
+      ? meta.requestPath
+      : redactGraphRequestPath(meta.requestPath, meta.input.mode, rawLookupKeys);
+    const error = retainValues
+      ? outcome.error
+      : redactGraphError(outcome.error, [
+          meta.input.recordId,
+          meta.input.filters,
+          ...rawLookupKeys.map((k) => k.value)
+        ]);
+
+    try {
+      this.store.recordGraphHistory({
+        projectId,
+        orgKey: meta.orgKey,
+        dataspace: meta.dataspace,
+        graphEntityName: meta.graphEntityName,
+        graphType: meta.graphType,
+        mode: meta.input.mode,
+        recordId: retainValues ? meta.input.recordId : undefined,
+        lookupKeys,
+        fields: meta.input.fields,
+        filters: retainValues ? meta.input.filters : undefined,
+        live: Boolean(meta.input.live),
+        noCache: meta.input.noCache !== false,
+        requestPath,
+        status: outcome.status,
+        recordCount: outcome.recordCount,
+        latencyMs: outcome.latencyMs,
+        byteLength: outcome.byteLength,
+        error
+      });
+    } catch (persistErr) {
+      this.logger?.warn(`Failed to persist Data Graph history for ${meta.graphEntityName}: ${String(persistErr)}`);
+    }
+  }
+
+  async queryDataGraph(
+    orgKey: string,
+    input: DataGraphQueryInput,
+    options: { projectId?: string; recordHistory?: boolean } = {}
+  ): Promise<DataGraphQueryResult> {
     const version = await this.resolveApiVersion(orgKey);
     const dataspace = (input.dataspace || DEFAULT_DATASPACE).trim() || DEFAULT_DATASPACE;
     const dsPrefix = this.findCachedDataspaceInfo(orgKey, dataspace)?.prefix;
     const graphType: DataGraphType = input.graphType ?? 'standard';
     const built = buildDataGraphQueryPath(version, { ...input, dataspace, graphType });
+    const entityName = input.graphEntityName.trim();
+    const historyMeta = {
+      orgKey,
+      dataspace,
+      graphEntityName: entityName,
+      graphType,
+      input,
+      requestPath: built.path
+    };
 
-    const res = await this.transport.request(orgKey, {
-      method: 'GET',
-      path: built.path
-    });
+    let res;
+    try {
+      res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: built.path
+      });
+    } catch (err) {
+      this.recordGraphHistorySafely(options.projectId, options.recordHistory, historyMeta, {
+        status: 'FAILED',
+        recordCount: 0,
+        latencyMs: 0,
+        byteLength: 0,
+        error: err instanceof Error ? err.message : String(err)
+      });
+      throw err;
+    }
 
-    return normalizeDataGraphResult({
-      graphEntityName: input.graphEntityName.trim(),
+    const result = normalizeDataGraphResult({
+      graphEntityName: entityName,
       graphType,
       dataspace,
       dataspacePrefix: dsPrefix,
@@ -1755,6 +2107,20 @@ export class D360Toolkit {
       transportMode: res.transportMode,
       warnings: built.warnings
     });
+
+    this.recordGraphHistorySafely(
+      options.projectId,
+      options.recordHistory,
+      { ...historyMeta, graphEntityName: result.graphEntityName, graphType: result.graphType, requestPath: result.requestPath },
+      {
+        status: 'FINISHED',
+        recordCount: result.records.length,
+        latencyMs: result.latencyMs,
+        byteLength: result.byteLength
+      }
+    );
+
+    return result;
   }
 
   /**

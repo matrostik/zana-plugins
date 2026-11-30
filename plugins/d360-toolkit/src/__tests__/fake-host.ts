@@ -34,7 +34,7 @@ export interface FakeCliCommand {
   run(argv: string[], ctx: FakeCliContext): FakeCliResult | Promise<FakeCliResult>;
 }
 
-function createMemoryPluginDb(): PluginDatabase {
+export function createMemoryPluginDb(): PluginDatabase {
   const sqlite = new DatabaseSync(':memory:');
   return {
     runScript(sql: string) {
