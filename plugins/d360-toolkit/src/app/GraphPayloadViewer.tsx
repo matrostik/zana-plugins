@@ -120,6 +120,7 @@ interface PayloadControlsProps {
   onCompact: () => void;
   onToggleIndent: () => void;
   onCopy: () => void;
+  onClear?: () => void;
 }
 
 function PayloadToolbarControls(props: PayloadControlsProps) {
@@ -240,6 +241,19 @@ function PayloadToolbarControls(props: PayloadControlsProps) {
       >
         {copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Copy failed' : 'Copy JSON'}
       </button>
+
+      {props.onClear && (
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm"
+          disabled={!hasResult}
+          aria-label="Clear JSON result"
+          title="Clear JSON result"
+          onClick={props.onClear}
+        >
+          Clear
+        </button>
+      )}
     </div>
   );
 }
@@ -247,9 +261,10 @@ function PayloadToolbarControls(props: PayloadControlsProps) {
 export interface GraphPayloadViewerProps {
   result: DataGraphQueryResult | null;
   statusNotice: string | null;
+  onClear?: () => void;
 }
 
-export function GraphPayloadViewer({ result, statusNotice }: GraphPayloadViewerProps) {
+export function GraphPayloadViewer({ result, statusNotice, onClear }: GraphPayloadViewerProps) {
   const [payloadView, setPayloadView] = useState<'tree' | 'raw'>('tree');
   const [jsonSearch, setJsonSearch] = useState('');
   const [decodeEnabled, setDecodeEnabled] = useState(false);
@@ -291,6 +306,14 @@ export function GraphPayloadViewer({ result, statusNotice }: GraphPayloadViewerP
   const dispatchTreeCommand = (action: 'expand' | 'collapse') =>
     setTreeCommand((prev) => ({ action, seq: (prev?.seq ?? 0) + 1 }));
 
+  const handleClear = onClear
+    ? () => {
+        setJsonSearch('');
+        setTreeCommand(null);
+        onClear();
+      }
+    : undefined;
+
   return (
     <>
       <div className="d360-telemetry">
@@ -324,6 +347,7 @@ export function GraphPayloadViewer({ result, statusNotice }: GraphPayloadViewerP
           }}
           onToggleIndent={() => setIndentSize((prev) => (prev === 2 ? 4 : 2))}
           onCopy={() => void copy()}
+          onClear={handleClear}
         />
       </div>
 
