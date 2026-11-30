@@ -34,6 +34,8 @@ interface CatalogLoadOutcome {
   snapshot: SchemaCatalog;
   failures: SectionFailure[];
   unsupported: boolean;
+  metadataSucceeded?: boolean;
+  watchLateSections?: () => void;
 }
 
 const SECTION_LABELS: Record<CatalogSectionKind, string> = {
@@ -151,7 +153,7 @@ async function finalizeCatalogLoad(
 
   const { snapshot, failures } = outcome;
   if (failures.length > 0) {
-    if (snapshot.objects.length === 0) {
+    if (snapshot.objects.length === 0 && !outcome.metadataSucceeded) {
       const metadataFailure = failures.find((f) => f.section === 'metadata');
       throw (metadataFailure ?? failures[0]).error;
     }
@@ -164,6 +166,7 @@ async function finalizeCatalogLoad(
       failedLabels,
       partial: true
     });
+    outcome.watchLateSections?.();
     return;
   }
 
@@ -242,6 +245,22 @@ interface ColdCatalogState {
   pending: Set<string>;
 }
 
+function createColdCatalogState(params: IncrementalCatalogParams): ColdCatalogState {
+  return {
+    accumulated: [],
+    prefix: params.dataspacePrefix,
+    sawUnsupportedSectionRpc: false,
+    settled: false,
+    dloSettled: false,
+    ciSettled: false,
+    dloResult: null,
+    failures: [],
+    pending: new Set<string>(
+      params.includeUnmappedDmos ? ['DMOs', 'DLOs', 'CIs', 'metadata'] : ['DLOs', 'CIs', 'metadata']
+    )
+  };
+}
+
 function emitColdProgress(
   params: IncrementalCatalogParams,
   state: ColdCatalogState,
@@ -276,10 +295,14 @@ async function fetchCatalogSection(
       section,
       ...(section === 'dmo-page' ? { offset: 0, limit: DMO_PAGE_SIZE } : {})
     });
-    if (state.settled || !params.isCurrent()) return null;
+    if (!params.isCurrent()) return null;
     if (!res || !Array.isArray(res.objects)) {
-      state.sawUnsupportedSectionRpc = true;
+      if (!state.settled) state.sawUnsupportedSectionRpc = true;
       return null;
+    }
+    if (state.settled) {
+      // Return late enrichment payload for background reconciliation & cache persistence.
+      return res;
     }
     if (res.dataspacePrefix) state.prefix = res.dataspacePrefix;
     state.accumulated = mergeCatalogObjects(state.accumulated, res.objects);
@@ -343,16 +366,13 @@ async function awaitEnrichmentSections(options: {
   state: ColdCatalogState;
   useGraceWindow: boolean;
   graceMs: number;
-}): Promise<{ dloResult: CatalogSectionResult | null; timedOutSections: Array<'dlo' | 'ci'> }> {
+}): Promise<void> {
   const { dloPromise, ciPromise, state, useGraceWindow, graceMs } = options;
-
-  if (state.dloSettled && state.ciSettled) {
-    return { dloResult: state.dloResult, timedOutSections: [] };
-  }
+  if (state.dloSettled && state.ciSettled) return;
 
   if (!useGraceWindow) {
     await Promise.all([dloPromise, ciPromise]);
-    return { dloResult: state.dloResult, timedOutSections: [] };
+    return;
   }
 
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
@@ -367,14 +387,6 @@ async function awaitEnrichmentSections(options: {
   } finally {
     if (graceTimer !== undefined) clearTimeout(graceTimer);
   }
-
-  const timedOutSections: Array<'dlo' | 'ci'> = [];
-  if (!state.dloSettled) timedOutSections.push('dlo');
-  if (!state.ciSettled) timedOutSections.push('ci');
-  return {
-    dloResult: state.dloSettled ? state.dloResult : null,
-    timedOutSections
-  };
 }
 
 function buildTimeoutFailures(
@@ -388,57 +400,156 @@ function buildTimeoutFailures(
   }));
 }
 
-async function loadColdCatalogSections(params: IncrementalCatalogParams): Promise<CatalogLoadOutcome> {
-  const { orgKey, dataspace, includeUnmappedDmos, isCurrent } = params;
-  const state: ColdCatalogState = {
-    accumulated: [],
-    prefix: params.dataspacePrefix,
-    sawUnsupportedSectionRpc: false,
-    settled: false,
-    dloSettled: false,
-    ciSettled: false,
-    dloResult: null,
-    failures: [],
-    pending: new Set<string>(
-      includeUnmappedDmos ? ['DMOs', 'DLOs', 'CIs', 'metadata'] : ['DLOs', 'CIs', 'metadata']
-    )
-  };
+async function applyLateEnrichmentSection(options: {
+  params: IncrementalCatalogParams;
+  state: ColdCatalogState;
+  metadataResult: CatalogSectionResult | null;
+  remainingTimedOut: Set<'dlo' | 'ci'>;
+  section: 'dlo' | 'ci';
+  res: CatalogSectionResult | null;
+  graceMs: number;
+}): Promise<void> {
+  const { params, state, metadataResult, remainingTimedOut, section, res, graceMs } = options;
+  if (!res || !params.isCurrent() || !remainingTimedOut.has(section)) return;
+  remainingTimedOut.delete(section);
+  if (res.dataspacePrefix) state.prefix = res.dataspacePrefix;
+  state.accumulated = mergeCatalogObjects(state.accumulated, res.objects);
+  if (section === 'dlo') {
+    state.dloResult = res;
+    state.accumulated = reconcileUnattributedDlos(state.accumulated, res, metadataResult);
+  }
 
-  const dloPromise = fetchCatalogSection(params, state, 'dlo');
-  const ciPromise = fetchCatalogSection(params, state, 'ci');
-  const [, metadataResult] = await Promise.all([
-    includeUnmappedDmos ? streamColdDmoFlow(params, state) : Promise.resolve(),
-    fetchCatalogSection(params, state, 'metadata')
-  ]);
-
-  const metadataSucceeded = metadataResult !== null && !state.sawUnsupportedSectionRpc;
-  const graceMs = params.dloGraceMs ?? DLO_AFTER_METADATA_GRACE_MS;
-  const { dloResult, timedOutSections } = await awaitEnrichmentSections({
-    dloPromise,
-    ciPromise,
-    state,
-    useGraceWindow: metadataSucceeded && state.accumulated.length > 0 && isCurrent(),
-    graceMs
+  const snapshot = makeCatalogSnapshot({
+    orgKey: params.orgKey,
+    dataspace: params.dataspace,
+    dataspacePrefix: state.prefix,
+    includesUnmappedDmos: params.includeUnmappedDmos,
+    objects: state.accumulated
   });
+  const remainingFailures = [...state.failures, ...buildTimeoutFailures(Array.from(remainingTimedOut), graceMs)];
+  if (remainingFailures.length > 0) {
+    params.onUpdate(snapshot, {
+      loading: false,
+      pendingLabels: [],
+      loadedCount: snapshot.objects.length,
+      failedLabels: Array.from(new Set(remainingFailures.map((f) => f.label))),
+      partial: true
+    });
+    return;
+  }
+
+  const saved = await persistMergedCache(params.rpcCall, snapshot);
+  if (params.isCurrent()) {
+    params.onUpdate(saved, {
+      loading: false,
+      pendingLabels: [],
+      loadedCount: saved.objects.length,
+      failedLabels: [],
+      partial: false
+    });
+  }
+}
+
+function watchLateEnrichmentSections(options: {
+  params: IncrementalCatalogParams;
+  state: ColdCatalogState;
+  metadataResult: CatalogSectionResult | null;
+  dloPromise: Promise<CatalogSectionResult | null>;
+  ciPromise: Promise<CatalogSectionResult | null>;
+  timedOutSections: readonly ('dlo' | 'ci')[];
+  graceMs: number;
+}): void {
+  const { params, state, metadataResult, dloPromise, ciPromise, timedOutSections, graceMs } = options;
+  const remainingTimedOut = new Set<'dlo' | 'ci'>(timedOutSections);
+
+  if (remainingTimedOut.has('dlo')) {
+    void dloPromise.then((res) =>
+      applyLateEnrichmentSection({ params, state, metadataResult, remainingTimedOut, section: 'dlo', res, graceMs })
+    );
+  }
+  if (remainingTimedOut.has('ci')) {
+    void ciPromise.then((res) =>
+      applyLateEnrichmentSection({ params, state, metadataResult, remainingTimedOut, section: 'ci', res, graceMs })
+    );
+  }
+}
+
+function buildColdCatalogOutcome(options: {
+  params: IncrementalCatalogParams;
+  state: ColdCatalogState;
+  metadataResult: CatalogSectionResult | null;
+  metadataSucceeded: boolean;
+  dloPromise: Promise<CatalogSectionResult | null>;
+  ciPromise: Promise<CatalogSectionResult | null>;
+  graceMs: number;
+}): CatalogLoadOutcome {
+  const { params, state, metadataResult, metadataSucceeded, dloPromise, ciPromise, graceMs } = options;
+  const timedOutSections: Array<'dlo' | 'ci'> = [];
+  if (!state.dloSettled) timedOutSections.push('dlo');
+  if (!state.ciSettled) timedOutSections.push('ci');
 
   state.settled = true;
   state.pending.delete(SECTION_LABELS.dlo);
   state.pending.delete(SECTION_LABELS.ci);
 
-  const allFailures = [...state.failures, ...buildTimeoutFailures(timedOutSections, graceMs)];
-  const reconciled = reconcileUnattributedDlos(state.accumulated, dloResult, metadataResult);
+  const dloResult = state.dloSettled ? state.dloResult : null;
+  state.accumulated = reconcileUnattributedDlos(state.accumulated, dloResult, metadataResult);
 
   return {
     snapshot: makeCatalogSnapshot({
-      orgKey,
-      dataspace,
+      orgKey: params.orgKey,
+      dataspace: params.dataspace,
       dataspacePrefix: state.prefix,
-      includesUnmappedDmos: includeUnmappedDmos,
-      objects: reconciled
+      includesUnmappedDmos: params.includeUnmappedDmos,
+      objects: state.accumulated
     }),
-    failures: allFailures,
-    unsupported: state.sawUnsupportedSectionRpc
+    failures: [...state.failures, ...buildTimeoutFailures(timedOutSections, graceMs)],
+    unsupported: state.sawUnsupportedSectionRpc,
+    metadataSucceeded,
+    watchLateSections:
+      timedOutSections.length > 0 && !state.sawUnsupportedSectionRpc
+        ? () =>
+            watchLateEnrichmentSections({
+              params,
+              state,
+              metadataResult,
+              dloPromise,
+              ciPromise,
+              timedOutSections,
+              graceMs
+            })
+        : undefined
   };
+}
+
+async function loadColdCatalogSections(params: IncrementalCatalogParams): Promise<CatalogLoadOutcome> {
+  const state = createColdCatalogState(params);
+  const dloPromise = fetchCatalogSection(params, state, 'dlo');
+  const ciPromise = fetchCatalogSection(params, state, 'ci');
+  const dmoPromise = params.includeUnmappedDmos ? streamColdDmoFlow(params, state) : Promise.resolve();
+  const metadataResult = await fetchCatalogSection(params, state, 'metadata');
+
+  const metadataSucceeded = metadataResult !== null && !state.sawUnsupportedSectionRpc;
+  const graceMs = params.dloGraceMs ?? DLO_AFTER_METADATA_GRACE_MS;
+  const enrichmentPromise = awaitEnrichmentSections({
+    dloPromise,
+    ciPromise,
+    state,
+    useGraceWindow: metadataSucceeded && params.isCurrent(),
+    graceMs
+  });
+
+  await Promise.all([dmoPromise, enrichmentPromise]);
+
+  return buildColdCatalogOutcome({
+    params,
+    state,
+    metadataResult,
+    metadataSucceeded,
+    dloPromise,
+    ciPromise,
+    graceMs
+  });
 }
 
 /**

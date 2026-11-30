@@ -1472,4 +1472,98 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     const result = await toolkit.loadCatalogSection('d360-uat', 'US1_Market', { section: 'dlo' });
     expect(result.objects.map((o) => o.name)).toEqual(['Page1_DLO__dll', 'Page2_DLO__dll']);
   });
+
+it("skips caching /ssot/data-spaces when a cyclic continuation URL stops before reaching all spaces", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-ds-cycle", name: "DS Cycle", path: "/repos/ds-cycle" }]
+    });
+    let cyclic = true;
+    const requestedPaths: string[] = [];
+    const transport = createFakeTransport((_org, req) => {
+      requestedPaths.push(req.path);
+      if (req.path === "/services/data/v65.0/ssot/data-spaces") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "default", label: "Default" }],
+          nextPageUrl: "/services/data/v65.0/ssot/data-spaces?offset=1"
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces?offset=1") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "US1_Market", label: "USA", prefix: "US1" }],
+          nextPageUrl: cyclic
+            ? "/services/data/v65.0/ssot/data-spaces"
+            : "/services/data/v65.0/ssot/data-spaces?offset=2"
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces?offset=2") {
+        return ok({
+          totalSize: 3,
+          dataSpaces: [{ name: "EU1_Market", label: "EMEA", prefix: "EU1" }]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    const first = await toolkit.listDataSpaces("d360-uat");
+    expect(first.map((s) => s.name)).toEqual(["default", "US1_Market"]);
+
+    // Because the first discovery ended in a cycle, it must NOT be cached:
+    // calling listDataSpaces() without refresh retries and discovers EU1_Market.
+    cyclic = false;
+    const second = await toolkit.listDataSpaces("d360-uat");
+    expect(second.map((s) => s.name)).toEqual(["default", "US1_Market", "EU1_Market"]);
+
+    // Now that discovery completed cleanly, a third call hits the cache.
+    const countAfterSecond = requestedPaths.length;
+    const third = await toolkit.listDataSpaces("d360-uat");
+    expect(third.map((s) => s.name)).toEqual(["default", "US1_Market", "EU1_Market"]);
+    expect(requestedPaths.length).toBe(countAfterSecond);
+  });
+
+  it("treats invalid continuation URLs as incomplete pagination in both Data Space discovery and member loading", async () => {
+    const host = createFakeHost({
+      projects: [{ id: "proj-invalid-next", name: "Invalid Next", path: "/repos/invalid-next" }]
+    });
+    let invalidDataSpacesNext = true;
+    let dsCalls = 0;
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path === "/services/data/v65.0/ssot/data-spaces") {
+        dsCalls += 1;
+        return ok({
+          totalSize: 2,
+          dataSpaces: [{ name: "US1_Market", label: "USA", prefix: "US1" }],
+          ...(invalidDataSpacesNext ? { nextPageUrl: "https://evil.example/not-salesforce" } : {})
+        });
+      }
+      if (req.path === "/services/data/v65.0/ssot/data-spaces/US1_Market/members") {
+        return ok({
+          members: ["Page1_DLO__dll"],
+          nextPageUrl: "not-a-valid-continuation-url"
+        });
+      }
+      if (req.path.includes("/ssot/data-lake-objects")) {
+        return ok({
+          dataLakeObjects: [
+            { name: "Page1_DLO__dll", label: "Page 1 DLO", fields: [] },
+            { name: "Page2_DLO__dll", label: "Page 2 DLO", fields: [] }
+          ]
+        });
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit } = await createPlugin(host.zcc, { transport });
+    // 1. Invalid continuation in /ssot/data-spaces skips caching
+    await toolkit.listDataSpaces("d360-uat");
+    invalidDataSpacesNext = false;
+    await toolkit.listDataSpaces("d360-uat");
+    expect(dsCalls).toBe(2);
+
+    // 2. Invalid continuation in /ssot/data-spaces/{ds}/members fails open so Page2_DLO__dll is not dropped
+    const dloSection = await toolkit.loadCatalogSection("d360-uat", "US1_Market", { section: "dlo" });
+    expect(dloSection.objects.map((o) => o.name)).toEqual(["Page1_DLO__dll", "Page2_DLO__dll"]);
+  });
 });

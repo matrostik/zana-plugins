@@ -50,6 +50,7 @@ import {
   type TransportMode
 } from '../shared/types.ts';
 import type { SfTransport } from './sf-transport.ts';
+import { paginateSsotPages } from './ssot-pagination.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
 export type LoggerLike = Pick<ZccPluginApi['log'], 'debug' | 'info' | 'warn' | 'error'>;
@@ -252,28 +253,6 @@ function parseDataSpacesResponse(raw: unknown): DataSpaceInfo[] {
     });
   }
   return spaces;
-}
-
-function extractNextPagePath(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const rec = raw as Record<string, unknown>;
-  const candidate =
-    typeof rec.nextPageUrl === 'string'
-      ? rec.nextPageUrl.trim()
-      : typeof rec.nextRecordsUrl === 'string'
-        ? rec.nextRecordsUrl.trim()
-        : '';
-  if (!candidate) return null;
-  if (candidate.startsWith('/')) return candidate;
-  try {
-    const parsed = new URL(candidate);
-    if (parsed.pathname.startsWith('/services/data/')) {
-      return `${parsed.pathname}${parsed.search}`;
-    }
-  } catch {
-    // Ignore malformed nextPageUrl values
-  }
-  return null;
 }
 
 function parseDataSpaceMemberNames(raw: unknown): Set<string> | null {
@@ -1464,39 +1443,36 @@ export class D360Toolkit {
     const version = await this.resolveApiVersion(cleanOrg);
     const collected: DataSpaceInfo[] = [];
     const seen = new Set<string>();
-    const visitedPaths = new Set<string>();
-    let nextPath: string | null = `/services/data/${version}/ssot/data-spaces`;
-
-    let truncated = false;
-    for (let page = 0; page < MAX_DATASPACE_PAGES && nextPath; page++) {
-      if (visitedPaths.has(nextPath)) {
-        this.logger?.warn(`Stopped /ssot/data-spaces pagination for ${cleanOrg} due to repeated nextPageUrl.`);
-        nextPath = null;
-        break;
+    const outcome = await paginateSsotPages({
+      initialPath: `/services/data/${version}/ssot/data-spaces`,
+      maxPages: MAX_DATASPACE_PAGES,
+      now: this.now,
+      fetchPage: async (path) => {
+        const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
+          method: 'GET',
+          path
+        });
+        return res.data;
+      },
+      onPage: (data) => {
+        for (const ds of parseDataSpacesResponse(data)) {
+          const key = ds.name.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          collected.push(ds);
+        }
+        return true;
       }
-      visitedPaths.add(nextPath);
-      const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
-        method: 'GET',
-        path: nextPath
-      });
-      for (const ds of parseDataSpacesResponse(res.data)) {
-        const key = ds.name.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        collected.push(ds);
-      }
-      nextPath = extractNextPagePath(res.data);
-    }
+    });
 
-    if (nextPath) {
-      truncated = true;
+    if (!outcome.completed) {
       this.logger?.warn(
-        `Reached ${MAX_DATASPACE_PAGES}-page limit while listing Data Spaces for ${cleanOrg}; results may be incomplete.`
+        `Incomplete /ssot/data-spaces pagination for ${cleanOrg} (${outcome.reason}); skipping cache.`
       );
     }
 
     const items = collected.length > 0 ? collected : [{ name: DEFAULT_DATASPACE, label: 'Default' }];
-    if (!truncated) {
+    if (outcome.completed) {
       this.setCachedDataSpaces(cleanOrg, items);
     }
     return items;
@@ -1509,53 +1485,37 @@ export class D360Toolkit {
   ): Promise<Set<string> | null> {
     try {
       const allNames = new Set<string>();
-      const visitedPaths = new Set<string>();
-      let nextPath: string | null = `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`;
-      let sawValidPage = false;
-      const startedAt = this.now();
+      const outcome = await paginateSsotPages({
+        initialPath: `/services/data/${version}/ssot/data-spaces/${encodeURIComponent(dataspace)}/members`,
+        maxPages: MAX_DATASPACE_MEMBER_PAGES,
+        budgetMs: DATASPACE_MEMBER_BUDGET_MS,
+        pageTimeoutMs: DATASPACE_MEMBER_PAGE_TIMEOUT_MS,
+        now: this.now,
+        fetchPage: async (path, timeoutMs) => {
+          const res = await this.transport.request(orgKey, {
+            method: 'GET',
+            path,
+            timeoutMs
+          });
+          return res.data;
+        },
+        onPage: (data) => {
+          const names = parseDataSpaceMemberNames(data);
+          if (!names) return false;
+          for (const name of names) {
+            allNames.add(name);
+          }
+          return true;
+        }
+      });
 
-      for (let page = 0; page < MAX_DATASPACE_MEMBER_PAGES && nextPath; page++) {
-        if (this.now() - startedAt >= DATASPACE_MEMBER_BUDGET_MS) {
-          this.logger?.warn(
-            `Reached ${DATASPACE_MEMBER_BUDGET_MS}ms budget while loading Data Space members for ${orgKey}/${dataspace}; treating membership list as incomplete.`
-          );
-          return null;
-        }
-        if (visitedPaths.has(nextPath)) {
-          this.logger?.warn(
-            `Stopped Data Space member pagination for ${orgKey}/${dataspace} due to repeated nextPageUrl; treating membership list as incomplete.`
-          );
-          return null;
-        }
-        visitedPaths.add(nextPath);
-        const remainingBudget = Math.max(1000, DATASPACE_MEMBER_BUDGET_MS - (this.now() - startedAt));
-        const res = await this.transport.request(orgKey, {
-          method: 'GET',
-          path: nextPath,
-          timeoutMs: Math.min(DATASPACE_MEMBER_PAGE_TIMEOUT_MS, remainingBudget)
-        });
-        const names = parseDataSpaceMemberNames(res.data);
-        if (!names) {
-          this.logger?.warn(
-            `Unparseable Data Space members page for ${orgKey}/${dataspace}; treating membership list as incomplete.`
-          );
-          return null;
-        }
-        sawValidPage = true;
-        for (const name of names) {
-          allNames.add(name);
-        }
-        nextPath = extractNextPagePath(res.data);
-      }
-
-      if (nextPath) {
+      if (!outcome.completed) {
         this.logger?.warn(
-          `Reached ${MAX_DATASPACE_MEMBER_PAGES}-page limit while loading Data Space members for ${orgKey}/${dataspace}; treating membership list as incomplete.`
+          `Incomplete Data Space member pagination for ${orgKey}/${dataspace} (${outcome.reason}); treating membership list as incomplete.`
         );
         return null;
       }
-
-      return sawValidPage ? allNames : null;
+      return outcome.pagesFetched > 0 ? allNames : null;
     } catch (err) {
       this.logger?.debug(`Unable to load data space members for ${orgKey}/${dataspace}: ${String(err)}`);
       return null;

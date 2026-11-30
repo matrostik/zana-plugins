@@ -1387,4 +1387,220 @@ describe('D360 Toolkit UX improvements', () => {
     expect(orders?.kind).toBe('dlo');
     expect(orders?.fields).toEqual([{ name: 'order_id__c', type: 'TEXT' }]);
   });
+
+it("applies the enrichment grace window even when metadata succeeds with zero objects", async () => {
+    const progresses: Array<{ loading: boolean; partial?: boolean; failedLabels?: string[]; loadedCount: number }> = [];
+    let savedToCache = false;
+
+    const rpcCall = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "catalog.getCached") return null;
+      if (method === "catalog.loadSection") {
+        if (args?.section === "dlo") {
+          return new Promise<CatalogSectionResult>(() => {});
+        }
+        return {
+          orgKey: "d360-prod",
+          dataspace: "Empty_Space",
+          section: (args?.section as CatalogSectionResult["section"]) ?? "metadata",
+          objects: []
+        } satisfies CatalogSectionResult;
+      }
+      if (method === "catalog.saveCache") {
+        savedToCache = true;
+        return null;
+      }
+      return null;
+    });
+
+    await loadCatalogIncremental({
+      orgKey: "d360-prod",
+      dataspace: "Empty_Space",
+      refresh: false,
+      includeUnmappedDmos: false,
+      dloGraceMs: 25,
+      rpcCall: rpcCall as never,
+      isCurrent: () => true,
+      onUpdate: (_catalog, progress) => {
+        progresses.push({
+          loading: progress.loading,
+          partial: progress.partial,
+          failedLabels: progress.failedLabels,
+          loadedCount: progress.loadedCount
+        });
+      }
+    });
+
+    expect(savedToCache).toBe(false);
+    expect(progresses.at(-1)).toEqual({
+      loading: false,
+      partial: true,
+      failedLabels: ["DLOs"],
+      loadedCount: 0
+    });
+  });
+
+  it("starts the enrichment grace window when metadata succeeds without waiting for unmapped DMO streaming", async () => {
+    let resolveDmo!: (res: CatalogSectionResult) => void;
+    let resolveDlo!: (res: CatalogSectionResult) => void;
+    const progresses: Array<{ loading: boolean; partial?: boolean; failedLabels?: string[] }> = [];
+
+    const rpcCall = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "catalog.getCached") return null;
+      if (method === "catalog.loadSection") {
+        if (args?.section === "metadata") {
+          return {
+            orgKey: "d360-prod",
+            dataspace: "US1_Market",
+            section: "metadata",
+            objects: [{ name: "US1_Individual__dlm", displayName: "Individual", kind: "dmo", mapped: true, fields: [] }]
+          } satisfies CatalogSectionResult;
+        }
+        if (args?.section === "dmo-page") {
+          return new Promise<CatalogSectionResult>((resolve) => {
+            resolveDmo = resolve;
+          });
+        }
+        if (args?.section === "dlo") {
+          return new Promise<CatalogSectionResult>((resolve) => {
+            resolveDlo = resolve;
+          });
+        }
+        return { orgKey: "d360-prod", dataspace: "US1_Market", section: args?.section, objects: [] };
+      }
+      if (method === "catalog.saveCache") {
+        return {
+          orgKey: String(args?.orgKey),
+          dataspace: String(args?.dataspace),
+          cachedAt: 2000,
+          includesUnmappedDmos: Boolean(args?.includesUnmappedDmos),
+          objects: (args?.objects ?? []) as SchemaCatalog["objects"]
+        } satisfies SchemaCatalog;
+      }
+      return null;
+    });
+
+    const loadPromise = loadCatalogIncremental({
+      orgKey: "d360-prod",
+      dataspace: "US1_Market",
+      refresh: false,
+      includeUnmappedDmos: true,
+      dloGraceMs: 25,
+      rpcCall: rpcCall as never,
+      isCurrent: () => true,
+      onUpdate: (_catalog, progress) => {
+        progresses.push({
+          loading: progress.loading,
+          partial: progress.partial,
+          failedLabels: progress.failedLabels
+        });
+      }
+    });
+
+    // Wait longer than dloGraceMs while DMO page is still in flight, then settle DLO before DMO finishes
+    await new Promise((r) => setTimeout(r, 40));
+    resolveDlo({
+      orgKey: "d360-prod",
+      dataspace: "US1_Market",
+      section: "dlo",
+      objects: [{ name: "US1_Events__dll", displayName: "Events", kind: "dlo", mapped: true, fields: [] }]
+    });
+    await Promise.resolve();
+    resolveDmo({
+      orgKey: "d360-prod",
+      dataspace: "US1_Market",
+      section: "dmo-page",
+      hasMore: false,
+      objects: [{ name: "US1_Unmapped__dlm", displayName: "Unmapped", kind: "dmo", mapped: false, fields: [] }]
+    });
+
+    await loadPromise;
+    expect(progresses.at(-1)).toEqual({ loading: false, partial: false, failedLabels: [] });
+  });
+
+  it("merges and caches late-arriving DLO payloads after the grace window so subsequent visits hit SQLite cache", async () => {
+    let resolveLateDlo!: (res: CatalogSectionResult) => void;
+    const catalogs: SchemaCatalog[] = [];
+    const progresses: Array<{ loading: boolean; partial?: boolean; failedLabels?: string[] }> = [];
+    let savedObjects: SchemaCatalog["objects"] | null = null;
+
+    const rpcCall = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === "catalog.getCached") return null;
+      if (method === "catalog.loadSection") {
+        if (args?.section === "dlo") {
+          return new Promise<CatalogSectionResult>((resolve) => {
+            resolveLateDlo = resolve;
+          });
+        }
+        if (args?.section === "metadata") {
+          return {
+            orgKey: "d360-prod",
+            dataspace: "US1_Market",
+            section: "metadata",
+            objects: [
+              { name: "US1_Events__dll", displayName: "Events", kind: "dmo", mapped: true, fields: [] }
+            ]
+          } satisfies CatalogSectionResult;
+        }
+        return { orgKey: "d360-prod", dataspace: "US1_Market", section: args?.section, objects: [] };
+      }
+      if (method === "catalog.saveCache") {
+        savedObjects = (args?.objects ?? []) as SchemaCatalog["objects"];
+        return {
+          orgKey: String(args?.orgKey),
+          dataspace: String(args?.dataspace),
+          cachedAt: 3000,
+          includesUnmappedDmos: Boolean(args?.includesUnmappedDmos),
+          objects: savedObjects
+        } satisfies SchemaCatalog;
+      }
+      return null;
+    });
+
+    await loadCatalogIncremental({
+      orgKey: "d360-prod",
+      dataspace: "US1_Market",
+      refresh: false,
+      includeUnmappedDmos: false,
+      dloGraceMs: 25,
+      rpcCall: rpcCall as never,
+      isCurrent: () => true,
+      onUpdate: (catalog, progress) => {
+        catalogs.push(catalog);
+        progresses.push({
+          loading: progress.loading,
+          partial: progress.partial,
+          failedLabels: progress.failedLabels
+        });
+      }
+    });
+
+    // Initially unblocks as partial without caching
+    expect(savedObjects).toBeNull();
+    expect(progresses.at(-1)).toEqual({ loading: false, partial: true, failedLabels: ["DLOs"] });
+
+    // Late DLO arrives within the server timeout: reconciles unattributed DLO, caches full catalog, clears partial flag
+    resolveLateDlo({
+      orgKey: "d360-prod",
+      dataspace: "US1_Market",
+      section: "dlo",
+      objects: [{ name: "US1_Direct__dll", displayName: "Direct DLO", kind: "dlo", mapped: true, fields: [] }],
+      unattributedObjects: [
+        {
+          name: "US1_Events__dll",
+          displayName: "Events Enriched",
+          kind: "dlo",
+          mapped: true,
+          fields: [{ name: "event_id__c", type: "TEXT" }]
+        }
+      ]
+    });
+
+    await waitFor(() => expect(savedObjects).not.toBeNull());
+    expect(progresses.at(-1)).toEqual({ loading: false, partial: false, failedLabels: [] });
+    const latestObjects = catalogs.at(-1)?.objects ?? [];
+    expect(latestObjects.map((o) => o.name).sort()).toEqual(["US1_Direct__dll", "US1_Events__dll"]);
+    const events = latestObjects.find((o) => o.name === "US1_Events__dll");
+    expect(events?.kind).toBe("dlo");
+    expect(events?.fields).toEqual([{ name: "event_id__c", type: "TEXT" }]);
+  });
 });

@@ -14,7 +14,7 @@ Project-level **Salesforce Data 360 & Personalization Toolkit** for Zana Command
   - Async `ssot/query-sql` execution, cancellation, 200-row pagination pinned to the result's Data Space, CSV/JSON export (up to 10,000 rows), space-scoped multi-tab persistence, and space-filtered saved queries & history with an **All spaces** toggle and cross-space auto-switching.
 - **Real-Time Data Graph Explorer**:
   - Strictly space-filtered catalog showing **Real-Time** vs. **Standard** Data Graphs, nested DMO schema trees, and guided lookup candidates.
-  - Query by **Primary Key ID** or **Lookup Keys** (`lookupKeys=[DMO__dlm.field__c=value]`) with `fields`/`filters` projections, `noCache`, and `live=true` (automatically disabled/guarded on Real-Time graphs), plus space-filtered presets with an **All spaces** toggle.
+  - Query by **Primary Key ID** or **Lookup Keys** (`lookupKeys=[DMO__dlm.field__c=value]`) with `fields`/`filters` projections, `noCache`, and `live=true` (supported on both Standard and Real-Time graphs, with a confirmation guard on Prod orgs), plus space-filtered presets with an **All spaces** toggle.
   - **Payload Inspector & Telemetry**: collapsible JSON Tree & Raw JSON views with embedded-JSON decoding, search, latency telemetry, and **200 KB** Real-Time payload size meter.
 - **Read-Only Agent Tools & CLI**: Exposes `d360_list_dataspaces`, `d360_list_objects`, `d360_describe_object`, `d360_query_sql` (capped at 50 default / 200 max rows), and `d360_query_data_graph` to Zana AI agents — all validating Data Space context first and guarding unbound multi-space orgs — plus `zcc d360 <orgs|dataspaces|query|graph>`.
 

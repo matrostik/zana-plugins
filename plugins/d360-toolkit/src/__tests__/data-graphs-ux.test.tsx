@@ -1098,4 +1098,104 @@ describe('DataGraphView UX improvements', () => {
     expect(loadGraphViewState('key-1')).toBeUndefined();
     expect(loadGraphViewState('key-overflow')?.fieldsProj).toBe('f-overflow');
   });
+
+it("uses unique request tokens so a stale fetch from context A cannot overwrite a newer fetch after switching A -> B -> A", async () => {
+    const resolvers: Array<(res: DataGraphQueryResult) => void> = [];
+    const rpcCall = vi.fn().mockImplementation(
+      () =>
+        new Promise<DataGraphQueryResult>((resolve) => {
+          resolvers.push(resolve);
+        })
+    );
+
+    const makeProps = (dataspace: string) => (
+      <DataGraphView
+        projectId="proj-race"
+        orgKey="d360-dev"
+        isProdOrg={false}
+        dataspace={dataspace}
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs().map((g) => ({ ...g, dataspace }))}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        rpcCall={rpcCall}
+        onWorkbenchChanged={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    const view = render(makeProps("default"));
+    // Start fetch #1 in context A ("default")
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
+    expect(resolvers).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Fetching…" })).toBeTruthy();
+
+    // Switch A -> B -> A and start fetch #2 in context A
+    view.rerender(makeProps("retail"));
+    view.rerender(makeProps("default"));
+    fireEvent.click(screen.getByRole("button", { name: "Fetch Graph" }));
+    expect(resolvers).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Fetching…" })).toBeTruthy();
+
+    // Stale fetch #1 resolves first: must be ignored and must NOT clear fetch #2 loading state or overwrite cache
+    resolvers[0](
+      makeQueryResult({
+        graphEntityName: "Unified_Profile_RT",
+        dataspace: "default",
+        records: [{ id: "stale_result_1" }]
+      })
+    );
+    await Promise.resolve();
+    expect(screen.queryByText(/stale_result_1/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Fetching…" })).toBeTruthy();
+    expect(loadGraphViewState("proj-race::d360-dev::default")?.result).toBeNull();
+
+    // Newer fetch #2 resolves: updates UI, clears loading state, and persists under context A
+    resolvers[1](
+      makeQueryResult({
+        graphEntityName: "Unified_Profile_RT",
+        dataspace: "default",
+        records: [{ id: "fresh_result_2" }]
+      })
+    );
+    await waitFor(() => expect(screen.getAllByText(/fresh_result_2/).length).toBeGreaterThan(0));
+    expect(screen.getByRole("button", { name: "Fetch Graph" })).toBeTruthy();
+    expect(loadGraphViewState("proj-race::d360-dev::default")?.result?.records).toEqual([{ id: "fresh_result_2" }]);
+  });
+
+  it("keeps collapse state independent for colliding literal dot keys and nested keys in GraphPayloadViewer", () => {
+    const queryResult = makeQueryResult({
+      graphEntityName: "Unified_Profile_RT",
+      records: [
+        {
+          "a.b": { literalLeaf: "from_literal" },
+          a: { b: { nestedLeaf: "from_nested" } }
+        }
+      ]
+    });
+
+    render(<GraphPayloadViewer result={queryResult} statusNotice={null} />);
+
+    expect(screen.getByText("literalLeaf")).toBeTruthy();
+    expect(screen.getByText("nestedLeaf")).toBeTruthy();
+
+    // Both branches share display path "a.b" but must toggle independently
+    const collapseButtons = screen.getAllByRole("button", { name: "Collapse a.b" });
+    expect(collapseButtons).toHaveLength(2);
+
+    // Collapsing literal "a.b" hides literalLeaf without affecting nested a -> b
+    fireEvent.click(collapseButtons[0]);
+    expect(screen.queryByText("literalLeaf")).toBeNull();
+    expect(screen.getByText("nestedLeaf")).toBeTruthy();
+
+    // Expanding literal "a.b" and collapsing nested a -> b hides only nestedLeaf
+    fireEvent.click(screen.getByRole("button", { name: "Expand a.b" }));
+    expect(screen.getByText("literalLeaf")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Collapse a.b" })[1]);
+    expect(screen.getByText("literalLeaf")).toBeTruthy();
+    expect(screen.queryByText("nestedLeaf")).toBeNull();
+  });
 });
