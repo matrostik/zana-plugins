@@ -85,3 +85,8 @@ export function writeStoredBoolean(key: string, value: boolean): void {
     // Ignore storage quota or private-mode restrictions.
   }
 }
+
+export function isUnauthorizedSessionError(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /unauthorized\s*\(401\)|INVALID_SESSION_ID|RefreshTokenAuthError|Session expired or invalid/i.test(message);
+}

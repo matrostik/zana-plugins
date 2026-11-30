@@ -12,11 +12,13 @@ export interface ProjectOrgViewProps {
   cliStatus?: SfCliStatus | null;
   orgs: SfOrgSummary[];
   orgsLoading: boolean;
+  reauthenticatingOrgKey?: string | null;
   showSystemObjects?: boolean;
   onToggleSystemObjects?: (next: boolean) => void;
   showUnmappedDmos?: boolean;
   onToggleUnmappedDmos?: (next: boolean) => void;
   onRescanOrgs: () => void;
+  onReauthenticateOrg?: (orgKey: string) => Promise<boolean | void> | void;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onError: (msg: string | null) => void;
@@ -101,11 +103,13 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
     cliStatus,
     orgs,
     orgsLoading,
+    reauthenticatingOrgKey: externalReauthOrgKey,
     showSystemObjects = false,
     onToggleSystemObjects,
     showUnmappedDmos = false,
     onToggleUnmappedDmos,
     onRescanOrgs,
+    onReauthenticateOrg,
     onBindOrg,
     rpcCall,
     onError
@@ -113,8 +117,10 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
   const cliUnavailable = cliStatus?.available === false;
 
   const [removingOrgKey, setRemovingOrgKey] = useState<string | null>(null);
+  const [localReauthOrgKey, setLocalReauthOrgKey] = useState<string | null>(null);
   const [spacesByOrg, setSpacesByOrg] = useState<Record<string, DataSpaceInfo[]>>({});
   const [loadingSpacesOrg, setLoadingSpacesOrg] = useState<string | null>(null);
+  const reauthenticatingOrgKey = externalReauthOrgKey ?? localReauthOrgKey;
 
   const updateOrgPref = async (
     org: SfOrgSummary,
@@ -169,6 +175,29 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
       setRemovingOrgKey(null);
+    }
+  };
+
+  const reauthenticateOrg = async (org: SfOrgSummary) => {
+    const key = org.alias ?? org.username;
+    if (onReauthenticateOrg) {
+      await onReauthenticateOrg(key);
+      return;
+    }
+    setLocalReauthOrgKey(key);
+    onError(null);
+    try {
+      await rpcCall('orgs.reauthenticate', {
+        orgKey: key,
+        alias: org.alias ?? undefined,
+        instanceUrl: org.instanceUrl ?? undefined,
+        projectId
+      });
+      onRescanOrgs();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLocalReauthOrgKey((prev) => (prev === key ? null : prev));
     }
   };
 
@@ -232,12 +261,14 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
             spacesByOrg={spacesByOrg}
             loadingSpacesOrg={loadingSpacesOrg}
             removingOrgKey={removingOrgKey}
+            reauthenticatingOrgKey={reauthenticatingOrgKey}
             onBindOrg={onBindOrg}
             onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
             onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
             loadApiVersions={loadApiVersionsForOrg}
             onDefaultDataspaceChange={(org, defaultDataspace) => updateOrgPref(org, { defaultDataspace })}
             onLoadSpaces={loadSpacesForOrg}
+            onReauthenticateOrg={reauthenticateOrg}
             onRemoveOrg={removeOrg}
           />
         )}
@@ -570,12 +601,14 @@ function ProjectOrgRow({
   loadedSpaces,
   loadingSpaces,
   removing,
+  reauthenticating,
   onBindOrg,
   onToggleProd,
   onApiVersionChange,
   loadApiVersions,
   onDefaultDataspaceChange,
   onLoadSpaces,
+  onReauthenticateOrg,
   onRemoveOrg
 }: {
   org: SfOrgSummary;
@@ -585,12 +618,14 @@ function ProjectOrgRow({
   loadedSpaces: DataSpaceInfo[] | undefined;
   loadingSpaces: boolean;
   removing: boolean;
+  reauthenticating: boolean;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
   onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
   onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
+  onReauthenticateOrg: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -641,7 +676,7 @@ function ProjectOrgRow({
               type="button"
               className="d360-btn d360-btn-sm d360-btn-danger"
               aria-label={`Confirm remove ${key}`}
-              disabled={removing}
+              disabled={removing || reauthenticating}
               onClick={() => {
                 setConfirmingRemove(false);
                 void onRemoveOrg(org);
@@ -652,23 +687,35 @@ function ProjectOrgRow({
             <button
               type="button"
               className="d360-btn d360-btn-sm"
-              disabled={removing}
+              disabled={removing || reauthenticating}
               onClick={() => setConfirmingRemove(false)}
             >
               Cancel
             </button>
           </div>
         ) : (
-          <button
-            type="button"
-            className="d360-btn d360-btn-sm d360-btn-danger"
-            aria-label={`Remove ${key}`}
-            title={`Disconnect ${key} from Salesforce CLI (sf org logout)`}
-            disabled={removing}
-            onClick={() => setConfirmingRemove(true)}
-          >
-            {removing ? 'Removing…' : 'Remove'}
-          </button>
+          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm"
+              aria-label={`Re-authenticate ${key}`}
+              title={`Re-authenticate ${key} in browser (sf org login web)`}
+              disabled={removing || reauthenticating}
+              onClick={() => void onReauthenticateOrg(org)}
+            >
+              {reauthenticating ? 'Signing in…' : 'Re-authenticate'}
+            </button>
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm d360-btn-danger"
+              aria-label={`Remove ${key}`}
+              title={`Disconnect ${key} from Salesforce CLI (sf org logout)`}
+              disabled={removing || reauthenticating}
+              onClick={() => setConfirmingRemove(true)}
+            >
+              {removing ? 'Removing…' : 'Remove'}
+            </button>
+          </div>
         )}
       </td>
     </tr>
@@ -683,12 +730,14 @@ function ProjectOrgsTable({
   spacesByOrg,
   loadingSpacesOrg,
   removingOrgKey,
+  reauthenticatingOrgKey,
   onBindOrg,
   onToggleProd,
   onApiVersionChange,
   loadApiVersions,
   onDefaultDataspaceChange,
   onLoadSpaces,
+  onReauthenticateOrg,
   onRemoveOrg
 }: {
   orgs: SfOrgSummary[];
@@ -698,12 +747,14 @@ function ProjectOrgsTable({
   spacesByOrg: Record<string, DataSpaceInfo[]>;
   loadingSpacesOrg: string | null;
   removingOrgKey: string | null;
+  reauthenticatingOrgKey: string | null;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
   onDefaultDataspaceChange: (org: SfOrgSummary, dataspace: string | null) => Promise<void>;
   onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
+  onReauthenticateOrg: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
   if (orgs.length === 0) {
@@ -740,12 +791,14 @@ function ProjectOrgsTable({
               loadedSpaces={spacesByOrg[key]}
               loadingSpaces={loadingSpacesOrg === key}
               removing={removingOrgKey === key}
+              reauthenticating={reauthenticatingOrgKey === key || reauthenticatingOrgKey === org.username}
               onBindOrg={onBindOrg}
               onToggleProd={onToggleProd}
               onApiVersionChange={onApiVersionChange}
               loadApiVersions={loadApiVersions}
               onDefaultDataspaceChange={onDefaultDataspaceChange}
               onLoadSpaces={onLoadSpaces}
+              onReauthenticateOrg={onReauthenticateOrg}
               onRemoveOrg={onRemoveOrg}
             />
           );

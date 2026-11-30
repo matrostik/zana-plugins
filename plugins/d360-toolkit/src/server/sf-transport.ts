@@ -572,19 +572,36 @@ export class SfSessionTransport implements SfTransport {
       return first;
     }
 
-    // Token expired: force refresh via sf CLI once and retry.
+    // Token expired: force refresh via sf CLI once and retry if a different token is returned.
     const refreshed = await this.acquireSession(normalizedOrg, true);
     if (!refreshed) {
       this.fallbackOrgs.add(normalizedOrg);
       return this.requestViaSfCliRest<T>(normalizedOrg, req);
     }
-    const retry = await this.executeNativeFetch<T>(refreshed, req);
-    if (retry.status === 401) {
+
+    let authErrorDetail = first.errorDetail;
+    if (refreshed.accessToken !== session.accessToken) {
+      const retry = await this.executeNativeFetch<T>(refreshed, req);
+      if (retry.status !== 401) {
+        return retry;
+      }
+      authErrorDetail = retry.errorDetail ?? authErrorDetail;
+    }
+
+    // Evict the rejected token and attempt one recovery via `sf api request rest`,
+    // which runs the CLI's OAuth2 refresh-token exchange and persists the new token.
+    this.sessions.delete(normalizedOrg);
+    try {
+      const recovered = await this.requestViaSfCliRest<T>(normalizedOrg, req);
+      this.sessions.delete(normalizedOrg);
+      return recovered;
+    } catch (cliErr) {
+      const cliMsg = cliErr instanceof Error ? cliErr.message : String(cliErr);
+      const detail = authErrorDetail || cliMsg;
       throw new Error(
-        `Session for "${normalizedOrg}" is unauthorized (401). Re-authenticate with "Connect Org" (sf org login web).`
+        `Session for "${normalizedOrg}" is unauthorized (401)${detail ? ` (${detail})` : ''}. Re-authenticate this org (sf org login web).`
       );
     }
-    return retry;
   }
 
   private async acquireSession(orgKey: string, forceRefresh: boolean): Promise<CachedSession | null> {
@@ -661,7 +678,7 @@ export class SfSessionTransport implements SfTransport {
   private async executeNativeFetch<T>(
     session: CachedSession,
     req: ConnectRequest
-  ): Promise<ConnectResponse<T>> {
+  ): Promise<ConnectResponse<T> & { errorDetail?: string }> {
     const cleanPath = req.path.startsWith('/') ? req.path : `/${req.path}`;
     const url = `${session.instanceUrl}${cleanPath}`;
     const headers: Record<string, string> = {
@@ -689,7 +706,14 @@ export class SfSessionTransport implements SfTransport {
       const byteLength = Buffer.byteLength(text, 'utf8');
 
       if (res.status === 401) {
-        return { status: 401, data: null as T, latencyMs, byteLength, transportMode: 'native-fetch' };
+        return {
+          status: 401,
+          data: null as T,
+          latencyMs,
+          byteLength,
+          transportMode: 'native-fetch',
+          errorDetail: formatSalesforceHttpError(res.status, text)
+        };
       }
       if (!res.ok) {
         throw new Error(formatSalesforceHttpError(res.status, text));

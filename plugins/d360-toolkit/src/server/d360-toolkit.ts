@@ -965,7 +965,20 @@ export class D360Toolkit {
     return nextGen;
   }
 
-  private clearApiVersionsCache(orgKeys: readonly string[]): void {
+  private clearApiVersionsCache(orgKeys?: readonly string[]): void {
+    if (!orgKeys) {
+      const allKeys = new Set<string>([
+        ...this.apiVersionsCache.keys(),
+        ...this.apiVersionsInFlight.keys(),
+        ...this.apiVersionsGeneration.keys()
+      ]);
+      if (allKeys.size > 0) {
+        this.bumpApiVersionsGeneration(Array.from(allKeys));
+      }
+      this.apiVersionsCache.clear();
+      this.apiVersionsInFlight.clear();
+      return;
+    }
     this.bumpApiVersionsGeneration(orgKeys);
     for (const k of orgKeys) {
       for (const alias of this.getOrgKeyAliases(k)) {
@@ -1330,6 +1343,47 @@ export class D360Toolkit {
       instanceUrl: input.instanceUrl,
       cwd: project?.path ?? undefined
     });
+    this.clearDataSpacesCache();
+    this.clearApiVersionsCache();
+    return this.listOrgs(input.projectId);
+  }
+
+  async reauthenticateOrg(input: {
+    orgKey: string;
+    alias?: string;
+    instanceUrl?: string;
+    projectId?: string;
+  }): Promise<SfOrgSummary[]> {
+    const orgKey = input.orgKey.trim();
+    if (!orgKey) {
+      throw new Error('Target Salesforce org is required.');
+    }
+    const project = input.projectId ? await this.resolveProject(input.projectId) : null;
+    let resolvedAlias = input.alias?.trim() || undefined;
+    let resolvedInstanceUrl = input.instanceUrl?.trim() || undefined;
+
+    if (!resolvedInstanceUrl || !resolvedAlias) {
+      try {
+        const discovered = await this.transport.listOrgs(project?.path ?? undefined);
+        this.recordOrgAliases(discovered);
+        const match = discovered.find((o) => o.alias === orgKey || o.username === orgKey);
+        if (match) {
+          if (!resolvedAlias && match.alias) resolvedAlias = match.alias;
+          if (!resolvedInstanceUrl && match.instanceUrl) resolvedInstanceUrl = match.instanceUrl;
+        }
+      } catch (err) {
+        this.logger?.debug(`Unable to look up org metadata before re-authenticating ${orgKey}: ${String(err)}`);
+      }
+    }
+
+    const relatedKeys = this.getOrgKeyAliases(orgKey);
+    await this.transport.loginOrg({
+      alias: resolvedAlias,
+      instanceUrl: resolvedInstanceUrl,
+      cwd: project?.path ?? undefined
+    });
+    this.clearDataSpacesCache(relatedKeys);
+    this.clearApiVersionsCache(relatedKeys);
     return this.listOrgs(input.projectId);
   }
 

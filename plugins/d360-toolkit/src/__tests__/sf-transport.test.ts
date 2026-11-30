@@ -438,4 +438,109 @@ describe('SfSessionTransport', () => {
     const orgsAfter = await transport.logoutOrg({ orgKey: 'old-uat' });
     expect(orgsAfter).toEqual([]);
   });
+
+  it('recovers from 401 via sf api request rest when sf org display returns the same stale token and evicts cached session', async () => {
+    let displayCalls = 0;
+    let cliRestCalls = 0;
+    let tokenValue = 'stale-tok';
+
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        displayCalls++;
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { instanceUrl: 'https://omni.my.salesforce.com', accessToken: tokenValue }
+          })
+        };
+      }
+      if (args[0] === 'api' && args[1] === 'request' && args[2] === 'rest') {
+        cliRestCalls++;
+        // Simulate jsforce refreshing the token on disk during sf api request rest
+        tokenValue = 'refreshed-tok';
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ dataSpaces: [{ name: 'default', label: 'Default' }] })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let fetchCalls = 0;
+    const fetchImpl: FetchLike = vi.fn(async (_url, init) => {
+      fetchCalls++;
+      if (init?.headers?.Authorization === 'Bearer stale-tok') {
+        return {
+          ok: false,
+          status: 401,
+          statusText: 'Unauthorized',
+          text: async () => JSON.stringify([{ errorCode: 'INVALID_SESSION_ID', message: 'Session expired or invalid' }])
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => JSON.stringify({ ok: true })
+      };
+    });
+
+    const transport = new SfSessionTransport({ runner, fetchImpl });
+
+    // First call hits 401 with stale-tok; sf org display returns same stale-tok; sf api request rest recovers.
+    const first = await transport.request<{ dataSpaces: Array<{ name: string }> }>('omni', {
+      method: 'GET',
+      path: '/services/data/v68.0/ssot/data-spaces'
+    });
+    expect(first.transportMode).toBe('sf-cli-rest');
+    expect(first.data.dataSpaces[0].name).toBe('default');
+    expect(cliRestCalls).toBe(1);
+    expect(fetchCalls).toBe(1); // Did not waste a duplicate fetch with the identical stale token
+
+    // Next call re-acquires the newly refreshed token via sf org display and succeeds over native fetch.
+    const second = await transport.request<{ ok: boolean }>('omni', {
+      method: 'GET',
+      path: '/services/data/v68.0/ssot/metadata'
+    });
+    expect(second.transportMode).toBe('native-fetch');
+    expect(second.data.ok).toBe(true);
+    expect(displayCalls).toBe(3);
+  });
+
+  it('preserves Salesforce 401 error details and instructs re-authentication when CLI recovery also fails', async () => {
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { instanceUrl: 'https://omni.my.salesforce.com', accessToken: 'dead-tok' }
+          })
+        };
+      }
+      if (args[0] === 'api' && args[1] === 'request' && args[2] === 'rest') {
+        return {
+          exitCode: 1,
+          stdout: JSON.stringify({ message: 'RefreshTokenAuthError: expired access/refresh token' }),
+          stderr: ''
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const fetchImpl: FetchLike = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      text: async () => JSON.stringify([{ errorCode: 'INVALID_SESSION_ID', message: 'Session expired or invalid' }])
+    }));
+
+    const transport = new SfSessionTransport({ runner, fetchImpl });
+
+    await expect(
+      transport.request('omni', { method: 'GET', path: '/services/data/v68.0/ssot/data-spaces' })
+    ).rejects.toThrow(/Session for "omni" is unauthorized \(401\).*INVALID_SESSION_ID: Session expired or invalid.*Re-authenticate/i);
+  });
 });

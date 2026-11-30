@@ -8,12 +8,23 @@ export interface ErrorAlertProps {
   variant?: 'banner' | 'box';
   prefix?: string;
   onDismiss?: () => void;
+  actionLabel?: string;
+  onAction?: () => void;
+  actionDisabled?: boolean;
 }
 
 /**
  * Red error display with explicitly selectable text (`user-select: text`) and a Copy button.
  */
-export function ErrorAlert({ message, variant = 'banner', prefix, onDismiss }: ErrorAlertProps) {
+export function ErrorAlert({
+  message,
+  variant = 'banner',
+  prefix,
+  onDismiss,
+  actionLabel,
+  onAction,
+  actionDisabled
+}: ErrorAlertProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -40,6 +51,16 @@ export function ErrorAlert({ message, variant = 'banner', prefix, onDismiss }: E
     <div className={containerClass} role="alert">
       <span className="d360-error-text">{fullText}</span>
       <div className="d360-error-actions">
+        {actionLabel && onAction && (
+          <button
+            type="button"
+            className="d360-btn d360-btn-sm d360-btn-primary"
+            disabled={actionDisabled}
+            onClick={onAction}
+          >
+            {actionLabel}
+          </button>
+        )}
         <button
           type="button"
           className="d360-btn d360-btn-sm"

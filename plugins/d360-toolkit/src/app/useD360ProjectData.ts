@@ -71,6 +71,7 @@ export function useD360ProjectData(
     items: []
   });
   const [graphsLoading, setGraphsLoading] = useState(false);
+  const [reauthenticatingOrgKey, setReauthenticatingOrgKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [contextNotice, setContextNotice] = useState<string | null>(null);
 
@@ -81,6 +82,9 @@ export function useD360ProjectData(
   const graphsSeqRef = useRef(0);
   const lastOrgRef = useRef<string | null>(null);
   const lastReadyScopeRef = useRef<string>('');
+  const dataspacesStateRef = useRef(dataspacesState);
+  dataspacesStateRef.current = dataspacesState;
+  const loadDataspacesRef = useRef<(orgKey: string, refresh: boolean) => Promise<void>>(async () => {});
 
   const loadWorkbench = useCallback(async (): Promise<ProjectWorkbenchState | null> => {
     if (!projectId) return null;
@@ -120,6 +124,14 @@ export function useD360ProjectData(
       return;
     }
     await loadOrgs();
+    const nextOrgKey = wb?.binding.orgKey ?? null;
+    if (
+      nextOrgKey &&
+      dataspacesStateRef.current.orgKey === nextOrgKey &&
+      dataspacesStateRef.current.status === 'error'
+    ) {
+      void loadDataspacesRef.current(nextOrgKey, true);
+    }
   }, [projectId, loadWorkbench, loadOrgs]);
 
   useEffect(() => {
@@ -307,6 +319,7 @@ export function useD360ProjectData(
     },
     [rpcCall]
   );
+  loadDataspacesRef.current = loadDataspaces;
 
   // Step 1: Always discover org-level Data Spaces FIRST when the active org changes.
   useEffect(() => {
@@ -443,11 +456,67 @@ export function useD360ProjectData(
     [activeOrgKey, bindProject]
   );
 
+  const reauthenticateOrg = useCallback(
+    async (targetOrgKey?: string): Promise<boolean> => {
+      if (!projectId || cliUnavailable) return false;
+      const key = (targetOrgKey ?? activeOrgKey ?? '').trim();
+      if (!key) return false;
+      const targetOrg = orgs.find((o) => o.alias === key || o.username === key) ?? null;
+      setReauthenticatingOrgKey(key);
+      setError(null);
+      try {
+        await rpcCall<SfOrgSummary[]>('orgs.reauthenticate', {
+          orgKey: key,
+          alias: targetOrg?.alias ?? undefined,
+          instanceUrl: targetOrg?.instanceUrl ?? undefined,
+          projectId
+        });
+        await loadWorkbench();
+        await loadOrgs();
+        const matchesActive =
+          Boolean(activeOrgKey) &&
+          (activeOrgKey === key ||
+            activeOrgKey === targetOrg?.alias ||
+            activeOrgKey === targetOrg?.username);
+        if (matchesActive && activeOrgKey) {
+          void loadDataspaces(activeOrgKey, true);
+          if (dataspacePhase === 'ready' && activeDataspace) {
+            void loadCatalog(activeOrgKey, activeDataspace, true, showUnmappedDmos);
+            void loadGraphs(activeOrgKey, activeDataspace);
+          }
+        }
+        setContextNotice(`Re-authenticated "${key}".`);
+        return true;
+      } catch (err) {
+        setError(toErrorMessage(err));
+        return false;
+      } finally {
+        setReauthenticatingOrgKey((prev) => (prev === key ? null : prev));
+      }
+    },
+    [
+      projectId,
+      cliUnavailable,
+      activeOrgKey,
+      orgs,
+      rpcCall,
+      loadWorkbench,
+      loadOrgs,
+      loadDataspaces,
+      dataspacePhase,
+      activeDataspace,
+      loadCatalog,
+      showUnmappedDmos,
+      loadGraphs
+    ]
+  );
+
   return {
     workbench,
     cliStatus,
     orgs,
     orgsLoading,
+    reauthenticatingOrgKey,
     activeOrgKey,
     activeOrgInfo,
     activeDataspace,
@@ -478,6 +547,7 @@ export function useD360ProjectData(
     loadWorkbench,
     loadOrgs,
     rescanOrgs,
+    reauthenticateOrg,
     bindProject,
     switchDataspace,
     continueWithUnverifiedDataspace,

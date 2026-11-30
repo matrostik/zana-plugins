@@ -273,6 +273,7 @@ describe('D360 Toolkit frontend', () => {
         case 'workbench.deleteSavedQuery':
         case 'orgs.bindProject':
         case 'orgs.connect':
+        case 'orgs.reauthenticate':
         case 'orgs.disconnect':
         case 'orgs.setPrefs':
           return { ok: true };
@@ -957,6 +958,53 @@ describe('D360 Toolkit frontend', () => {
     await waitFor(() =>
       expect(mockRpcCall).toHaveBeenCalledWith('orgs.disconnect', {
         orgKey: 'd360-uat',
+        projectId: 'proj-1'
+      })
+    );
+  });
+
+  it('supports re-authenticating an org from Project Org & Tools and from a 401 Data Space discovery error', async () => {
+    let failDataspacesWith401 = true;
+    const baseImpl = mockRpcCall.getMockImplementation()!;
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'dataspaces.list' && failDataspacesWith401) {
+        throw new Error('Session for "d360-uat" is unauthorized (401). Re-authenticate this org (sf org login web).');
+      }
+      if (method === 'orgs.reauthenticate') {
+        failDataspacesWith401 = false;
+        return baseImpl('orgs.list', args);
+      }
+      return baseImpl(method, args);
+    });
+
+    render(<D360ProjectTab />);
+
+    // 401 on Data Space discovery surfaces a Re-authenticate button directly in the DataSpaceGate
+    const gateReauthBtn = await screen.findByRole('button', { name: 'Re-authenticate' });
+    fireEvent.click(gateReauthBtn);
+
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.reauthenticate', {
+        orgKey: 'd360-prod',
+        alias: 'd360-prod',
+        instanceUrl: 'https://acme.my.salesforce.com',
+        projectId: 'proj-1'
+      })
+    );
+
+    // After re-authentication succeeds, Data Spaces reload and Query Studio opens
+    await waitFor(() => expect(screen.getByText(/Re-authenticated "d360-prod"/)).toBeTruthy());
+
+    // Org table also exposes a per-org Re-authenticate button
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+    const rowReauthBtn = await screen.findByRole('button', { name: 'Re-authenticate d360-uat' });
+    fireEvent.click(rowReauthBtn);
+
+    await waitFor(() =>
+      expect(mockRpcCall).toHaveBeenCalledWith('orgs.reauthenticate', {
+        orgKey: 'd360-uat',
+        alias: 'd360-uat',
+        instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com',
         projectId: 'proj-1'
       })
     );

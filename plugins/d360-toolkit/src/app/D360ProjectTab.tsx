@@ -17,6 +17,7 @@ import {
   SHOW_SYSTEM_OBJECTS_STORAGE_KEY,
   SIDEBAR_WIDTH_STORAGE_KEY,
   clampNumber,
+  isUnauthorizedSessionError,
   readStoredBoolean,
   readStoredNumber,
   writeStoredBoolean,
@@ -93,6 +94,12 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
     state.dataspacePhase === 'error' &&
     state.error === state.dataspaceError;
 
+  const canReauthenticateActiveOrg = Boolean(state.activeOrgKey && state.cliStatus?.available !== false);
+  const showBannerReauth = canReauthenticateActiveOrg && isUnauthorizedSessionError(state.error);
+  const isReauthenticatingActive = Boolean(
+    state.activeOrgKey && state.reauthenticatingOrgKey === state.activeOrgKey
+  );
+
   return (
     <div className="d360-root">
       <ProjectToolbar
@@ -167,7 +174,14 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
       )}
 
       {state.error && !gateShowsDiscoveryError && (
-        <ErrorAlert variant="banner" message={state.error} onDismiss={() => state.setError(null)} />
+        <ErrorAlert
+          variant="banner"
+          message={state.error}
+          onDismiss={() => state.setError(null)}
+          actionLabel={showBannerReauth ? (isReauthenticatingActive ? 'Signing in…' : 'Re-authenticate') : undefined}
+          actionDisabled={Boolean(state.reauthenticatingOrgKey)}
+          onAction={showBannerReauth ? () => void state.reauthenticateOrg() : undefined}
+        />
       )}
 
       <ProjectWorkspaceBody
@@ -191,16 +205,20 @@ function DataSpaceGate({
   phase,
   dataspaces,
   error,
+  reauthenticating,
   onSelectDataspace,
   onRetry,
+  onReauthenticate,
   onContinueUnverified
 }: {
   orgKey: string;
   phase: DataspacePhase;
   dataspaces: DataSpaceInfo[];
   error: string | null;
+  reauthenticating?: boolean;
   onSelectDataspace: (ds: string) => void;
   onRetry: () => void;
+  onReauthenticate?: () => void;
   onContinueUnverified: (ds: string) => void;
 }) {
   const [manualSpace, setManualSpace] = useState('');
@@ -220,6 +238,7 @@ function DataSpaceGate({
   }
 
   if (phase === 'error') {
+    const isAuthError = isUnauthorizedSessionError(error);
     return (
       <div className="d360-gate-wrap">
         <div className="d360-gate-card d360-gate-card-error">
@@ -240,10 +259,27 @@ function DataSpaceGate({
             updating permissions, or explicitly continue with an unverified Data Space API name:
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-            <button className="d360-btn d360-btn-primary" onClick={onRetry}>
+            {isAuthError && onReauthenticate && (
+              <button
+                className="d360-btn d360-btn-primary"
+                disabled={reauthenticating}
+                onClick={onReauthenticate}
+              >
+                {reauthenticating ? 'Waiting for Browser Login…' : 'Re-authenticate'}
+              </button>
+            )}
+            <button
+              className={`d360-btn ${isAuthError && onReauthenticate ? '' : 'd360-btn-primary'}`}
+              disabled={reauthenticating}
+              onClick={onRetry}
+            >
               ↻ Retry Discovery
             </button>
-            <button className="d360-btn" onClick={() => onContinueUnverified(DEFAULT_DATASPACE)}>
+            <button
+              className="d360-btn"
+              disabled={reauthenticating}
+              onClick={() => onContinueUnverified(DEFAULT_DATASPACE)}
+            >
               Continue with default (unverified)
             </button>
           </div>
@@ -354,11 +390,13 @@ function ProjectWorkspaceBody({
         cliStatus={state.cliStatus}
         orgs={state.orgs}
         orgsLoading={state.orgsLoading}
+        reauthenticatingOrgKey={state.reauthenticatingOrgKey}
         showSystemObjects={showSystemObjects}
         onToggleSystemObjects={onToggleSystemObjects}
         showUnmappedDmos={state.showUnmappedDmos}
         onToggleUnmappedDmos={state.setShowUnmappedDmos}
         onRescanOrgs={() => void state.rescanOrgs()}
+        onReauthenticateOrg={(orgKey) => state.reauthenticateOrg(orgKey)}
         onBindOrg={(orgKey, ds) => void state.bindProject(orgKey, ds)}
         rpcCall={rpcCall}
         onError={state.setError}
@@ -374,8 +412,10 @@ function ProjectWorkspaceBody({
         phase={state.dataspacePhase}
         dataspaces={state.dataspaces}
         error={state.dataspaceError}
+        reauthenticating={Boolean(state.reauthenticatingOrgKey)}
         onSelectDataspace={(ds) => void state.switchDataspace(ds)}
         onRetry={state.refreshDataspaces}
+        onReauthenticate={() => void state.reauthenticateOrg()}
         onContinueUnverified={(ds) => void state.continueWithUnverifiedDataspace(ds)}
       />
     );

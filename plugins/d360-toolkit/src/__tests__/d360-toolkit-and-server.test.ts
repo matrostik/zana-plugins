@@ -1357,4 +1357,82 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
 
     spy.mockRestore();
   });
+
+  it('re-authenticates an org via orgs.reauthenticate preserving bindings/prefs and clearing dataspace cache', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-reauth', name: 'Reauth Proj' }]
+    });
+    const loginCalls: Array<{ alias?: string; instanceUrl?: string; cwd?: string }> = [];
+    let dsFetchCount = 0;
+
+    const baseTransport = createFakeTransport((_orgKey, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        dsFetchCount++;
+        return ok({
+          dataSpaces: [{ name: dsFetchCount === 1 ? 'default' : 'refreshed_space', label: 'Space' }]
+        });
+      }
+      return ok(null);
+    });
+    const transport: SfTransport = {
+      ...baseTransport,
+      async listOrgs() {
+        return [
+          {
+            alias: 'omni',
+            username: 'user@engage.omni',
+            instanceUrl: 'https://omni.my.salesforce.com',
+            environment: 'prod',
+            isProd: true,
+            apiVersion: 'v65.0',
+            defaultDataspace: 'default'
+          },
+          {
+            alias: null,
+            username: 'noalias@engage.omni',
+            instanceUrl: 'https://noalias.my.salesforce.com',
+            environment: 'prod',
+            isProd: true,
+            apiVersion: 'v65.0',
+            defaultDataspace: 'default'
+          }
+        ];
+      },
+      async loginOrg(opts) {
+        loginCalls.push(opts);
+        return this.listOrgs();
+      }
+    };
+
+    await createPlugin(host.zcc, { transport });
+    await host.callRpc('orgs.list', { projectId: 'proj-reauth' });
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-reauth', orgKey: 'omni', dataspace: 'default' });
+    await host.callRpc('orgs.setPrefs', { orgKey: 'omni', apiVersion: 'v66.0', defaultDataspace: 'default' });
+
+    // Prime dataspace cache
+    const firstSpaces = await host.callRpc<Array<{ name: string }>>('dataspaces.list', { orgKey: 'omni' });
+    expect(firstSpaces[0].name).toBe('default');
+
+    // Re-authenticate aliased org: preserves alias + instanceUrl and project binding
+    await host.callRpc('orgs.reauthenticate', { orgKey: 'omni', projectId: 'proj-reauth' });
+    expect(loginCalls[0]).toMatchObject({
+      alias: 'omni',
+      instanceUrl: 'https://omni.my.salesforce.com'
+    });
+
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-reauth' });
+    expect(wb.binding.orgKey).toBe('omni');
+    expect(wb.binding.dataspace).toBe('default');
+
+    // Cached dataspaces were cleared by reauthenticateOrg
+    const refreshedSpaces = await host.callRpc<Array<{ name: string }>>('dataspaces.list', { orgKey: 'omni' });
+    expect(refreshedSpaces[0].name).toBe('refreshed_space');
+
+    // Re-authenticate unaliased org: omits alias, keeps instanceUrl
+    await host.callRpc('orgs.reauthenticate', { orgKey: 'noalias@engage.omni', projectId: 'proj-reauth' });
+    expect(loginCalls[1]).toMatchObject({
+      alias: undefined,
+      instanceUrl: 'https://noalias.my.salesforce.com'
+    });
+  });
 });
