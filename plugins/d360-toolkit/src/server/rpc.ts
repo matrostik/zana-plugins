@@ -259,7 +259,7 @@ function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore):
     const p = asRecord(args);
     return store.listHistory(
       requireString(p, 'projectId'),
-      typeof p.limit === 'number' ? p.limit : 50
+      typeof p.limit === 'number' && Number.isFinite(p.limit) ? p.limit : 50
     );
   });
 }
@@ -294,7 +294,7 @@ function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store
     const p = asRecord(args);
     return store.listGraphHistory(
       requireString(p, 'projectId'),
-      typeof p.limit === 'number' ? p.limit : 50
+      typeof p.limit === 'number' && Number.isFinite(p.limit) ? p.limit : 50
     );
   });
 

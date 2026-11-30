@@ -5,6 +5,7 @@ import { useDragDelta } from './ResizeHandle.tsx';
 import { clampNumber, copyTextToClipboard } from './ui-utils.ts';
 
 type SqlColumn = SqlExecutionResult['columns'][number];
+type CellCoord = { rowIdx: number; colIdx: number };
 
 export const MIN_RESULT_COL_WIDTH = 64;
 export const MAX_RESULT_COL_WIDTH = 1200;
@@ -26,6 +27,15 @@ function getColumnKey(col: SqlColumn, index: number): string {
 function formatCellText(cell: unknown): string {
   if (cell === null || cell === undefined) return 'null';
   return typeof cell === 'object' ? JSON.stringify(cell) : String(cell);
+}
+
+function hasNativeSelectionInside(container: HTMLElement): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || !selection.toString()) return false;
+  const { anchorNode, focusNode } = selection;
+  if (!anchorNode || !container.contains(anchorNode)) return false;
+  return !focusNode || container.contains(focusNode);
 }
 
 export function estimateColumnWidth(
@@ -96,9 +106,96 @@ function ColumnResizeHandle({
   );
 }
 
+function CellCopyIcon({ copied }: { copied: boolean }) {
+  if (copied) {
+    return (
+      <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M3.5 8.5L6.5 11.5L12.5 4.5"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="7.5" height="8.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+      <path
+        d="M10.5 5.5V3.5C10.5 2.67 9.83 2 9 2H4C3.17 2 2.5 2.67 2.5 3.5V9.5C2.5 10.33 3.17 11 4 11H5.5"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function SqlResultCell({
+  rowIdx,
+  colIdx,
+  columnName,
+  cell,
+  isSelected,
+  isTabStop,
+  isCopied,
+  onSelect,
+  onCopy,
+  onKeyDown
+}: {
+  rowIdx: number;
+  colIdx: number;
+  columnName: string;
+  cell: unknown;
+  isSelected: boolean;
+  isTabStop: boolean;
+  isCopied: boolean;
+  onSelect: () => void;
+  onCopy: (copyValue: string) => void;
+  onKeyDown: (e: KeyboardEvent<HTMLTableCellElement>, copyValue: string) => void;
+}) {
+  const isNull = cell === null || cell === undefined;
+  const displayText = formatCellText(cell);
+  const copyValue = isNull ? '' : displayText;
+
+  return (
+    <td
+      data-cell-coord={`${rowIdx}:${colIdx}`}
+      tabIndex={isTabStop ? 0 : -1}
+      title={displayText}
+      className={isSelected ? 'd360-td-selected' : undefined}
+      onClick={onSelect}
+      onFocus={onSelect}
+      onKeyDown={(e) => onKeyDown(e, copyValue)}
+    >
+      <div className="d360-cell-content">
+        <span className={`d360-cell-text${isNull ? ' d360-cell-null' : ''}`}>{displayText}</span>
+        <button
+          type="button"
+          tabIndex={-1}
+          className={`d360-cell-copy-btn${isCopied ? ' copied' : ''}`}
+          aria-label={`Copy ${columnName} value`}
+          title={isCopied ? 'Copied!' : 'Copy cell value'}
+          data-copied={isCopied ? 'true' : undefined}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect();
+            onCopy(copyValue);
+          }}
+        >
+          <CellCopyIcon copied={isCopied} />
+        </button>
+      </div>
+    </td>
+  );
+}
+
 /**
- * Paginated SQL results table with draggable, keyboard-accessible, auto-fitting resizable columns
- * and selectable, copyable cell values (no auto-navigation links).
+ * Paginated SQL results table with draggable, keyboard-accessible, auto-fitting resizable columns,
+ * roving-tabindex keyboard navigation, and selectable, copyable cell values.
  */
 export function SqlResultsTable({ result }: SqlResultsTableProps) {
   const columns = result?.columns ?? [];
@@ -110,12 +207,13 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
   );
 
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
-  const [selectedCellKey, setSelectedCellKey] = useState<string | null>(null);
+  const [selectedCoord, setSelectedCoord] = useState<CellCoord | null>(null);
   const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tableRef = useRef<HTMLTableElement | null>(null);
 
   useEffect(() => {
-    setSelectedCellKey(null);
+    setSelectedCoord(null);
     setCopiedCellKey(null);
   }, [result]);
 
@@ -173,9 +271,9 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     setColWidths((prev) => ({ ...prev, [colKey]: fitted }));
   };
 
-  const handleCopyCell = async (cellKey: string, text: string) => {
+  const handleCopyCell = async (cellKey: string, copyValue: string) => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyTextToClipboard(text);
+    const ok = await copyTextToClipboard(copyValue);
     if (!ok) return;
     setCopiedCellKey(cellKey);
     copyTimerRef.current = setTimeout(() => {
@@ -184,15 +282,53 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     }, COPY_FEEDBACK_MS);
   };
 
-  const handleCellKeyDown = (e: KeyboardEvent<HTMLTableCellElement>, cellKey: string, text: string) => {
+  const moveFocusTo = (nextRow: number, nextCol: number) => {
+    if (rows.length === 0 || columns.length === 0) return;
+    const rowIdx = clampNumber(nextRow, 0, rows.length - 1);
+    const colIdx = clampNumber(nextCol, 0, columns.length - 1);
+    setSelectedCoord({ rowIdx, colIdx });
+    const target = tableRef.current?.querySelector<HTMLTableCellElement>(
+      `td[data-cell-coord="${rowIdx}:${colIdx}"]`
+    );
+    target?.focus();
+  };
+
+  const handleCellKeyDown = (
+    e: KeyboardEvent<HTMLTableCellElement>,
+    rowIdx: number,
+    colIdx: number,
+    cellKey: string,
+    copyValue: string
+  ) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-      const nativeSelection = typeof window !== 'undefined' ? window.getSelection()?.toString() : '';
-      if (!nativeSelection) {
+      if (!hasNativeSelectionInside(e.currentTarget)) {
         e.preventDefault();
-        void handleCopyCell(cellKey, text);
+        void handleCopyCell(cellKey, copyValue);
       }
+      return;
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      moveFocusTo(rowIdx, colIdx + 1);
+    } else if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      moveFocusTo(rowIdx, colIdx - 1);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      moveFocusTo(rowIdx + 1, colIdx);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      moveFocusTo(rowIdx - 1, colIdx);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      moveFocusTo(rowIdx, 0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      moveFocusTo(rowIdx, columns.length - 1);
     }
   };
+
+  const tabStopCoord = selectedCoord ?? { rowIdx: 0, colIdx: 0 };
 
   return (
     <div className="d360-table-wrap">
@@ -204,6 +340,7 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
         <div className="d360-empty">No rows to display yet.</div>
       ) : (
         <table
+          ref={tableRef}
           className="d360-table"
           data-testid="d360-results-table"
           style={{ width: `${totalWidth}px` }}
@@ -246,69 +383,23 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
                 {columns.map((col, colIdx) => {
                   const colKey = getColumnKey(col, colIdx);
                   const cellKey = `${rowIdx}::${colKey}`;
-                  const cell = row[colIdx];
-                  const isNull = cell === null || cell === undefined;
-                  const text = formatCellText(cell);
-                  const isSelected = selectedCellKey === cellKey;
-                  const isCopied = copiedCellKey === cellKey;
+                  const isSelected = selectedCoord?.rowIdx === rowIdx && selectedCoord?.colIdx === colIdx;
+                  const isTabStop = tabStopCoord.rowIdx === rowIdx && tabStopCoord.colIdx === colIdx;
 
                   return (
-                    <td
+                    <SqlResultCell
                       key={colKey}
-                      tabIndex={0}
-                      title={text}
-                      className={isSelected ? 'd360-td-selected' : undefined}
-                      onClick={() => setSelectedCellKey(cellKey)}
-                      onFocus={() => setSelectedCellKey(cellKey)}
-                      onKeyDown={(e) => handleCellKeyDown(e, cellKey, text)}
-                    >
-                      <div className="d360-cell-content">
-                        <span className={`d360-cell-text${isNull ? ' d360-cell-null' : ''}`}>{text}</span>
-                        <button
-                          type="button"
-                          className={`d360-cell-copy-btn${isCopied ? ' copied' : ''}`}
-                          aria-label={`Copy ${col.name} value`}
-                          title={isCopied ? 'Copied!' : 'Copy cell value'}
-                          data-copied={isCopied ? 'true' : undefined}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedCellKey(cellKey);
-                            void handleCopyCell(cellKey, text);
-                          }}
-                        >
-                          {isCopied ? (
-                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                              <path
-                                d="M3.5 8.5L6.5 11.5L12.5 4.5"
-                                stroke="currentColor"
-                                strokeWidth="1.8"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                          ) : (
-                            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                              <rect
-                                x="5.5"
-                                y="5.5"
-                                width="7.5"
-                                height="8.5"
-                                rx="1.5"
-                                stroke="currentColor"
-                                strokeWidth="1.4"
-                              />
-                              <path
-                                d="M10.5 5.5V3.5C10.5 2.67 9.83 2 9 2H4C3.17 2 2.5 2.67 2.5 3.5V9.5C2.5 10.33 3.17 11 4 11H5.5"
-                                stroke="currentColor"
-                                strokeWidth="1.4"
-                                strokeLinecap="round"
-                              />
-                            </svg>
-                          )}
-                        </button>
-                      </div>
-                    </td>
+                      rowIdx={rowIdx}
+                      colIdx={colIdx}
+                      columnName={col.name}
+                      cell={row[colIdx]}
+                      isSelected={isSelected}
+                      isTabStop={isTabStop}
+                      isCopied={copiedCellKey === cellKey}
+                      onSelect={() => setSelectedCoord({ rowIdx, colIdx })}
+                      onCopy={(copyValue) => void handleCopyCell(cellKey, copyValue)}
+                      onKeyDown={(e, copyValue) => handleCellKeyDown(e, rowIdx, colIdx, cellKey, copyValue)}
+                    />
                   );
                 })}
               </tr>

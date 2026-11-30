@@ -60,7 +60,7 @@ export interface SqlWorkbenchViewProps {
   history: QueryHistoryRecord[];
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
-  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<void>;
+  onSwitchDataspace: (nextDs: string, notice?: string) => Promise<boolean | void>;
   onError: (msg: string | null) => void;
 }
 

@@ -11,11 +11,13 @@ export interface CreateD360PluginDeps {
   transport?: SfTransport;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  retainGraphHistoryValues?: () => boolean;
 }
 
 async function initializeSettings(zcc: ZccPluginApi): Promise<{
   getSfPath: () => string;
   getDefaultApiVersion: () => string;
+  getRetainGraphHistoryValues: () => boolean;
 }> {
   const settings = zcc.settings.define({
     sfPath: {
@@ -29,11 +31,19 @@ async function initializeSettings(zcc: ZccPluginApi): Promise<{
       label: 'Default Salesforce API Version',
       description: 'Connect REST API version used for Data 360 calls (default v65.0).',
       default: DEFAULT_API_VERSION
+    },
+    retainGraphHistoryValues: {
+      type: 'boolean',
+      label: 'Retain Graph History Lookup Values',
+      description:
+        'Persist raw Data Graph lookup values, record IDs, filters, and request paths in SQLite history. Off by default to avoid storing sensitive values.',
+      default: false
     }
   });
 
   let sfPath = 'sf';
   let defaultApiVersion = DEFAULT_API_VERSION;
+  let retainGraphHistoryValues = false;
 
   const applySettings = (values: Record<string, string | number | boolean | undefined>) => {
     sfPath = typeof values.sfPath === 'string' && values.sfPath.trim() ? values.sfPath.trim() : 'sf';
@@ -41,6 +51,7 @@ async function initializeSettings(zcc: ZccPluginApi): Promise<{
       typeof values.defaultApiVersion === 'string' && isValidApiVersion(values.defaultApiVersion)
         ? values.defaultApiVersion.trim()
         : DEFAULT_API_VERSION;
+    retainGraphHistoryValues = values.retainGraphHistoryValues === true;
   };
 
   try {
@@ -52,7 +63,8 @@ async function initializeSettings(zcc: ZccPluginApi): Promise<{
 
   return {
     getSfPath: () => sfPath,
-    getDefaultApiVersion: () => defaultApiVersion
+    getDefaultApiVersion: () => defaultApiVersion,
+    getRetainGraphHistoryValues: () => retainGraphHistoryValues
   };
 }
 
@@ -74,7 +86,7 @@ export default async function createPlugin(
   zcc: ZccPluginApi,
   deps: CreateD360PluginDeps = {}
 ): Promise<{ toolkit: D360Toolkit; store: WorkbenchStore; transport: SfTransport }> {
-  const { getSfPath, getDefaultApiVersion } = await initializeSettings(zcc);
+  const { getSfPath, getDefaultApiVersion, getRetainGraphHistoryValues } = await initializeSettings(zcc);
 
   const transport: SfTransport =
     deps.transport ??
@@ -90,6 +102,7 @@ export default async function createPlugin(
     store,
     logger: zcc.log,
     defaultApiVersion: getDefaultApiVersion,
+    retainGraphHistoryValues: deps.retainGraphHistoryValues ?? getRetainGraphHistoryValues,
     resolveProject: createProjectResolver(zcc),
     sleep: deps.sleep,
     now: deps.now

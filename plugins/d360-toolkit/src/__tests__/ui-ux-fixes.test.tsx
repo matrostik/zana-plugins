@@ -1041,4 +1041,94 @@ describe('D360 Toolkit UX improvements', () => {
     fireEvent.keyDown(emailCell, { key: 'c', ctrlKey: true });
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('alex@example.com'));
   });
+
+  it('uses roving tabindex with arrow navigation, copies empty string for null cells, and ignores unrelated page selection on Ctrl+C', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    const fallback = createDefaultRpcMock();
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'sql.submit') {
+        return {
+          queryId: 'q-a11y-1',
+          status: 'FINISHED',
+          columns: [
+            { name: 'id', type: 'TEXT' },
+            { name: 'note', type: 'TEXT' }
+          ],
+          rows: [
+            ['r1', null],
+            ['r2', 'hello']
+          ],
+          returnedRowCount: 2,
+          totalRowCount: 2,
+          offset: 0,
+          hasMore: false,
+          latencyMs: 8,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: []
+        } satisfies SqlExecutionResult;
+      }
+      return fallback(method, args);
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+
+    const table = await screen.findByTestId('d360-results-table');
+    const cells = Array.from(table.querySelectorAll('tbody td')) as HTMLTableCellElement[];
+    expect(cells).toHaveLength(4);
+    // Roving tabindex: only cell (0,0) has tabIndex=0 initially
+    expect(cells.map((c) => c.tabIndex)).toEqual([0, -1, -1, -1]);
+
+    // ArrowRight moves selection and roving tab stop to (0,1) — the null cell
+    fireEvent.keyDown(cells[0], { key: 'ArrowRight' });
+    expect(cells.map((c) => c.tabIndex)).toEqual([-1, 0, -1, -1]);
+    expect(cells[1].textContent).toContain('null');
+
+    // Copying a null cell copies empty string "", NOT literal "null"
+    fireEvent.keyDown(cells[1], { key: 'c', ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(''));
+    writeText.mockClear();
+
+    // Unrelated text selected outside the cell must NOT hijack Ctrl+C on the focused cell
+    const outsideNode = document.createElement('span');
+    outsideNode.textContent = 'unrelated outside selection';
+    document.body.appendChild(outsideNode);
+    const getSelectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      anchorNode: outsideNode.firstChild,
+      focusNode: outsideNode.firstChild,
+      toString: () => 'unrelated outside selection'
+    } as unknown as Selection);
+
+    fireEvent.keyDown(cells[1], { key: 'ArrowDown' });
+    expect(cells.map((c) => c.tabIndex)).toEqual([-1, -1, -1, 0]);
+    fireEvent.keyDown(cells[3], { key: 'c', ctrlKey: true });
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('hello'));
+
+    getSelectionSpy.mockRestore();
+    outsideNode.remove();
+  });
+
+  it('defers orgs.apiVersions discovery for inactive orgs until their picker is focused', async () => {
+    const fallback = createDefaultRpcMock();
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => fallback(method, args));
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
+    await waitFor(() => expect(screen.getByLabelText('API version for d360-prod')).toBeTruthy());
+
+    // Active org (d360-prod) discovers on mount; inactive org (d360-uat) does NOT fan out on mount
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('orgs.apiVersions', { orgKey: 'd360-prod' }));
+    expect(mockRpcCall).not.toHaveBeenCalledWith('orgs.apiVersions', { orgKey: 'd360-uat' });
+
+    // Focusing inactive org's picker triggers lazy discovery
+    fireEvent.focus(screen.getByLabelText('API version for d360-uat'));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('orgs.apiVersions', { orgKey: 'd360-uat' }));
+  });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DataSpaceInfo, ProjectOrgBinding, SfCliStatus, SfOrgSummary } from '../shared/types.ts';
 
 export interface ProjectOrgViewProps {
@@ -375,8 +375,9 @@ function AgentToolsCard() {
   );
 }
 
-function OrgPrefsControls({ org, onToggleProd, onApiVersionChange, loadApiVersions }: {
+function OrgPrefsControls({ org, isActive, onToggleProd, onApiVersionChange, loadApiVersions }: {
   org: SfOrgSummary;
+  isActive: boolean;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
@@ -399,7 +400,12 @@ function OrgPrefsControls({ org, onToggleProd, onApiVersionChange, loadApiVersio
         </span>
       </td>
       <td>
-        <ApiVersionSelect org={org} loadApiVersions={loadApiVersions} onApiVersionChange={onApiVersionChange} />
+        <ApiVersionSelect
+          org={org}
+          isActive={isActive}
+          loadApiVersions={loadApiVersions}
+          onApiVersionChange={onApiVersionChange}
+        />
       </td>
     </>
   );
@@ -414,35 +420,53 @@ function canDiscoverApiVersions(org: SfOrgSummary): boolean {
 }
 
 /**
- * API Version picker: "Latest" (auto, the default) plus the org's 5 most recent supported versions,
- * discovered lazily via `orgs.apiVersions`. Falls back to the org's current version while loading or
- * when discovery fails, so the control never renders blank.
+ * API Version picker: "Latest" (auto, the default) plus the org's 5 most recent supported versions.
+ * Reuses prefetched discovery for the active org and discovers inactive orgs lazily when the
+ * picker is focused or opened, avoiding N concurrent Salesforce requests on table mount.
  */
-function ApiVersionSelect({ org, loadApiVersions, onApiVersionChange }: {
+function ApiVersionSelect({ org, isActive, loadApiVersions, onApiVersionChange }: {
   org: SfOrgSummary;
+  isActive: boolean;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
 }) {
   const [versions, setVersions] = useState<string[]>([]);
   const orgKey = org.alias ?? org.username;
   const discoverable = canDiscoverApiVersions(org);
+  const requestedOrgRef = useRef<string | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    if (!discoverable) return;
-    let cancelled = false;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    requestedOrgRef.current = null;
+    setVersions([]);
+  }, [orgKey]);
+
+  const discoverVersions = useCallback(() => {
+    if (!discoverable || requestedOrgRef.current === orgKey) return;
+    requestedOrgRef.current = orgKey;
     loadApiVersions(org)
       .then((list) => {
-        if (!cancelled) setVersions(Array.isArray(list) ? list : []);
+        if (mountedRef.current && requestedOrgRef.current === orgKey) {
+          setVersions(Array.isArray(list) ? list : []);
+        }
       })
       .catch(() => {
         // loadApiVersions reports errors itself; keep the fallback options.
       });
-    return () => {
-      cancelled = true;
-    };
-    // Re-discover only when the org identity changes, not on every org list refresh
-    // (`org` and `loadApiVersions` are recreated on each render).
-  }, [orgKey, discoverable]);
+  }, [discoverable, orgKey, org, loadApiVersions]);
+
+  useEffect(() => {
+    if (isActive && discoverable) {
+      discoverVersions();
+    }
+  }, [isActive, discoverable, orgKey]);
 
   const pinned = Boolean(org.hasExplicitApiVersion);
   const latest = versions[0] ?? (pinned ? null : org.apiVersion);
@@ -453,6 +477,9 @@ function ApiVersionSelect({ org, loadApiVersions, onApiVersionChange }: {
       className="d360-input"
       aria-label={`API version for ${orgKey}`}
       value={pinned ? org.apiVersion : AUTO_API_VERSION_VALUE}
+      onFocus={discoverVersions}
+      onPointerDown={discoverVersions}
+      onMouseDown={discoverVersions}
       onChange={(e) => {
         const next = e.target.value;
         void onApiVersionChange(org, next === AUTO_API_VERSION_VALUE ? null : next);
@@ -584,6 +611,7 @@ function ProjectOrgRow({
       </td>
       <OrgPrefsControls
         org={org}
+        isActive={isActive}
         onToggleProd={onToggleProd}
         onApiVersionChange={onApiVersionChange}
         loadApiVersions={loadApiVersions}

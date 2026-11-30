@@ -19,6 +19,7 @@ import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   DMO_PAGE_SIZE,
+  MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
   UI_SQL_PAGE_SIZE,
@@ -27,6 +28,8 @@ import {
   type D360FieldInfo,
   type D360ObjectKind,
   type D360ObjectSummary,
+  type DataGraphHistoryStatus,
+  type DataGraphLookupKey,
   type DataGraphNode,
   type DataGraphQueryInput,
   type DataGraphQueryResult,
@@ -60,10 +63,12 @@ export interface D360ToolkitDeps {
   store: WorkbenchStore;
   logger?: LoggerLike;
   defaultApiVersion?: () => string;
+  retainGraphHistoryValues?: () => boolean;
   resolveProject?: (projectId: string) => Promise<ProjectInfo | null>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   dataspaceCacheTtlMs?: number;
+  apiVersionsWarmupTimeoutMs?: number;
 }
 
 export class DataspaceSelectionRequiredError extends Error {
@@ -86,6 +91,59 @@ export class DataspaceSelectionRequiredError extends Error {
 
 const SQL_POLL_MAX_ATTEMPTS = 40;
 const SQL_POLL_INTERVAL_MS = 350;
+const API_VERSIONS_WARMUP_TIMEOUT_MS = 1500;
+const REDACTED_TOKEN = '<REDACTED>';
+
+function redactGraphRequestPath(
+  requestPath: string,
+  mode: 'id' | 'lookup',
+  lookupKeys: readonly DataGraphLookupKey[]
+): string {
+  const qIdx = requestPath.indexOf('?');
+  let basePath = qIdx >= 0 ? requestPath.slice(0, qIdx) : requestPath;
+  const queryPart = qIdx >= 0 ? requestPath.slice(qIdx + 1) : '';
+
+  if (mode === 'id') {
+    const lastSlash = basePath.lastIndexOf('/');
+    if (lastSlash >= 0) {
+      basePath = `${basePath.slice(0, lastSlash + 1)}${REDACTED_TOKEN}`;
+    }
+  }
+
+  if (!queryPart) return basePath;
+  const params = new URLSearchParams(queryPart);
+  if (params.has('lookupKeys')) {
+    const redactedPairs = lookupKeys
+      .map((k) => k.fieldPath.trim())
+      .filter(Boolean)
+      .map((fp) => `${fp}=${REDACTED_TOKEN}`);
+    params.set('lookupKeys', redactedPairs.length > 0 ? `[${redactedPairs.join(',')}]` : REDACTED_TOKEN);
+  }
+  if (params.has('filters')) {
+    params.set('filters', REDACTED_TOKEN);
+  }
+  return `${basePath}?${params.toString()}`;
+}
+
+function redactGraphError(
+  error: string | undefined,
+  sensitiveValues: readonly (string | undefined)[]
+): string | undefined {
+  if (!error) return undefined;
+  const tokens = new Set<string>();
+  for (const raw of sensitiveValues) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    tokens.add(trimmed);
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) tokens.add(encoded);
+  }
+  let sanitized = error;
+  for (const token of Array.from(tokens).sort((a, b) => b.length - a.length)) {
+    sanitized = sanitized.split(token).join(REDACTED_TOKEN);
+  }
+  return sanitized;
+}
 
 function sameName(a: string | undefined | null, b: string | undefined | null): boolean {
   if (!a || !b) return false;
@@ -774,25 +832,31 @@ export class D360Toolkit {
   private readonly store: WorkbenchStore;
   private readonly logger?: LoggerLike;
   private readonly defaultApiVersion: () => string;
+  private readonly retainGraphHistoryValues: () => boolean;
   private readonly resolveProject: (projectId: string) => Promise<ProjectInfo | null>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly dataspaceCacheTtlMs: number;
+  private readonly apiVersionsWarmupTimeoutMs: number;
   private readonly knownOrgKeys = new Map<string, string[]>();
   private readonly dataSpacesCache = new Map<string, CachedDataSpaces>();
   private readonly apiVersionsCache = new Map<string, CachedApiVersions>();
   /** De-dupes concurrent cold `/services/data` lookups (e.g. parallel catalog section loads). */
   private readonly apiVersionsInFlight = new Map<string, Promise<string[]>>();
+  /** Monotonic generation per org key; prevents stale in-flight lookups from repopulating or overwriting cache. */
+  private readonly apiVersionsGeneration = new Map<string, number>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
     this.store = deps.store;
     this.logger = deps.logger;
     this.defaultApiVersion = deps.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
+    this.retainGraphHistoryValues = deps.retainGraphHistoryValues ?? (() => false);
     this.resolveProject = deps.resolveProject ?? (async () => null);
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
     this.dataspaceCacheTtlMs = deps.dataspaceCacheTtlMs ?? DATASPACE_CACHE_TTL_MS;
+    this.apiVersionsWarmupTimeoutMs = deps.apiVersionsWarmupTimeoutMs ?? API_VERSIONS_WARMUP_TIMEOUT_MS;
   }
 
   private recordOrgAliases(orgs: readonly SfOrgSummary[]): void {
@@ -873,10 +937,41 @@ export class D360Toolkit {
     }
   }
 
-  private clearApiVersionsCache(orgKeys: readonly string[]): void {
+  private getApiVersionsGeneration(orgKey: string): number {
+    let maxGen = 0;
+    for (const key of this.getOrgKeyAliases(orgKey)) {
+      const gen = this.apiVersionsGeneration.get(key) ?? 0;
+      if (gen > maxGen) maxGen = gen;
+    }
+    return maxGen;
+  }
+
+  private bumpApiVersionsGeneration(orgKeys: readonly string[]): number {
+    const expanded = new Set<string>();
     for (const k of orgKeys) {
-      this.apiVersionsCache.delete(k);
-      this.apiVersionsInFlight.delete(k);
+      for (const alias of this.getOrgKeyAliases(k)) {
+        expanded.add(alias);
+      }
+    }
+    let nextGen = 0;
+    for (const key of expanded) {
+      const gen = this.apiVersionsGeneration.get(key) ?? 0;
+      if (gen > nextGen) nextGen = gen;
+    }
+    nextGen += 1;
+    for (const key of expanded) {
+      this.apiVersionsGeneration.set(key, nextGen);
+    }
+    return nextGen;
+  }
+
+  private clearApiVersionsCache(orgKeys: readonly string[]): void {
+    this.bumpApiVersionsGeneration(orgKeys);
+    for (const k of orgKeys) {
+      for (const alias of this.getOrgKeyAliases(k)) {
+        this.apiVersionsCache.delete(alias);
+        this.apiVersionsInFlight.delete(alias);
+      }
     }
   }
 
@@ -902,7 +997,11 @@ export class D360Toolkit {
       if (pending) return pending;
     }
 
-    const lookup: Promise<string[]> = this.fetchApiVersions(cleanOrg).finally(() => {
+    const generation = options.refresh
+      ? this.bumpApiVersionsGeneration([cleanOrg])
+      : this.getApiVersionsGeneration(cleanOrg);
+
+    const lookup: Promise<string[]> = this.fetchApiVersions(cleanOrg, generation).finally(() => {
       // A later refresh may have replaced this entry; only clear our own.
       if (this.apiVersionsInFlight.get(cleanOrg) === lookup) this.apiVersionsInFlight.delete(cleanOrg);
     });
@@ -910,15 +1009,23 @@ export class D360Toolkit {
     return lookup;
   }
 
-  private async fetchApiVersions(orgKey: string): Promise<string[]> {
+  private async fetchApiVersions(orgKey: string, generation: number): Promise<string[]> {
     try {
       const res = await this.transport.request(orgKey, { method: 'GET', path: '/services/data' });
       const items = parseApiVersionsResponse(res.data);
-      this.setCachedApiVersions(orgKey, items, items.length > 0 ? API_VERSIONS_CACHE_TTL_MS : API_VERSIONS_FAILURE_TTL_MS);
+      if (this.getApiVersionsGeneration(orgKey) === generation) {
+        this.setCachedApiVersions(
+          orgKey,
+          items,
+          items.length > 0 ? API_VERSIONS_CACHE_TTL_MS : API_VERSIONS_FAILURE_TTL_MS
+        );
+      }
       return items;
     } catch (err) {
       this.logger?.warn(`Unable to discover API versions for ${orgKey}; using ${this.defaultApiVersion()}: ${String(err)}`);
-      this.setCachedApiVersions(orgKey, [], API_VERSIONS_FAILURE_TTL_MS);
+      if (this.getApiVersionsGeneration(orgKey) === generation) {
+        this.setCachedApiVersions(orgKey, [], API_VERSIONS_FAILURE_TTL_MS);
+      }
       return [];
     }
   }
@@ -1149,7 +1256,7 @@ export class D360Toolkit {
       savedQueries: this.store.listSavedQueries(projectId),
       history: this.store.listHistory(projectId),
       graphPresets: this.store.listGraphPresets(projectId),
-      graphHistory: this.store.listGraphHistory(projectId),
+      graphHistory: this.store.listGraphHistory(projectId, MAX_HISTORY_ENTRIES),
       cliStatus: this.transport.getCliStatus?.()
     };
   }
@@ -1183,7 +1290,7 @@ export class D360Toolkit {
 
   /**
    * Discover API versions for the project's bound (or sf-default) org so the listing reports its
-   * latest version on first open. Limited to one authenticated, unpinned org to avoid N calls.
+   * latest version on first open. Bounded by a short timeout so a slow org never blocks `listOrgs`.
    */
   private async warmProjectOrgApiVersions(
     projectId: string,
@@ -1196,7 +1303,24 @@ export class D360Toolkit {
     if (!projectOrgKey) return;
     const isListed = orgs.some((o) => o.alias === projectOrgKey || o.username === projectOrgKey);
     if (!isListed || this.findPrefsInMap(projectOrgKey, prefsMap)?.hasExplicitApiVersion) return;
-    await this.listApiVersions(projectOrgKey);
+
+    const warmup = this.listApiVersions(projectOrgKey).catch(() => []);
+    if (this.apiVersionsWarmupTimeoutMs <= 0) return;
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      await Promise.race([
+        warmup,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, this.apiVersionsWarmupTimeoutMs);
+          if (typeof (timer as { unref?: () => void }).unref === 'function') {
+            (timer as { unref: () => void }).unref();
+          }
+        })
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   async connectOrg(input: { alias?: string; instanceUrl?: string; projectId?: string }): Promise<SfOrgSummary[]> {
@@ -1872,6 +1996,68 @@ export class D360Toolkit {
     return parseDataGraphsMetadata(res.data, ds);
   }
 
+  private recordGraphHistorySafely(
+    projectId: string | undefined,
+    recordHistory: boolean | undefined,
+    meta: {
+      orgKey: string;
+      dataspace: string;
+      graphEntityName: string;
+      graphType: DataGraphType;
+      input: DataGraphQueryInput;
+      requestPath: string;
+    },
+    outcome: {
+      status: DataGraphHistoryStatus;
+      recordCount: number;
+      latencyMs: number;
+      byteLength: number;
+      error?: string;
+    }
+  ): void {
+    if (!projectId || recordHistory === false) return;
+    const retainValues = this.retainGraphHistoryValues();
+    const rawLookupKeys = meta.input.lookupKeys ?? [];
+    const lookupKeys = retainValues
+      ? rawLookupKeys
+      : rawLookupKeys.map((k) => ({ fieldPath: k.fieldPath, value: '' }));
+    const requestPath = retainValues
+      ? meta.requestPath
+      : redactGraphRequestPath(meta.requestPath, meta.input.mode, rawLookupKeys);
+    const error = retainValues
+      ? outcome.error
+      : redactGraphError(outcome.error, [
+          meta.input.recordId,
+          meta.input.filters,
+          ...rawLookupKeys.map((k) => k.value)
+        ]);
+
+    try {
+      this.store.recordGraphHistory({
+        projectId,
+        orgKey: meta.orgKey,
+        dataspace: meta.dataspace,
+        graphEntityName: meta.graphEntityName,
+        graphType: meta.graphType,
+        mode: meta.input.mode,
+        recordId: retainValues ? meta.input.recordId : undefined,
+        lookupKeys,
+        fields: meta.input.fields,
+        filters: retainValues ? meta.input.filters : undefined,
+        live: Boolean(meta.input.live),
+        noCache: meta.input.noCache !== false,
+        requestPath,
+        status: outcome.status,
+        recordCount: outcome.recordCount,
+        latencyMs: outcome.latencyMs,
+        byteLength: outcome.byteLength,
+        error
+      });
+    } catch (persistErr) {
+      this.logger?.warn(`Failed to persist Data Graph history for ${meta.graphEntityName}: ${String(persistErr)}`);
+    }
+  }
+
   async queryDataGraph(
     orgKey: string,
     input: DataGraphQueryInput,
@@ -1882,8 +2068,15 @@ export class D360Toolkit {
     const dsPrefix = this.findCachedDataspaceInfo(orgKey, dataspace)?.prefix;
     const graphType: DataGraphType = input.graphType ?? 'standard';
     const built = buildDataGraphQueryPath(version, { ...input, dataspace, graphType });
-    const shouldRecord = Boolean(options.projectId && options.recordHistory !== false);
     const entityName = input.graphEntityName.trim();
+    const historyMeta = {
+      orgKey,
+      dataspace,
+      graphEntityName: entityName,
+      graphType,
+      input,
+      requestPath: built.path
+    };
 
     let res;
     try {
@@ -1892,28 +2085,13 @@ export class D360Toolkit {
         path: built.path
       });
     } catch (err) {
-      if (shouldRecord && options.projectId) {
-        this.store.recordGraphHistory({
-          projectId: options.projectId,
-          orgKey,
-          dataspace,
-          graphEntityName: entityName,
-          graphType,
-          mode: input.mode,
-          recordId: input.recordId,
-          lookupKeys: input.lookupKeys ?? [],
-          fields: input.fields,
-          filters: input.filters,
-          live: Boolean(input.live),
-          noCache: input.noCache !== false,
-          requestPath: built.path,
-          status: 'FAILED',
-          recordCount: 0,
-          latencyMs: 0,
-          byteLength: 0,
-          error: err instanceof Error ? err.message : String(err)
-        });
-      }
+      this.recordGraphHistorySafely(options.projectId, options.recordHistory, historyMeta, {
+        status: 'FAILED',
+        recordCount: 0,
+        latencyMs: 0,
+        byteLength: 0,
+        error: err instanceof Error ? err.message : String(err)
+      });
       throw err;
     }
 
@@ -1930,27 +2108,17 @@ export class D360Toolkit {
       warnings: built.warnings
     });
 
-    if (shouldRecord && options.projectId) {
-      this.store.recordGraphHistory({
-        projectId: options.projectId,
-        orgKey,
-        dataspace,
-        graphEntityName: result.graphEntityName,
-        graphType: result.graphType,
-        mode: input.mode,
-        recordId: input.recordId,
-        lookupKeys: input.lookupKeys ?? [],
-        fields: input.fields,
-        filters: input.filters,
-        live: Boolean(input.live),
-        noCache: input.noCache !== false,
-        requestPath: result.requestPath,
+    this.recordGraphHistorySafely(
+      options.projectId,
+      options.recordHistory,
+      { ...historyMeta, graphEntityName: result.graphEntityName, graphType: result.graphType, requestPath: result.requestPath },
+      {
         status: 'FINISHED',
         recordCount: result.records.length,
         latencyMs: result.latencyMs,
         byteLength: result.byteLength
-      });
-    }
+      }
+    );
 
     return result;
   }

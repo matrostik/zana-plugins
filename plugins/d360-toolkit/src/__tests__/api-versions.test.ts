@@ -173,6 +173,89 @@ describe('API version discovery', () => {
     store.saveProjectBinding({ projectId: 'p1', orgKey: 'uat', dataspace: 'default' });
     expect((await toolkit.listOrgs('p1'))[0].apiVersion).toBe('v67.0');
   });
+
+  it('does not let a stale in-flight discovery overwrite a forced refresh or repopulate cache after disconnect', async () => {
+    let resolveFirst!: (val: ConnectResponse) => void;
+    let resolveSecond!: (val: ConnectResponse) => void;
+    let callCount = 0;
+
+    const transport: SfTransport = {
+      listOrgs: async () => [ORG],
+      loginOrg: async () => [ORG],
+      logoutOrg: async () => [],
+      request<T>(_org: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+        if (req.path === '/services/data') {
+          callCount += 1;
+          if (callCount === 1) {
+            return new Promise<ConnectResponse>((r) => {
+              resolveFirst = r;
+            }) as Promise<ConnectResponse<T>>;
+          }
+          return new Promise<ConnectResponse>((r) => {
+            resolveSecond = r;
+          }) as Promise<ConnectResponse<T>>;
+        }
+        throw new Error(`Unexpected path ${req.path}`);
+      },
+      detectProjectDefaultOrg: () => null,
+      clearSessionCache: () => {}
+    };
+
+    const store = new WorkbenchStore(createMemoryPluginDb());
+    const toolkit = new D360Toolkit({ transport, store });
+
+    // 1. Start initial lookup, then trigger a forced refresh before the first completes.
+    const first = toolkit.listApiVersions('uat');
+    const second = toolkit.listApiVersions('uat', { refresh: true });
+
+    resolveSecond(ok([{ version: '68.0', url: '/services/data/v68.0' }]));
+    await expect(second).resolves.toEqual(['v68.0']);
+
+    // Stale first lookup resolves later with older data — must NOT overwrite v68.0.
+    resolveFirst(ok([{ version: '64.0', url: '/services/data/v64.0' }]));
+    await first;
+    expect(toolkit.getApiVersion('uat')).toBe('v68.0');
+
+    // 2. Start a lookup, disconnect while in flight, then let the lookup finish — must NOT repopulate cache.
+    let resolveThird!: (val: ConnectResponse) => void;
+    callCount = 0;
+    const transport2: SfTransport = {
+      ...transport,
+      request<T>(): Promise<ConnectResponse<T>> {
+        return new Promise<ConnectResponse>((r) => {
+          resolveThird = r;
+        }) as Promise<ConnectResponse<T>>;
+      }
+    };
+    const toolkit2 = new D360Toolkit({ transport: transport2, store });
+    const inFlight = toolkit2.listApiVersions('uat');
+    await toolkit2.disconnectOrg({ orgKey: 'uat' });
+    resolveThird(ok([{ version: '67.0', url: '/services/data/v67.0' }]));
+    await inFlight;
+    expect(toolkit2.getApiVersion('uat')).toBe('v65.0');
+  });
+
+  it('does not block listOrgs when warm-up discovery hangs past the timeout', async () => {
+    const transport: SfTransport = {
+      listOrgs: async () => [ORG],
+      loginOrg: async () => [ORG],
+      logoutOrg: async () => [],
+      request<T>(): Promise<ConnectResponse<T>> {
+        return new Promise<ConnectResponse<T>>(() => {
+          // Intentionally never resolves
+        });
+      },
+      detectProjectDefaultOrg: () => null,
+      clearSessionCache: () => {}
+    };
+    const store = new WorkbenchStore(createMemoryPluginDb());
+    store.saveProjectBinding({ projectId: 'p-slow', orgKey: 'uat', dataspace: 'default' });
+    const toolkit = new D360Toolkit({ transport, store, apiVersionsWarmupTimeoutMs: 25 });
+
+    const orgs = await toolkit.listOrgs('p-slow');
+    expect(orgs).toHaveLength(1);
+    expect(orgs[0].apiVersion).toBe('v65.0');
+  });
 });
 
 describe('org_prefs api_version_set migration', () => {

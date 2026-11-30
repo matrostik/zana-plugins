@@ -422,10 +422,17 @@ function ProjectWorkspaceBody({
     );
   }
 
+  const activeOrgAliases = [
+    state.activeOrgKey,
+    state.activeOrgInfo?.alias,
+    state.activeOrgInfo?.username
+  ].filter((k): k is string => Boolean(k));
+
   return (
     <DataGraphView
       projectId={projectId}
       orgKey={state.activeOrgKey}
+      orgAliases={activeOrgAliases}
       isProdOrg={Boolean(state.activeOrgInfo?.isProd)}
       dataspace={effectiveDataspace}
       dataspacePrefix={state.activeDataspaceInfo?.prefix}
@@ -459,7 +466,7 @@ function ProjectToolbar(props: {
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
-  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<void>;
+  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<boolean | void>;
   onRefreshDataspaces: () => void;
 }) {
   return (
@@ -535,7 +542,7 @@ function ProjectContextControls({
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
-  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<void>;
+  onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<boolean | void>;
   onRefreshDataspaces: () => void;
 }) {
   const spacePillClass =

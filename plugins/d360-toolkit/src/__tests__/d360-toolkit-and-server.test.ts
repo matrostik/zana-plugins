@@ -1178,7 +1178,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(dloSection.unattributedObjects?.map((o) => o.name)).toEqual(['Meta_Only_Dlo__dll']);
   });
 
-  it('records FINISHED and FAILED Data Graph history entries, skips recording when recordHistory=false, and exposes graphs.history + workbench.load', async () => {
+  it('records redacted FINISHED and FAILED Data Graph history by default, skips when recordHistory=false, and supports opt-in value retention', async () => {
     const host = createFakeHost({
       projects: [{ id: 'proj-gh', name: 'Graph Hist Proj', path: '/repos/gh' }]
     });
@@ -1188,7 +1188,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
         return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
       }
       if (req.path.includes('fail_id')) {
-        throw new Error('404 Graph record not found');
+        throw new Error('404 Graph record fail_id not found');
       }
       if (req.path.includes('/ssot/data-graphs/data/Unified_Profile_RT')) {
         return ok({ data: [{ jsonBlob: JSON.stringify({ ssot__Id__c: 'ui_42' }) }] }, 512, 24);
@@ -1196,9 +1196,10 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       throw new Error(`Unexpected: ${req.method} ${req.path}`);
     });
 
-    await createPlugin(host.zcc, { transport });
+    let retainValues = false;
+    await createPlugin(host.zcc, { transport, retainGraphHistoryValues: () => retainValues });
 
-    // 1. Manual lookup fetch records FINISHED history
+    // 1. Manual lookup fetch records redacted FINISHED history by default
     await host.callRpc('graphs.query', {
       projectId: 'proj-gh',
       orgKey: 'd360-uat',
@@ -1208,6 +1209,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       mode: 'lookup',
       lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }],
       fields: 'UnifiedIndividual__dlm.ssot__Id__c',
+      filters: "UnifiedIndividual__dlm.Email__c = 'maya@example.com'",
       noCache: true
     });
 
@@ -1223,7 +1225,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       recordId: 'poll_id'
     });
 
-    // 3. Failed fetch records FAILED history with error message
+    // 3. Failed fetch records redacted FAILED history with secret stripped from error & path
     await expect(
       host.callRpc('graphs.query', {
         projectId: 'proj-gh',
@@ -1234,7 +1236,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
         mode: 'id',
         recordId: 'fail_id'
       })
-    ).rejects.toThrow(/404 Graph record not found/);
+    ).rejects.toThrow(/404 Graph record fail_id not found/);
 
     const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-gh' });
     expect(wb.graphHistory).toHaveLength(2);
@@ -1242,24 +1244,117 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       graphEntityName: 'Unified_Profile_RT',
       dataspace: 'retail',
       mode: 'id',
-      recordId: 'fail_id',
+      recordId: undefined,
       status: 'FAILED',
       recordCount: 0,
-      error: '404 Graph record not found'
+      error: '404 Graph record <REDACTED> not found'
     });
+    expect(wb.graphHistory?.[0]?.requestPath).not.toContain('fail_id');
+    expect(wb.graphHistory?.[0]?.requestPath).toContain('<REDACTED>');
+
     expect(wb.graphHistory?.[1]).toMatchObject({
       graphEntityName: 'Unified_Profile_RT',
       dataspace: 'default',
       mode: 'lookup',
-      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }],
+      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: '' }],
       fields: 'UnifiedIndividual__dlm.ssot__Id__c',
+      filters: undefined,
       status: 'FINISHED',
       recordCount: 1,
       latencyMs: 24,
       byteLength: 512
     });
+    expect(wb.graphHistory?.[1]?.requestPath).not.toContain('maya@example.com');
 
-    const viaRpc = await host.callRpc<unknown[]>('graphs.history', { projectId: 'proj-gh', limit: 1 });
-    expect(viaRpc).toHaveLength(1);
+    // 4. Opt-in retention stores raw lookup values and paths
+    retainValues = true;
+    await host.callRpc('graphs.query', {
+      projectId: 'proj-gh',
+      orgKey: 'd360-uat',
+      dataspace: 'default',
+      graphEntityName: 'Unified_Profile_RT',
+      graphType: 'real-time',
+      mode: 'lookup',
+      lookupKeys: [{ fieldPath: 'ContactPointEmail__dlm.EmailAddress__c', value: 'maya@example.com' }],
+      noCache: true
+    });
+    const optedIn = await host.callRpc<Array<{ lookupKeys: Array<{ value: string }>; requestPath: string }>>(
+      'graphs.history',
+      { projectId: 'proj-gh', limit: 1 }
+    );
+    expect(optedIn).toHaveLength(1);
+    expect(optedIn[0].lookupKeys[0].value).toBe('maya@example.com');
+    expect(optedIn[0].requestPath).toContain('maya%40example.com');
+
+    // 5. Non-finite limits (NaN / Infinity) fall back safely without throwing
+    const nanLimit = await host.callRpc<unknown[]>('graphs.history', { projectId: 'proj-gh', limit: Number.NaN });
+    expect(nanLimit).toHaveLength(3);
+    const infLimit = await host.callRpc<unknown[]>('graphs.history', { projectId: 'proj-gh', limit: Number.POSITIVE_INFINITY });
+    expect(infLimit).toHaveLength(3);
+  });
+
+  it('isolates graph history persistence failures and loads up to 100 retained entries in workbench.load', async () => {
+    const host = createFakeHost({
+      projects: [{ id: 'proj-hist-cap', name: 'Cap Proj', path: '/repos/cap' }]
+    });
+
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
+      if (req.path.includes('sf_boom')) {
+        throw new Error('Salesforce upstream 503');
+      }
+      if (req.path.includes('/ssot/data-graphs/data/Unified_Profile_RT')) {
+        return ok({ data: [{ jsonBlob: JSON.stringify({ ssot__Id__c: 'ui_1' }) }] }, 128, 10);
+      }
+      throw new Error(`Unexpected: ${req.method} ${req.path}`);
+    });
+
+    const { toolkit, store } = await createPlugin(host.zcc, { transport });
+
+    // Seed 65 history entries and verify workbench.load returns all 65 (not truncated at 50)
+    for (let i = 0; i < 65; i += 1) {
+      store.recordGraphHistory({
+        projectId: 'proj-hist-cap',
+        orgKey: 'd360-uat',
+        dataspace: i === 0 ? 'quiet_space' : 'default',
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'real-time',
+        mode: 'id',
+        requestPath: `/services/data/v65.0/ssot/data-graphs/data/Unified_Profile_RT/<REDACTED>?dataspace=default`,
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 5,
+        byteLength: 64
+      });
+    }
+    const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-hist-cap' });
+    expect(wb.graphHistory).toHaveLength(65);
+    expect(wb.graphHistory?.some((h) => h.dataspace === 'quiet_space')).toBe(true);
+
+    // Simulate a SQLite persistence failure during recordGraphHistory
+    const spy = vi.spyOn(store, 'recordGraphHistory').mockImplementation(() => {
+      throw new Error('SQLITE_FULL: database or disk is full');
+    });
+
+    // Successful query still succeeds despite history persistence failure
+    const res = await toolkit.queryDataGraph(
+      'd360-uat',
+      { graphEntityName: 'Unified_Profile_RT', graphType: 'real-time', dataspace: 'default', mode: 'id', recordId: 'ok_1' },
+      { projectId: 'proj-hist-cap', recordHistory: true }
+    );
+    expect(res.records).toHaveLength(1);
+
+    // Failed query preserves the original Salesforce error instead of masking it with SQLITE_FULL
+    await expect(
+      toolkit.queryDataGraph(
+        'd360-uat',
+        { graphEntityName: 'Unified_Profile_RT', graphType: 'real-time', dataspace: 'default', mode: 'id', recordId: 'sf_boom' },
+        { projectId: 'proj-hist-cap', recordHistory: true }
+      )
+    ).rejects.toThrow(/Salesforce upstream 503/);
+
+    spy.mockRestore();
   });
 });

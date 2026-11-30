@@ -171,6 +171,120 @@ function orgPrefsFromRow(row: OrgPrefsRow): OrgPrefs {
  * Scopes workbench artifacts (tabs, saved queries, history, presets, org bindings) by projectId
  * and dataspace, while caching org metadata per (orgKey, dataspace). Never stores credentials or tokens.
  */
+export interface GraphHistoryInput {
+  projectId: string;
+  orgKey: string;
+  dataspace: string;
+  graphEntityName: string;
+  graphType: DataGraphType;
+  mode: 'id' | 'lookup';
+  recordId?: string;
+  lookupKeys?: DataGraphLookupKey[];
+  fields?: string;
+  filters?: string;
+  live?: boolean;
+  noCache?: boolean;
+  requestPath: string;
+  status: DataGraphHistoryStatus;
+  recordCount: number;
+  latencyMs: number;
+  byteLength: number;
+  error?: string;
+}
+
+interface GraphHistoryRow {
+  id: string;
+  project_id: string;
+  org_key: string;
+  dataspace: string;
+  graph_entity_name: string;
+  graph_type: DataGraphType;
+  mode: 'id' | 'lookup';
+  record_id: string | null;
+  lookup_keys_json: string;
+  fields: string | null;
+  filters: string | null;
+  live: number;
+  no_cache: number;
+  request_path: string;
+  status: DataGraphHistoryStatus;
+  record_count: number;
+  latency_ms: number;
+  byte_length: number;
+  executed_at: number;
+  error: string | null;
+}
+
+function clampHistoryLimit(limit: number, fallback = 50): number {
+  const safe = Number.isFinite(limit) ? limit : fallback;
+  return Math.min(MAX_HISTORY_ENTRIES, Math.max(1, Math.floor(safe)));
+}
+
+function parseLookupKeysJson(raw: string): DataGraphLookupKey[] {
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function mapGraphHistoryRow(r: GraphHistoryRow): DataGraphHistoryRecord {
+  return {
+    id: r.id,
+    projectId: r.project_id,
+    orgKey: r.org_key,
+    dataspace: r.dataspace,
+    graphEntityName: r.graph_entity_name,
+    graphType: r.graph_type === 'real-time' ? 'real-time' : 'standard',
+    mode: r.mode === 'id' ? 'id' : 'lookup',
+    recordId: r.record_id ?? undefined,
+    lookupKeys: parseLookupKeysJson(r.lookup_keys_json),
+    fields: r.fields ?? undefined,
+    filters: r.filters ?? undefined,
+    live: r.live === 1,
+    noCache: r.no_cache === 1,
+    requestPath: r.request_path,
+    status: r.status === 'FAILED' ? 'FAILED' : 'FINISHED',
+    recordCount: r.record_count,
+    latencyMs: r.latency_ms,
+    byteLength: r.byte_length,
+    executedAt: r.executed_at,
+    error: r.error ?? undefined
+  };
+}
+
+function toGraphHistoryRecord(
+  id: string,
+  executedAt: number,
+  dataspace: string,
+  lookupKeys: DataGraphLookupKey[],
+  entry: GraphHistoryInput
+): DataGraphHistoryRecord {
+  return {
+    id,
+    projectId: entry.projectId,
+    orgKey: entry.orgKey,
+    dataspace,
+    graphEntityName: entry.graphEntityName,
+    graphType: entry.graphType,
+    mode: entry.mode,
+    recordId: entry.recordId,
+    lookupKeys,
+    fields: entry.fields,
+    filters: entry.filters,
+    live: Boolean(entry.live),
+    noCache: entry.noCache !== false,
+    requestPath: entry.requestPath,
+    status: entry.status,
+    recordCount: entry.recordCount,
+    latencyMs: entry.latencyMs,
+    byteLength: entry.byteLength,
+    executedAt,
+    error: entry.error
+  };
+}
+
 export class WorkbenchStore {
   private readonly db: PluginDatabase;
   private readonly now: () => number;
@@ -586,7 +700,7 @@ export class WorkbenchStore {
   }
 
   listHistory(projectId: string, limit = 50): QueryHistoryRecord[] {
-    const capped = Math.min(MAX_HISTORY_ENTRIES, Math.max(1, Math.floor(limit)));
+    const capped = clampHistoryLimit(limit);
     const rows = this.db
       .prepare(
         `SELECT id, project_id, org_key, dataspace, sql, status, row_count, latency_ms, executed_at, error
@@ -619,30 +733,13 @@ export class WorkbenchStore {
     }));
   }
 
-  recordGraphHistory(entry: {
-    projectId: string;
-    orgKey: string;
-    dataspace: string;
-    graphEntityName: string;
-    graphType: DataGraphType;
-    mode: 'id' | 'lookup';
-    recordId?: string;
-    lookupKeys?: DataGraphLookupKey[];
-    fields?: string;
-    filters?: string;
-    live?: boolean;
-    noCache?: boolean;
-    requestPath: string;
-    status: DataGraphHistoryStatus;
-    recordCount: number;
-    latencyMs: number;
-    byteLength: number;
-    error?: string;
-  }): DataGraphHistoryRecord {
+  recordGraphHistory(entry: GraphHistoryInput): DataGraphHistoryRecord {
     const id = `dgh_${randomUUID()}`;
     const executedAt = this.now();
     const lookupKeys = entry.lookupKeys ?? [];
     const dataspace = entry.dataspace.trim() || DEFAULT_DATASPACE;
+    const record = toGraphHistoryRecord(id, executedAt, dataspace, lookupKeys, entry);
+
     this.db
       .prepare(
         `INSERT INTO graph_history (
@@ -652,26 +749,26 @@ export class WorkbenchStore {
          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        id,
-        entry.projectId,
-        entry.orgKey,
-        dataspace,
-        entry.graphEntityName,
-        entry.graphType,
-        entry.mode,
-        entry.recordId ?? null,
-        JSON.stringify(lookupKeys),
-        entry.fields ?? null,
-        entry.filters ?? null,
-        entry.live ? 1 : 0,
-        entry.noCache === false ? 0 : 1,
-        entry.requestPath,
-        entry.status,
-        entry.recordCount,
-        entry.latencyMs,
-        entry.byteLength,
-        executedAt,
-        entry.error ?? null
+        record.id,
+        record.projectId,
+        record.orgKey,
+        record.dataspace,
+        record.graphEntityName,
+        record.graphType,
+        record.mode,
+        record.recordId ?? null,
+        JSON.stringify(record.lookupKeys),
+        record.fields ?? null,
+        record.filters ?? null,
+        record.live ? 1 : 0,
+        record.noCache ? 1 : 0,
+        record.requestPath,
+        record.status,
+        record.recordCount,
+        record.latencyMs,
+        record.byteLength,
+        record.executedAt,
+        record.error ?? null
       );
 
     // Keep graph history bounded per project.
@@ -683,34 +780,13 @@ export class WorkbenchStore {
              SELECT id FROM graph_history WHERE project_id = ? ORDER BY executed_at DESC, rowid DESC LIMIT ?
            )`
       )
-      .run(entry.projectId, entry.projectId, MAX_HISTORY_ENTRIES);
+      .run(record.projectId, record.projectId, MAX_HISTORY_ENTRIES);
 
-    return {
-      id,
-      projectId: entry.projectId,
-      orgKey: entry.orgKey,
-      dataspace,
-      graphEntityName: entry.graphEntityName,
-      graphType: entry.graphType,
-      mode: entry.mode,
-      recordId: entry.recordId,
-      lookupKeys,
-      fields: entry.fields,
-      filters: entry.filters,
-      live: Boolean(entry.live),
-      noCache: entry.noCache !== false,
-      requestPath: entry.requestPath,
-      status: entry.status,
-      recordCount: entry.recordCount,
-      latencyMs: entry.latencyMs,
-      byteLength: entry.byteLength,
-      executedAt,
-      error: entry.error
-    };
+    return record;
   }
 
   listGraphHistory(projectId: string, limit = 50): DataGraphHistoryRecord[] {
-    const capped = Math.min(MAX_HISTORY_ENTRIES, Math.max(1, Math.floor(limit)));
+    const capped = clampHistoryLimit(limit);
     const rows = this.db
       .prepare(
         `SELECT id, project_id, org_key, dataspace, graph_entity_name, graph_type, mode, record_id,
@@ -718,60 +794,9 @@ export class WorkbenchStore {
                 record_count, latency_ms, byte_length, executed_at, error
          FROM graph_history WHERE project_id = ? ORDER BY executed_at DESC, rowid DESC LIMIT ?`
       )
-      .all(projectId, capped) as Array<{
-      id: string;
-      project_id: string;
-      org_key: string;
-      dataspace: string;
-      graph_entity_name: string;
-      graph_type: DataGraphType;
-      mode: 'id' | 'lookup';
-      record_id: string | null;
-      lookup_keys_json: string;
-      fields: string | null;
-      filters: string | null;
-      live: number;
-      no_cache: number;
-      request_path: string;
-      status: DataGraphHistoryStatus;
-      record_count: number;
-      latency_ms: number;
-      byte_length: number;
-      executed_at: number;
-      error: string | null;
-    }>;
+      .all(projectId, capped) as GraphHistoryRow[];
 
-    return rows.map((r) => {
-      let lookupKeys: DataGraphLookupKey[] = [];
-      try {
-        const parsed = JSON.parse(r.lookup_keys_json);
-        if (Array.isArray(parsed)) lookupKeys = parsed;
-      } catch {
-        lookupKeys = [];
-      }
-      return {
-        id: r.id,
-        projectId: r.project_id,
-        orgKey: r.org_key,
-        dataspace: r.dataspace,
-        graphEntityName: r.graph_entity_name,
-        graphType: r.graph_type === 'real-time' ? 'real-time' : 'standard',
-        mode: r.mode === 'id' ? 'id' : 'lookup',
-        recordId: r.record_id ?? undefined,
-        lookupKeys,
-        fields: r.fields ?? undefined,
-        filters: r.filters ?? undefined,
-        live: r.live === 1,
-        noCache: r.no_cache === 1,
-        requestPath: r.request_path,
-        status: r.status === 'FAILED' ? 'FAILED' : 'FINISHED',
-        recordCount: r.record_count,
-        latencyMs: r.latency_ms,
-        byteLength: r.byte_length,
-        executedAt: r.executed_at,
-        error: r.error ?? undefined
-      };
-    });
+    return rows.map(mapGraphHistoryRow);
   }
 
   listGraphPresets(projectId: string): DataGraphPresetRecord[] {

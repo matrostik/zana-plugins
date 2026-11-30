@@ -750,4 +750,157 @@ describe('DataGraphView UX improvements', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByTestId('d360-graph-history-drawer')).toBeNull();
   });
+
+  it('scopes history to the active org, restores graphType, rejects unavailable graphs, clears failed switches, and reports copy failure', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const history: DataGraphHistoryRecord[] = [
+      {
+        id: 'dgh-other-org',
+        projectId: 'proj-1',
+        orgKey: 'd360-prod-other',
+        dataspace: 'default',
+        graphEntityName: 'Account_360_Std',
+        graphType: 'standard',
+        mode: 'id',
+        recordId: 'secret_other_org_id',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Account_360_Std/secret_other_org_id?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 12,
+        byteLength: 256,
+        executedAt: 1744243300000
+      },
+      {
+        id: 'dgh-alias-match',
+        projectId: 'proj-1',
+        orgKey: 'dev@example.com',
+        dataspace: 'default',
+        graphEntityName: 'Account_360_Std',
+        graphType: 'real-time',
+        mode: 'id',
+        recordId: 'acct_rt_override',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Account_360_Std/acct_rt_override?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 15,
+        byteLength: 512,
+        executedAt: 1744243200000
+      },
+      {
+        id: 'dgh-missing-graph',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'default',
+        graphEntityName: 'Deleted_Graph_Old',
+        graphType: 'standard',
+        mode: 'id',
+        recordId: 'old_id_999',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Deleted_Graph_Old/old_id_999?dataspace=default',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 18,
+        byteLength: 256,
+        executedAt: 1744243100000
+      },
+      {
+        id: 'dgh-cross-space',
+        projectId: 'proj-1',
+        orgKey: 'd360-dev',
+        dataspace: 'retail',
+        graphEntityName: 'Unified_Profile_RT',
+        graphType: 'real-time',
+        mode: 'id',
+        recordId: 'retail_id_77',
+        lookupKeys: [],
+        requestPath: '/services/data/v66.0/ssot/data-graphs/data/Unified_Profile_RT/retail_id_77?dataspace=retail',
+        status: 'FINISHED',
+        recordCount: 1,
+        latencyMs: 20,
+        byteLength: 256,
+        executedAt: 1744243000000
+      }
+    ];
+
+    const onError = vi.fn();
+    const onSwitchDataspace = vi.fn().mockResolvedValue(false);
+    const { rerender } = render(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        orgAliases={['d360-dev', 'dev@example.com']}
+        isProdOrg={false}
+        dataspace="default"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs()}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        history={history}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={onSwitchDataspace}
+        rpcCall={vi.fn()}
+        onWorkbenchChanged={vi.fn()}
+        onError={onError}
+      />
+    );
+
+    // Only active-org entries count (2 in default, 3 total across spaces — other org excluded)
+    fireEvent.click(screen.getByRole('button', { name: /◷ History \(2\)/ }));
+    expect(screen.queryByText(/secret_other_org_id/)).toBeNull();
+    expect(screen.getByLabelText(/All spaces \(3\)/i)).toBeTruthy();
+
+    // Copy Path reports failure instead of "Copied" when clipboard fails
+    const copyBtns = screen.getAllByRole('button', { name: 'Copy Path' });
+    fireEvent.click(copyBtns[0]);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy());
+
+    // Entries load via native <button> (keyboard accessible), restoring recorded graphType
+    const loadAliasBtn = screen.getByRole('button', { name: 'Load Account_360_Std' });
+    fireEvent.click(loadAliasBtn);
+    expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_rt_override');
+    expect(screen.getByRole('button', { name: 'Mark as Real-Time' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Unavailable graph shows error and does NOT overwrite the builder
+    const loadMissingBtn = screen.getByRole('button', { name: 'Load Deleted_Graph_Old' });
+    fireEvent.click(loadMissingBtn);
+    expect(onError).toHaveBeenCalledWith(
+      'Data Graph "Deleted_Graph_Old" is not available in Data Space "default".'
+    );
+    expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_rt_override');
+
+    // Failed cross-space switch clears pending replay so a later visit to "retail" does NOT apply it
+    fireEvent.click(screen.getByLabelText(/All spaces \(3\)/i));
+    fireEvent.click(screen.getByRole('button', { name: /Switch to "retail" and load Unified_Profile_RT/ }));
+    await waitFor(() => expect(onSwitchDataspace).toHaveBeenCalled());
+
+    rerender(
+      <DataGraphView
+        projectId="proj-1"
+        orgKey="d360-dev"
+        orgAliases={['d360-dev', 'dev@example.com']}
+        isProdOrg={false}
+        dataspace="retail"
+        apiVersion="v66.0"
+        graphs={makeSampleGraphs().map((g) => ({ ...g, dataspace: 'retail' }))}
+        graphsLoading={false}
+        catalog={makeSampleCatalog()}
+        presets={[]}
+        history={history}
+        onRefreshGraphs={vi.fn()}
+        onSwitchDataspace={onSwitchDataspace}
+        rpcCall={vi.fn()}
+        onWorkbenchChanged={vi.fn()}
+        onError={onError}
+      />
+    );
+    expect(screen.queryByDisplayValue('retail_id_77')).toBeNull();
+  });
 });
