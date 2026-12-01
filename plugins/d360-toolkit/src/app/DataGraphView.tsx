@@ -8,7 +8,6 @@ import {
   type DataGraphPresetRecord,
   type DataGraphQueryResult,
   type DataGraphSummary,
-  type DataGraphType,
   type SchemaCatalog
 } from '../shared/types.ts';
 import { GraphHistoryDrawer } from './GraphHistoryDrawer.tsx';
@@ -34,34 +33,6 @@ import {
   presetToGraphViewPatch,
   useGraphViewSnapshot
 } from './useGraphViewSnapshot.ts';
-
-export const GRAPH_TYPE_OVERRIDES_STORAGE_KEY = 'd360-toolkit:graph-type-overrides';
-
-function readGraphTypeOverrides(): Record<string, DataGraphType> {
-  if (typeof window === 'undefined') return {};
-  try {
-    const raw = window.localStorage.getItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const out: Record<string, DataGraphType> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (v === 'real-time' || v === 'standard') out[k] = v;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-function writeGraphTypeOverrides(next: Record<string, DataGraphType>): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore storage quota or restricted-environment errors.
-  }
-}
 
 export interface DataGraphViewProps {
   projectId: string;
@@ -271,7 +242,6 @@ interface GraphQueryBuilderProps {
   historyOpen: boolean;
   spaceHistoryCount: number;
   onPatchViewState: (updater: Partial<GraphViewState> | ((prev: GraphViewState) => GraphViewState)) => void;
-  onMarkGraphType: (graph: DataGraphSummary, nextType: DataGraphType) => void;
   onFetch: () => void;
   onRefreshGraph: () => void;
   onToggleHistory: () => void;
@@ -292,33 +262,16 @@ function GraphQueryBuilder(props: GraphQueryBuilderProps) {
           <strong style={{ fontFamily: 'var(--d360-mono)', fontSize: 14 }}>
             {selectedGraph?.entityName ?? 'No Data Graph Selected'}
           </strong>
-          {selectedGraph && (
-            <div
-              className="d360-type-toggle"
-              role="group"
-              aria-label="Data Graph type"
-              title="Mark this Data Graph as Standard or Real-Time"
-            >
-              <button
-                type="button"
-                aria-label="Mark as Standard"
-                aria-pressed={selectedGraph.type === 'standard'}
-                className={`d360-type-btn ${selectedGraph.type === 'standard' ? 'active-std' : ''}`}
-                onClick={() => props.onMarkGraphType(selectedGraph, 'standard')}
-              >
-                Standard
-              </button>
-              <button
-                type="button"
-                aria-label="Mark as Real-Time"
-                aria-pressed={selectedGraph.type === 'real-time'}
-                className={`d360-type-btn ${selectedGraph.type === 'real-time' ? 'active-rt' : ''}`}
-                onClick={() => props.onMarkGraphType(selectedGraph, 'real-time')}
-              >
+          {selectedGraph &&
+            (selectedGraph.type === 'real-time' ? (
+              <span className="d360-badge d360-badge-rt" title="Real-Time Data Graph">
                 <span className="d360-pulse" /> Real-Time
-              </button>
-            </div>
-          )}
+              </span>
+            ) : (
+              <span className="d360-badge d360-badge-std" title="Standard Data Graph">
+                Standard
+              </span>
+            ))}
           <span className="d360-badge d360-badge-ds">Space: {dataspace}</span>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -734,7 +687,6 @@ export function DataGraphView(props: DataGraphViewProps) {
   const workspaceRef = useRef<HTMLDivElement | null>(null);
   const contextKey = `${orgKey ?? ''}::${dataspace}`;
 
-  const [typeOverrides, setTypeOverrides] = useState<Record<string, DataGraphType>>(() => readGraphTypeOverrides());
   const [showAllSpacePresets, setShowAllSpacePresets] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
@@ -749,29 +701,12 @@ export function DataGraphView(props: DataGraphViewProps) {
     }
   });
 
-  const resolvedGraphs = useMemo(
-    () =>
-      graphs.map((g) => {
-        const overrideType = typeOverrides[`${contextKey}::${g.apiName}`];
-        return overrideType ? { ...g, type: overrideType } : g;
-      }),
-    [graphs, contextKey, typeOverrides]
-  );
-
   const applyMatchedHistoryValues = useCallback(
     (h: DataGraphHistoryRecord, matchedGraph: DataGraphSummary) => {
-      if (matchedGraph.type !== h.graphType) {
-        const overrideKey = `${contextKey}::${matchedGraph.apiName}`;
-        setTypeOverrides((prev) => {
-          const next = { ...prev, [overrideKey]: h.graphType };
-          writeGraphTypeOverrides(next);
-          return next;
-        });
-      }
       patchViewState(historyToGraphViewPatch(h, matchedGraph));
       setStatusNotice(`Loaded history query for "${matchedGraph.entityName}".`);
     },
-    [contextKey, patchViewState]
+    [patchViewState]
   );
 
   const clearPendingPreset = useCallback(() => queuePendingPreset(null), [queuePendingPreset]);
@@ -781,7 +716,7 @@ export function DataGraphView(props: DataGraphViewProps) {
     dataspace,
     contextKey,
     graphsLoading,
-    resolvedGraphs,
+    resolvedGraphs: graphs,
     history,
     workspaceRef,
     onSwitchDataspace,
@@ -791,16 +726,16 @@ export function DataGraphView(props: DataGraphViewProps) {
   });
 
   const realTimeCount = useMemo(
-    () => resolvedGraphs.filter((g) => g.type === 'real-time').length,
-    [resolvedGraphs]
+    () => graphs.filter((g) => g.type === 'real-time').length,
+    [graphs]
   );
   const filteredGraphs = useMemo(
-    () => resolvedGraphs.filter((g) => viewState.typeFilter === 'all' || g.type === viewState.typeFilter),
-    [resolvedGraphs, viewState.typeFilter]
+    () => graphs.filter((g) => viewState.typeFilter === 'all' || g.type === viewState.typeFilter),
+    [graphs, viewState.typeFilter]
   );
   const selectedGraph = useMemo(
-    () => resolvedGraphs.find((g) => g.entityName === viewState.selectedName) ?? resolvedGraphs[0] ?? null,
-    [resolvedGraphs, viewState.selectedName]
+    () => graphs.find((g) => g.entityName === viewState.selectedName) ?? graphs[0] ?? null,
+    [graphs, viewState.selectedName]
   );
   const lookupCatalog = useMemo(() => buildGraphLookupCatalog(selectedGraph, catalog), [selectedGraph, catalog]);
   const spacePresets = useMemo(
@@ -845,16 +780,6 @@ export function DataGraphView(props: DataGraphViewProps) {
 
   const previewUrl = useGraphQueryPreview(selectedGraph, apiVersion, dataspace, viewState);
 
-  const handleMarkGraphType = (graph: DataGraphSummary, nextType: DataGraphType) => {
-    const overrideKey = `${contextKey}::${graph.apiName}`;
-    setTypeOverrides((prev) => {
-      const next = { ...prev, [overrideKey]: nextType };
-      writeGraphTypeOverrides(next);
-      return next;
-    });
-    setStatusNotice(`Marked "${graph.entityName}" as ${nextType === 'real-time' ? 'Real-Time' : 'Standard'}.`);
-  };
-
   const handleSidebarDelta = (deltaPx: number) => {
     const containerWidth = workspaceRef.current?.getBoundingClientRect().width ?? 0;
     const dynamicMax = containerWidth > 0 ? Math.min(MAX_SIDEBAR_WIDTH, Math.floor(containerWidth * 0.6)) : MAX_SIDEBAR_WIDTH;
@@ -869,12 +794,12 @@ export function DataGraphView(props: DataGraphViewProps) {
         dataspace={dataspace}
         dataspacePrefix={dataspacePrefix}
         graphsLoading={graphsLoading}
-        resolvedGraphs={resolvedGraphs}
+        resolvedGraphs={graphs}
         filteredGraphs={filteredGraphs}
         selectedGraph={selectedGraph}
         typeFilter={viewState.typeFilter}
         realTimeCount={realTimeCount}
-        standardCount={resolvedGraphs.length - realTimeCount}
+        standardCount={graphs.length - realTimeCount}
         onRefreshGraphs={onRefreshGraphs}
         onTypeFilterChange={(typeFilter) => patchViewState({ typeFilter })}
         onSelectGraph={(g) =>
@@ -925,7 +850,6 @@ export function DataGraphView(props: DataGraphViewProps) {
           historyOpen={historyController.historyOpen}
           spaceHistoryCount={historyController.spaceHistoryCount}
           onPatchViewState={patchViewState}
-          onMarkGraphType={handleMarkGraphType}
           onFetch={() => void actions.executeFetch()}
           onRefreshGraph={() => void actions.handleRefreshGraph()}
           onToggleHistory={() => historyController.setHistoryOpen((prev) => !prev)}

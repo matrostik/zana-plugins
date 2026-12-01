@@ -1393,49 +1393,6 @@
   min-height: 0;
 }
 
-/* Data Graph type toggle (Standard / Real-Time) */
-.d360-type-toggle {
-  display: inline-flex;
-  align-items: center;
-  background: var(--d360-bg-base);
-  border: 1px solid var(--d360-border);
-  border-radius: 6px;
-  padding: 2px;
-  gap: 2px;
-}
-
-.d360-type-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--d360-text-muted);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
-}
-
-.d360-type-btn:hover {
-  color: var(--d360-text);
-  background: var(--d360-bg-hover);
-}
-
-.d360-type-btn.active-std {
-  background: var(--d360-accent-soft);
-  color: var(--d360-accent);
-  border-color: rgba(56, 189, 248, 0.35);
-}
-
-.d360-type-btn.active-rt {
-  background: var(--d360-rt-soft);
-  color: var(--d360-rt);
-  border-color: rgba(16, 185, 129, 0.35);
-}
-
 /* Two-step Lookup Key Object -> Field combo */
 .d360-lookup-row {
   display: flex;
