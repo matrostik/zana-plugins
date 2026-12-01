@@ -46,6 +46,8 @@ vi.mock('../app/SqlEditor.tsx', () => ({
 import appEntry from '../../app.tsx';
 import { D360DetachedPlaceholder, D360ProjectTab } from '../app/D360ProjectTab.tsx';
 import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
+import { resetProjectSessionStore } from '../app/projectSessionStore.ts';
+import { resetSqlWorkbenchStateStore } from '../app/sqlWorkbenchStateStore.ts';
 
 const SAMPLE_ORGS: SfOrgSummary[] = [
   {
@@ -175,6 +177,8 @@ describe('D360 Toolkit frontend', () => {
   beforeEach(() => {
     mockContext = { projectId: 'proj-1', threadId: null };
     resetGraphViewStateStore();
+    resetProjectSessionStore();
+    resetSqlWorkbenchStateStore();
     mockRpcCall.mockReset();
 
     let graphFetchCount = 0;

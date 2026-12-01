@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectOrgView } from '../app/ProjectOrgView.tsx';
 import { SqlWorkbenchView } from '../app/SqlWorkbenchView.tsx';
+import { resetSqlWorkbenchStateStore } from '../app/sqlWorkbenchStateStore.ts';
 import { SHOW_SYSTEM_OBJECTS_STORAGE_KEY, readStoredBoolean, writeStoredBoolean } from '../app/ui-utils.ts';
 import { isSystemD360Object } from '../shared/d360-utils.ts';
 import type { SchemaCatalog, SqlTabRecord } from '../shared/types.ts';
@@ -98,6 +99,7 @@ describe('System objects visibility setting in Schema Explorer & Project Org set
 
   afterEach(() => {
     cleanup();
+    resetSqlWorkbenchStateStore();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });

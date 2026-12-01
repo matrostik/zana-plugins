@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRpc, useZccContext, type PluginDetachedTabProps } from '@zana-ai/zcc-plugin-sdk/app';
 import { DEFAULT_DATASPACE, type DataSpaceInfo, type DataspacePhase, type SfOrgSummary } from '../shared/types.ts';
 import { DataGraphView } from './DataGraphView.tsx';
@@ -22,9 +22,10 @@ import {
   writeStoredBoolean,
   writeStoredNumber
 } from './ui-utils.ts';
+import { loadProjectSession, patchProjectSession, type ActiveProjectView } from './projectSessionStore.ts';
 import { useD360ProjectData } from './useD360ProjectData.ts';
 
-type ActiveView = 'sql' | 'graphs' | 'orgs';
+type ActiveView = ActiveProjectView;
 
 export function D360ProjectTab({ projectId: propProjectId }: { projectId?: string } = {}) {
   ensureStylesInjected();
@@ -35,7 +36,21 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
   rpcRef.current = rpc;
   const projectId = propProjectId || ctx.projectId || '';
 
-  const [activeView, setActiveView] = useState<ActiveView>('sql');
+  const [activeView, setActiveViewState] = useState<ActiveView>(() => loadProjectSession(projectId)?.activeView ?? 'sql');
+  const prevProjectIdRef = useRef(projectId);
+  useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      setActiveViewState(loadProjectSession(projectId)?.activeView ?? 'sql');
+    }
+  }, [projectId]);
+  const setActiveView = useCallback(
+    (next: ActiveView) => {
+      setActiveViewState(next);
+      if (projectId) patchProjectSession(projectId, { activeView: next });
+    },
+    [projectId]
+  );
   const [sidebarWidth, setSidebarWidthState] = useState<number>(() =>
     readStoredNumber(SIDEBAR_WIDTH_STORAGE_KEY, DEFAULT_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH)
   );

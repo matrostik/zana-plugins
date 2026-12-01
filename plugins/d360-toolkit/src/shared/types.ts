@@ -174,6 +174,7 @@ export interface SqlTabRecord {
   dataspace: string;
   title: string;
   sql: string;
+  position?: number;
   updatedAt: number;
 }
 

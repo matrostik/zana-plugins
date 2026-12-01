@@ -407,6 +407,9 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
           </tbody>
         </table>
       )}
+      {!result?.error && result && columns.length > 0 && rows.length === 0 && result.status === 'FINISHED' && (
+        <div className="d360-empty-rows">Query returned 0 rows.</div>
+      )}
     </div>
   );
 }

@@ -76,6 +76,31 @@ export function buildStarterSql(
 }
 
 /**
+ * Validate or double-quote a Data 360 object name as a single SQL identifier so
+ * untrusted strings cannot inject SQL clauses into generated queries.
+ */
+export function formatSafeSqlIdentifier(objectName: string): string {
+  const cleanName = objectName.trim();
+  if (!cleanName || /[\r\n\0]/.test(cleanName)) {
+    throw new Error('Object name must be a non-empty single-line SQL identifier.');
+  }
+  if (SF_IDENTIFIER_PATTERN.test(cleanName)) {
+    return cleanName;
+  }
+  return `"${cleanName.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Build a basic SELECT preview query for a Data 360 object (DMO, DLO, or CI).
+ */
+export function buildPreviewSql(objectName: string, limit = 50): string {
+  const safeIdentifier = formatSafeSqlIdentifier(objectName);
+  const floored = Number.isFinite(limit) ? Math.floor(limit) : 50;
+  const safeLimit = floored >= 1 ? floored : 50;
+  return `SELECT *\nFROM ${safeIdentifier}\nLIMIT ${safeLimit}`;
+}
+
+/**
  * Strip leading SQL line/block comments so read-only validation inspects the real verb.
  */
 export function stripLeadingSqlComments(sql: string): string {

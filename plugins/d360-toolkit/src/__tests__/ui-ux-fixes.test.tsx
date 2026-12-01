@@ -47,6 +47,8 @@ vi.mock('../app/SqlEditor.tsx', () => ({
 
 import { D360ProjectTab } from '../app/D360ProjectTab.tsx';
 import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
+import { resetProjectSessionStore } from '../app/projectSessionStore.ts';
+import { resetSqlWorkbenchStateStore } from '../app/sqlWorkbenchStateStore.ts';
 import { loadCatalogIncremental } from '../app/loadCatalogIncremental.ts';
 import { ensureStylesInjected, STYLE_ELEMENT_ID } from '../app/injectStyles.ts';
 import { MIN_RESULT_COL_WIDTH } from '../app/SqlResultsTable.tsx';
@@ -255,6 +257,8 @@ describe('D360 Toolkit UX improvements', () => {
   beforeEach(() => {
     mockContext = { projectId: 'proj-1', threadId: null };
     resetGraphViewStateStore();
+    resetProjectSessionStore();
+    resetSqlWorkbenchStateStore();
     mockRpcCall.mockReset();
     mockRpcCall.mockImplementation(createDefaultRpcMock());
     memoryStorage = createMemoryStorage();
@@ -482,6 +486,7 @@ describe('D360 Toolkit UX improvements', () => {
 
     // 3. Data Space discovery error box renders selectable text + Copy button
     cleanup();
+    resetProjectSessionStore();
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       if (method === 'dataspaces.list') {
         throw new Error('Insufficient Data Cloud permissions');

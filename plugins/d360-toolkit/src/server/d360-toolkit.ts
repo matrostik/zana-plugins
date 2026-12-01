@@ -53,6 +53,8 @@ import type { SfTransport } from './sf-transport.ts';
 import { paginateSsotPages } from './ssot-pagination.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
+const MAX_SQL_COLUMNS_CACHE_ENTRIES = 50;
+
 export type LoggerLike = Pick<ZccPluginApi['log'], 'debug' | 'info' | 'warn' | 'error'>;
 
 export interface ProjectInfo {
@@ -913,6 +915,8 @@ export class D360Toolkit {
   private readonly apiVersionsInFlight = new Map<string, Promise<string[]>>();
   /** Monotonic generation per org key; prevents stale in-flight lookups from repopulating or overwriting cache. */
   private readonly apiVersionsGeneration = new Map<string, number>();
+  /** Preserves SQL column metadata across follow-up status/rows calls that omit `metadata` (e.g. 0-row queries). */
+  private readonly sqlColumnsCache = new Map<string, SqlColumnInfo[]>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
@@ -1905,15 +1909,19 @@ export class D360Toolkit {
         path: `/services/data/${version}/ssot/query-sql?dataspace=${encodeURIComponent(ds)}`,
         body: { sql: validation.normalizedSql, rowLimit: pageSize }
       });
-      result = parseSqlResponse(
-        res.data,
-        'sync',
-        0,
-        pageSize,
-        res.latencyMs,
+      result = this.applySqlColumnsCache(
+        params.orgKey,
         ds,
-        dsPrefix,
-        res.transportMode
+        parseSqlResponse(
+          res.data,
+          'sync',
+          0,
+          pageSize,
+          res.latencyMs,
+          ds,
+          dsPrefix,
+          res.transportMode
+        )
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1947,6 +1955,26 @@ export class D360Toolkit {
     return result;
   }
 
+  private applySqlColumnsCache(orgKey: string, ds: string, result: SqlExecutionResult): SqlExecutionResult {
+    if (!result.queryId || result.queryId === 'sync') return result;
+    const key = `${orgKey}::${ds}::${result.queryId}`;
+    if (result.columns.length > 0) {
+      if (this.sqlColumnsCache.has(key)) this.sqlColumnsCache.delete(key);
+      this.sqlColumnsCache.set(key, result.columns);
+      while (this.sqlColumnsCache.size > MAX_SQL_COLUMNS_CACHE_ENTRIES) {
+        const oldest = this.sqlColumnsCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.sqlColumnsCache.delete(oldest);
+      }
+      return result;
+    }
+    const cached = this.sqlColumnsCache.get(key);
+    if (cached && cached.length > 0) {
+      return { ...result, columns: cached };
+    }
+    return result;
+  }
+
   async getSqlStatus(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
@@ -1955,15 +1983,19 @@ export class D360Toolkit {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
     });
-    const result = parseSqlResponse(
-      res.data,
-      queryId,
-      0,
-      UI_SQL_PAGE_SIZE,
-      res.latencyMs,
+    const result = this.applySqlColumnsCache(
+      orgKey,
       ds,
-      dsPrefix,
-      res.transportMode
+      parseSqlResponse(
+        res.data,
+        queryId,
+        0,
+        UI_SQL_PAGE_SIZE,
+        res.latencyMs,
+        ds,
+        dsPrefix,
+        res.transportMode
+      )
     );
     if (result.status !== 'PENDING' && result.status !== 'RUNNING') {
       this.store.finishQueryHistory(orgKey, ds, queryId, result);
@@ -1987,7 +2019,11 @@ export class D360Toolkit {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}`
     });
-    return parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, dsPrefix, res.transportMode);
+    return this.applySqlColumnsCache(
+      orgKey,
+      ds,
+      parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, dsPrefix, res.transportMode)
+    );
   }
 
   async cancelSql(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<{ cancelled: true }> {
