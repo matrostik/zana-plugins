@@ -211,4 +211,181 @@ describe('parseDataGraphNode prefers developerName over memberDmoName', () => {
     expect(graph.lookupCandidates).toContain('UnifiedLinkssotIndividualIr1__dlm.SourceRecordId__c');
     expect(graph.lookupCandidates.some((c) => c.includes('FRAGMENT'))).toBe(false);
   });
+
+  it('resolves authoritative Real-Time vs Standard types from DataGraph SObject SOQL', async () => {
+    const host = createFakeHost();
+    const transport: SfTransport = {
+      async listOrgs() {
+        return [
+          {
+            alias: 'd360-dev',
+            username: 'dev@example.com',
+            instanceUrl: 'https://dev.my.salesforce.com',
+            isDefaultUsername: true,
+            isScratch: false,
+            isSandbox: true,
+            isDevHub: false,
+            environment: 'sandbox',
+            isProd: false,
+            apiVersion: 'v66.0',
+            defaultDataspace: 'USA1_Market',
+            transportMode: 'native-fetch'
+          }
+        ];
+      },
+      async loginOrg() {
+        return this.listOrgs();
+      },
+      async logoutOrg() {
+        return [];
+      },
+      async request<T = unknown>(_orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+        if (req.path.includes('/ssot/data-spaces')) {
+          return {
+            status: 200,
+            data: { dataSpaces: [{ name: 'USA1_Market', label: 'USA1', status: 'Active' }] } as T,
+            latencyMs: 10,
+            byteLength: 100,
+            transportMode: 'native-fetch'
+          };
+        }
+        if (req.path.includes('/query?q=')) {
+          return {
+            status: 200,
+            data: {
+              totalSize: 2,
+              done: true,
+              records: [
+                {
+                  DataGraphApiName: 'USA_Unified_Individual_SP',
+                  DataGraphType: 'REALTIME',
+                  DataSpace: { Name: 'USA1_Market' }
+                },
+                {
+                  DataGraphApiName: 'USA_Products_Items_SP',
+                  DataGraphType: 'NONE',
+                  DataSpace: { Name: 'USA1_Market' }
+                }
+              ]
+            } as T,
+            latencyMs: 8,
+            byteLength: 220,
+            transportMode: 'native-fetch'
+          };
+        }
+        return {
+          status: 200,
+          data: {
+            dataGraphMetadata: [
+              {
+                developerName: 'USA_Unified_Individual_SP',
+                dataGraphEntityName: 'USA_Unified_Individual_SP',
+                dataspaceName: 'USA1_Market',
+                status: 'READY',
+                dgObject: { memberDmoName: 'UnifiedIndividual__dlm', fields: [{ name: 'ssot__Id__c', keyCol: true }] }
+              },
+              {
+                developerName: 'USA_Products_Items_SP',
+                dataGraphEntityName: 'USA_Products_Items_SP',
+                dataspaceName: 'USA1_Market',
+                status: 'READY',
+                dgObject: { memberDmoName: 'GoodsProduct__dlm', fields: [{ name: 'ssot__Id__c', keyCol: true }] }
+              }
+            ]
+          } as T,
+          latencyMs: 12,
+          byteLength: 300,
+          transportMode: 'native-fetch'
+        };
+      },
+      detectProjectDefaultOrg() {
+        return 'd360-dev';
+      },
+      clearSessionCache() {}
+    };
+
+    await createPlugin(host.zcc, { transport });
+    const graphs = await host.callRpc<DataGraphSummary[]>('graphs.list', {
+      orgKey: 'd360-dev',
+      dataspace: 'USA1_Market'
+    });
+
+    expect(graphs).toHaveLength(2);
+    expect(graphs.find((g) => g.apiName === 'USA_Unified_Individual_SP')?.type).toBe('real-time');
+    expect(graphs.find((g) => g.apiName === 'USA_Products_Items_SP')?.type).toBe('standard');
+  });
+
+  it('falls back to metadata heuristics when DataGraph SObject SOQL fails', async () => {
+    const host = createFakeHost();
+    const transport: SfTransport = {
+      async listOrgs() {
+        return [
+          {
+            alias: 'd360-dev',
+            username: 'dev@example.com',
+            instanceUrl: 'https://dev.my.salesforce.com',
+            isDefaultUsername: true,
+            isScratch: false,
+            isSandbox: true,
+            isDevHub: false,
+            environment: 'sandbox',
+            isProd: false,
+            apiVersion: 'v66.0',
+            defaultDataspace: 'default',
+            transportMode: 'native-fetch'
+          }
+        ];
+      },
+      async loginOrg() {
+        return this.listOrgs();
+      },
+      async logoutOrg() {
+        return [];
+      },
+      async request<T = unknown>(_orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+        if (req.path.includes('/ssot/data-spaces')) {
+          return {
+            status: 200,
+            data: { dataSpaces: [{ name: 'default', label: 'Default', status: 'Active' }] } as T,
+            latencyMs: 10,
+            byteLength: 100,
+            transportMode: 'native-fetch'
+          };
+        }
+        if (req.path.includes('/query?q=')) {
+          throw new Error('INVALID_TYPE: sObject type DataGraph is not supported');
+        }
+        return {
+          status: 200,
+          data: {
+            metadata: [
+              {
+                developerName: 'Fallback_RT_Graph',
+                dataGraphEntityName: 'Fallback_RT_Graph',
+                dataspaceName: 'default',
+                status: 'READY',
+                extendedProperties: JSON.stringify({ dataGraphType: 'RealTime' })
+              }
+            ]
+          } as T,
+          latencyMs: 12,
+          byteLength: 200,
+          transportMode: 'native-fetch'
+        };
+      },
+      detectProjectDefaultOrg() {
+        return 'd360-dev';
+      },
+      clearSessionCache() {}
+    };
+
+    await createPlugin(host.zcc, { transport });
+    const graphs = await host.callRpc<DataGraphSummary[]>('graphs.list', {
+      orgKey: 'd360-dev',
+      dataspace: 'default'
+    });
+
+    expect(graphs).toHaveLength(1);
+    expect(graphs[0].type).toBe('real-time');
+  });
 });

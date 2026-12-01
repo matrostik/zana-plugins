@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DataGraphView, GRAPH_TYPE_OVERRIDES_STORAGE_KEY } from '../app/DataGraphView.tsx';
+import { DataGraphView } from '../app/DataGraphView.tsx';
 import { GraphPayloadViewer } from '../app/GraphPayloadViewer.tsx';
 import {
   createDefaultGraphViewState,
@@ -224,11 +224,11 @@ describe('DataGraphView UX improvements', () => {
     vi.restoreAllMocks();
   });
 
-  it('allows marking a Data Graph as Standard or Real-Time and persists the override', async () => {
+  it('displays read-only Real-Time and Standard badges from server metadata without manual override buttons', async () => {
     const rpcCall = vi.fn().mockResolvedValue(
       makeQueryResult({
         graphEntityName: 'Account_360_Std',
-        graphType: 'real-time',
+        graphType: 'standard',
         records: [{ id: 'acc_1' }],
         latencyMs: 18,
         byteLength: 42
@@ -254,37 +254,24 @@ describe('DataGraphView UX improvements', () => {
       />
     );
 
-    // Sidebar displays summary counts and explicit Real-Time / Standard labels
+    // Sidebar displays summary counts and explicit Real-Time / Standard badges
     expect(screen.getByText('1 Real-Time · 1 Standard')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Mark as Real-Time' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Mark as Standard' })).toBeNull();
 
+    // Selecting a Standard graph reflects its server-provided type in the query
     fireEvent.click(screen.getByText('Account_360_Std'));
     const liveCheckbox = screen.getByLabelText(/live=true/i) as HTMLInputElement;
     expect(liveCheckbox.disabled).toBe(false);
 
-    // Mark Account_360_Std as Real-Time
-    fireEvent.click(screen.getByRole('button', { name: 'Mark as Real-Time' }));
-    expect(screen.getByText('2 Real-Time · 0 Standard')).toBeTruthy();
-    expect(liveCheckbox.disabled).toBe(false);
-    expect(screen.getByText(/Marked "Account_360_Std" as Real-Time/)).toBeTruthy();
-
-    // Persisted to localStorage
-    const savedRaw = window.localStorage.getItem(GRAPH_TYPE_OVERRIDES_STORAGE_KEY);
-    expect(savedRaw).toContain('"d360-dev::default::Account_360_Std":"real-time"');
-
-    // Fetch uses overridden graphType='real-time'
     fireEvent.change(screen.getByPlaceholderText('Lookup value...'), { target: { value: 'acc_1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Fetch Graph' }));
     await waitFor(() =>
       expect(rpcCall).toHaveBeenCalledWith(
         'graphs.query',
-        expect.objectContaining({ graphEntityName: 'Account_360_Std', graphType: 'real-time' })
+        expect.objectContaining({ graphEntityName: 'Account_360_Std', graphType: 'standard' })
       )
     );
-
-    // Mark back as Standard -> live=true re-enabled
-    fireEvent.click(screen.getByRole('button', { name: 'Mark as Standard' }));
-    expect(liveCheckbox.disabled).toBe(false);
-    expect(screen.getByText('1 Real-Time · 1 Standard')).toBeTruthy();
   });
 
   it('pre-loads ONLY objects attached to the Data Graph and ONLY fields selected on that Data Graph', async () => {
@@ -896,11 +883,10 @@ describe('DataGraphView UX improvements', () => {
     fireEvent.click(copyBtns[0]);
     await waitFor(() => expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy());
 
-    // Entries load via native <button> (keyboard accessible), restoring recorded graphType
+    // Entries load via native <button> (keyboard accessible)
     const loadAliasBtn = screen.getByRole('button', { name: 'Load Account_360_Std' });
     fireEvent.click(loadAliasBtn);
     expect((screen.getByPlaceholderText(/Primary DMO Record ID/i) as HTMLInputElement).value).toBe('acct_rt_override');
-    expect(screen.getByRole('button', { name: 'Mark as Real-Time' }).getAttribute('aria-pressed')).toBe('true');
 
     // Unavailable graph shows error and does NOT overwrite the builder
     const loadMissingBtn = screen.getByRole('button', { name: 'Load Deleted_Graph_Old' });

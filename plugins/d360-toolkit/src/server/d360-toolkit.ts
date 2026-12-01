@@ -728,7 +728,64 @@ function parseDataGraphNode(raw: unknown, lookupCandidates: Set<string>): DataGr
   };
 }
 
-function parseDataGraphsMetadata(raw: unknown, targetDataspace: string): DataGraphSummary[] {
+interface DataGraphSObjectTypeMap {
+  bySpaceAndName: Map<string, DataGraphType>;
+  byName: Map<string, DataGraphType>;
+}
+
+function parseDataGraphSObjectTypes(raw: unknown): DataGraphSObjectTypeMap {
+  const bySpaceAndName = new Map<string, DataGraphType>();
+  const byName = new Map<string, DataGraphType>();
+  if (!raw || typeof raw !== 'object') return { bySpaceAndName, byName };
+  const records = (raw as Record<string, unknown>).records;
+  if (!Array.isArray(records)) return { bySpaceAndName, byName };
+
+  for (const item of records) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const apiName = String(rec.DataGraphApiName ?? rec.Name ?? '').trim();
+    const rawType = typeof rec.DataGraphType === 'string' ? rec.DataGraphType.trim().toUpperCase() : '';
+    if (!apiName || !rawType) continue;
+    const graphType: DataGraphType =
+      rawType === 'REALTIME' || rawType === 'REAL_TIME' || rawType === 'REAL-TIME'
+        ? 'real-time'
+        : 'standard';
+    const nameKey = apiName.toLowerCase();
+    const dsObj = rec.DataSpace && typeof rec.DataSpace === 'object' ? (rec.DataSpace as Record<string, unknown>) : null;
+    const dsName = String(dsObj?.Name ?? '').trim().toLowerCase();
+    if (dsName) {
+      bySpaceAndName.set(`${dsName}::${nameKey}`, graphType);
+    }
+    if (!byName.has(nameKey)) {
+      byName.set(nameKey, graphType);
+    }
+  }
+  return { bySpaceAndName, byName };
+}
+
+function resolveAuthoritativeDataGraphType(
+  sobjectTypes: DataGraphSObjectTypeMap | undefined,
+  dataspace: string,
+  apiName: string,
+  entityName: string
+): DataGraphType | undefined {
+  if (!sobjectTypes) return undefined;
+  const dsKey = dataspace.trim().toLowerCase();
+  const apiKey = apiName.trim().toLowerCase();
+  const entityKey = entityName.trim().toLowerCase();
+  return (
+    sobjectTypes.bySpaceAndName.get(`${dsKey}::${apiKey}`) ??
+    sobjectTypes.bySpaceAndName.get(`${dsKey}::${entityKey}`) ??
+    sobjectTypes.byName.get(apiKey) ??
+    sobjectTypes.byName.get(entityKey)
+  );
+}
+
+function parseDataGraphsMetadata(
+  raw: unknown,
+  targetDataspace: string,
+  sobjectTypes?: DataGraphSObjectTypeMap
+): DataGraphSummary[] {
   const rec = (raw ?? {}) as Record<string, unknown>;
   const list = Array.isArray(raw)
     ? raw
@@ -762,14 +819,18 @@ function parseDataGraphsMetadata(raw: unknown, targetDataspace: string): DataGra
     if (lookupCandidates.size === 0 && primaryObjectName !== 'Unknown__dlm') {
       lookupCandidates.add(`${primaryObjectName}.ssot__Id__c`);
     }
+    const resolvedSpace = declaredSpace || targetDataspace;
+    const type =
+      resolveAuthoritativeDataGraphType(sobjectTypes, resolvedSpace, apiName, entityName) ??
+      detectDataGraphType(g);
 
     graphs.push({
       apiName,
       entityName,
       label: String(g.label ?? g.displayName ?? apiName),
-      type: detectDataGraphType(g),
+      type,
       primaryObjectName,
-      dataspace: declaredSpace || targetDataspace,
+      dataspace: resolvedSpace,
       status: String(g.status ?? 'Ready'),
       lastRefreshedAt: typeof g.lastRefreshDate === 'string' ? g.lastRefreshDate : undefined,
       lookupCandidates: Array.from(lookupCandidates),
@@ -2050,14 +2111,31 @@ export class D360Toolkit {
     return { content, rowCount: allRows.length, truncated };
   }
 
+  private async fetchDataGraphSObjectTypes(orgKey: string, version: string): Promise<DataGraphSObjectTypeMap | undefined> {
+    const soql = 'SELECT DataGraphApiName, DataGraphType, DataSpace.Name FROM DataGraph';
+    try {
+      const res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/query?q=${encodeURIComponent(soql)}`
+      });
+      return parseDataGraphSObjectTypes(res.data);
+    } catch {
+      // Best-effort enrichment: fall back to metadata heuristics if DataGraph SObject is inaccessible.
+      return undefined;
+    }
+  }
+
   async listDataGraphs(orgKey: string, dataspace = DEFAULT_DATASPACE): Promise<DataGraphSummary[]> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
-    const res = await this.transport.request(orgKey, {
-      method: 'GET',
-      path: `/services/data/${version}/ssot/data-graphs/metadata?dataspace=${encodeURIComponent(ds)}`
-    });
-    return parseDataGraphsMetadata(res.data, ds);
+    const [res, sobjectTypes] = await Promise.all([
+      this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/ssot/data-graphs/metadata?dataspace=${encodeURIComponent(ds)}`
+      }),
+      this.fetchDataGraphSObjectTypes(orgKey, version)
+    ]);
+    return parseDataGraphsMetadata(res.data, ds, sobjectTypes);
   }
 
   private recordGraphHistorySafely(
