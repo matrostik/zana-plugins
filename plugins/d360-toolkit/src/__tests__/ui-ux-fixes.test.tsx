@@ -475,7 +475,7 @@ describe('D360 Toolkit UX improvements', () => {
     await waitFor(() =>
       expect(writeText).toHaveBeenCalledWith('Query error: SYNTAX_ERROR: Unexpected token near FROM')
     );
-    expect(copyErrBtn.textContent).toBe('Copied');
+    await waitFor(() => expect(copyErrBtn.textContent).toBe('Copied'));
 
     // 2. Top error banner also renders selectable text + Copy button
     fireEvent.click(screen.getByRole('button', { name: '+ Tab' }));
