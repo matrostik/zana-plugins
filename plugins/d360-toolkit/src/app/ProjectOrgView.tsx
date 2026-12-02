@@ -173,7 +173,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
   };
 
   return (
-    <div style={{ flex: 1, overflowY: 'auto', padding: '18px 22px', display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="d360-orgs-scroll">
       <ProjectScopeSummaryCard
         projectId={projectId}
         projectName={projectName}
@@ -184,16 +184,16 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
       />
 
       <div className="d360-card">
-        <div className="d360-row-between" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
+        <div className="d360-row-between" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
           <div>
             <strong>Salesforce CLI Orgs (Zero-OAuth-App Auth)</strong>
-            <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+            <div className="d360-meta-muted" style={{ marginTop: 2 }}>
               Uses <code>sf org login web</code> (no Connected App / ECA required). Session tokens stay strictly in
               server memory and call Connect REST APIs via native Node <code>fetch</code>, with automatic fallback to{' '}
               <code>sf api request rest</code>.
             </div>
             {cliStatus?.available && cliStatus.resolvedPath && (
-              <div style={{ fontSize: 11.5, opacity: 0.7, marginTop: 4 }}>
+              <div className="d360-meta-muted" style={{ fontSize: 11.5, marginTop: 4 }}>
                 CLI detected: <code>{cliStatus.resolvedPath}</code>
               </div>
             )}
@@ -248,14 +248,14 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
           <div className="d360-row-between" style={{ marginBottom: 10 }}>
             <div>
               <strong>Catalog &amp; Display Settings</strong>
-              <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+              <div className="d360-meta-muted" style={{ marginTop: 2 }}>
                 Control which Data 360 objects appear in Schema Explorer and SQL autocomplete.
               </div>
             </div>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
             {onToggleSystemObjects && (
-              <label style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+              <label className="d360-setting-row">
                 <input
                   type="checkbox"
                   checked={showSystemObjects}
@@ -264,7 +264,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
                 />
                 <span>
                   <strong>Show system objects</strong>
-                  <div style={{ fontSize: 11.5, opacity: 0.75, marginTop: 2 }}>
+                  <div className="d360-setting-desc">
                     Include Salesforce Data Cloud system-generated objects (such as <code>dg_*</code>,{' '}
                     <code>*_FRAGMENT*__dlm</code>, <code>*_DG_VALUE__dlm</code>, and <code>*_DG_ID__dlm</code>) in
                     Schema Explorer and SQL autocomplete. Hidden by default.
@@ -273,7 +273,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
               </label>
             )}
             {onToggleUnmappedDmos && (
-              <label style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+              <label className="d360-setting-row">
                 <input
                   type="checkbox"
                   checked={showUnmappedDmos}
@@ -282,7 +282,7 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
                 />
                 <span>
                   <strong>Show unmapped DMOs</strong>
-                  <div style={{ fontSize: 11.5, opacity: 0.75, marginTop: 2 }}>
+                  <div className="d360-setting-desc">
                     Include Data Model Objects that are not currently mapped in the active Data Space.
                   </div>
                 </span>
@@ -314,20 +314,20 @@ function ProjectScopeSummaryCard({
 }) {
   return (
     <div className="d360-card">
-      <div className="d360-row-between" style={{ marginBottom: 8, flexWrap: 'wrap' }}>
+      <div className="d360-row-between" style={{ flexWrap: 'wrap' }}>
         <div>
           <strong>Project Scope: {projectName}</strong>
-          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+          <div className="d360-meta-muted" style={{ marginTop: 2 }}>
             {projectPath ? `Root: ${projectPath}` : `Project ID: ${projectId}`} ·{' '}
             {detectedSfDefaultOrg
               ? `Detected .sf/config.json target-org: ${detectedSfDefaultOrg}`
               : 'No local .sf/config.json target-org detected'}
           </div>
           {activeOrgKey && (
-            <div style={{ fontSize: 12, marginTop: 4, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
-              <span>Active context:</span>
+            <div style={{ fontSize: 12, marginTop: 6, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="d360-meta-muted">Active context:</span>
               <code>{activeOrgKey}</code>
-              <span>›</span>
+              <span className="d360-crumb-sep">/</span>
               <span className={`d360-badge ${activeDataspace ? 'd360-badge-ds' : 'd360-badge-prod'}`}>
                 {activeDataspace ?? 'Select Data Space'}
               </span>
@@ -343,31 +343,21 @@ function ProjectScopeSummaryCard({
 function AgentToolsCard() {
   return (
     <div className="d360-card">
-      <div className="d360-row-between" style={{ marginBottom: 10 }}>
+      <div className="d360-row-between" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
         <div>
           <strong>Zana Agent MCP Tools &amp; <code>zcc d360</code> CLI</strong>
-          <div style={{ fontSize: 12, opacity: 0.75, marginTop: 2 }}>
+          <div className="d360-meta-muted" style={{ marginTop: 2 }}>
             All agent tools are strictly read-only, validate Data Space context first, and automatically resolve this
             project&apos;s active org &amp; Data Space.
           </div>
         </div>
         <span className="d360-badge d360-badge-rt">Read-Only · Data-Space-Aware</span>
       </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 10 }}>
+      <div className="d360-tool-grid">
         {AGENT_TOOLS.map((t) => (
-          <div
-            key={t.name}
-            style={{
-              background: 'var(--d360-bg-base)',
-              border: '1px solid var(--d360-border)',
-              borderRadius: 6,
-              padding: '9px 11px'
-            }}
-          >
-            <div style={{ fontFamily: 'var(--d360-mono)', fontSize: 12, fontWeight: 600, color: 'var(--d360-accent)' }}>
-              {t.name}
-            </div>
-            <div style={{ fontSize: 11.5, opacity: 0.8, marginTop: 4 }}>{t.desc}</div>
+          <div key={t.name} className="d360-tool-item">
+            <div className="d360-tool-name">{t.name}</div>
+            <div className="d360-tool-desc">{t.desc}</div>
           </div>
         ))}
       </div>
@@ -553,7 +543,7 @@ function DefaultDataspaceCell({
           </div>
         )}
         {rememberedSpace && (
-          <span style={{ fontSize: 10.5, opacity: 0.7 }}>
+          <span className="d360-meta-muted" style={{ fontSize: 11 }}>
             Project remembered: <code>{rememberedSpace}</code>
           </span>
         )}
@@ -607,7 +597,7 @@ function ProjectOrgRow({
     <tr>
       <td>
         <strong>{org.alias ?? org.username}</strong>
-        {org.alias && <div style={{ fontSize: 11, opacity: 0.7 }}>{org.username}</div>}
+        {org.alias && <div className="d360-meta-muted" style={{ fontSize: 11 }}>{org.username}</div>}
       </td>
       <OrgPrefsControls
         org={org}
@@ -715,7 +705,7 @@ function ProjectOrgsTable({
     );
   }
   return (
-    <table className="d360-table">
+    <table className="d360-table d360-org-table">
       <thead>
         <tr>
           <th>Alias / Username</th>

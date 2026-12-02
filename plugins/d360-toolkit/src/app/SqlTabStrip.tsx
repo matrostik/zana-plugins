@@ -139,58 +139,16 @@ function SqlTabRenameInput({ rename }: { rename: TabRenameBinding }) {
 function SqlTabActions({
   title,
   canClose,
-  canMoveLeft,
-  canMoveRight,
-  onMoveLeft,
-  onMoveRight,
   onStartRename,
   onClose
 }: {
   title: string;
   canClose: boolean;
-  canMoveLeft: boolean;
-  canMoveRight: boolean;
-  onMoveLeft: () => void;
-  onMoveRight: () => void;
   onStartRename: () => void;
   onClose: () => void;
 }) {
   return (
     <span className="d360-doc-tab-actions">
-      {canClose && (
-        <>
-          <button
-            type="button"
-            className="d360-doc-tab-btn"
-            disabled={!canMoveLeft}
-            aria-label={`Move ${title} left`}
-            title={`Move ${title} left`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveLeft();
-            }}
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M10 3.5L5.5 8L10 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            className="d360-doc-tab-btn"
-            disabled={!canMoveRight}
-            aria-label={`Move ${title} right`}
-            title={`Move ${title} right`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMoveRight();
-            }}
-          >
-            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M6 3.5L10.5 8L6 12.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        </>
-      )}
       <button
         type="button"
         className="d360-doc-tab-btn"
@@ -236,12 +194,8 @@ function SqlTabItem({
   isRunning,
   dropPlacement,
   canModifyOrder,
-  canMoveLeft,
-  canMoveRight,
   rename,
   onSelect,
-  onMoveLeft,
-  onMoveRight,
   onClose,
   onKeyDown,
   onDragStart,
@@ -255,12 +209,8 @@ function SqlTabItem({
   isRunning: boolean;
   dropPlacement: 'before' | 'after' | null;
   canModifyOrder: boolean;
-  canMoveLeft: boolean;
-  canMoveRight: boolean;
   rename: TabRenameBinding;
   onSelect: () => void;
-  onMoveLeft: () => void;
-  onMoveRight: () => void;
   onClose: () => void;
   onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => void;
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
@@ -309,10 +259,6 @@ function SqlTabItem({
         <SqlTabActions
           title={tab.title}
           canClose={canModifyOrder}
-          canMoveLeft={canMoveLeft}
-          canMoveRight={canMoveRight}
-          onMoveLeft={onMoveLeft}
-          onMoveRight={onMoveRight}
           onStartRename={rename.onStart}
           onClose={onClose}
         />
@@ -417,17 +363,11 @@ export function SqlTabStrip({
   const { renamingTabId, getRenameBinding } = useTabRename(onRenameTab);
   const drag = useTabDragReorder(tabs, onReorderTabs);
   const canModifyOrder = tabs.length > 1;
-  const tabIds = tabs.map((t) => t.id);
-
-  const moveTab = (tabId: string, offset: -1 | 1) => {
-    const nextOrder = moveTabIdByOffset(tabIds, tabId, offset);
-    if (nextOrder) onReorderTabs(nextOrder);
-  };
 
   return (
     <div className="d360-tab-strip">
       <div className="d360-doc-tabs" role="tablist" aria-label="SQL Query Tabs">
-        {tabs.map((tab, index) => {
+        {tabs.map((tab) => {
           const isRenaming = renamingTabId === tab.id;
           return (
             <SqlTabItem
@@ -438,12 +378,8 @@ export function SqlTabStrip({
               isRunning={runningTabIds.has(tab.id)}
               dropPlacement={drag.dropIndicator?.tabId === tab.id ? drag.dropIndicator.placement : null}
               canModifyOrder={canModifyOrder}
-              canMoveLeft={index > 0}
-              canMoveRight={index < tabs.length - 1}
               rename={getRenameBinding(tab)}
               onSelect={() => onSelectTab(tab.id)}
-              onMoveLeft={() => moveTab(tab.id, -1)}
-              onMoveRight={() => moveTab(tab.id, 1)}
               onClose={() => onCloseTab(tab.id)}
               onKeyDown={(e) => handleTabKeyboardAction(e, tabs, tab, isRenaming, onSelectTab, onReorderTabs)}
               onDragStart={(e) => drag.handleDragStart(e, tab, isRenaming)}

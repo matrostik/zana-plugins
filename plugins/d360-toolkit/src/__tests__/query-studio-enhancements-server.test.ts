@@ -248,4 +248,21 @@ describe('D360 Query Studio Enhancements (server & store)', () => {
       ['t-blank', 3]
     ]);
   });
+
+  it('rejects in-place edits to previously applied migration indices', () => {
+    const db = createMemoryPluginDb();
+    let capturedMigrations: readonly string[] = [];
+    const spyDb = {
+      ...db,
+      migrate(statements: readonly string[]) {
+        capturedMigrations = statements;
+        db.migrate(statements);
+      }
+    };
+    new WorkbenchStore(spyDb);
+
+    const mutated = [...capturedMigrations];
+    mutated[26] = `${mutated[26]} /* modified */`;
+    expect(() => db.migrate(mutated)).toThrow(/migration 26 does not match the recorded statement/);
+  });
 });
