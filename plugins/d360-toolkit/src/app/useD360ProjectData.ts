@@ -14,6 +14,12 @@ import {
 } from '../shared/types.ts';
 import { loadCatalogIncremental } from './loadCatalogIncremental.ts';
 import { loadProjectSession } from './projectSessionStore.ts';
+import {
+  activateSqlWorkbenchProject,
+  getProjectSqlResultWriteSeq,
+  hasPendingProjectSqlSessionSync,
+  hydrateProjectSqlResultsFromServer
+} from './sqlWorkbenchStateStore.ts';
 import { useProjectSessionSnapshot, type ProjectDataSnapshot } from './useProjectSessionSnapshot.ts';
 
 function toErrorMessage(err: unknown): string {
@@ -82,6 +88,9 @@ export function useD360ProjectData(
 
   const activeProjectIdRef = useRef(projectId);
   const projectGenRef = useRef(0);
+  if (projectId) {
+    activateSqlWorkbenchProject(projectId);
+  }
   if (activeProjectIdRef.current !== projectId) {
     activeProjectIdRef.current = projectId;
     projectGenRef.current += 1;
@@ -121,9 +130,19 @@ export function useD360ProjectData(
       const gen = expectedGen ?? projectGenRef.current;
       if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return null;
       const seq = ++wbSeqRef.current;
+      const writeSeqBefore = getProjectSqlResultWriteSeq(targetProjectId);
+      const hadPendingSync = hasPendingProjectSqlSessionSync(targetProjectId);
       try {
         const wb = await rpcCall<ProjectWorkbenchState>('workbench.load', { projectId: targetProjectId });
         if (!isProjectOpCurrent(targetProjectId, gen) || seq !== wbSeqRef.current) return null;
+        if (
+          wb.sqlSessionResults !== undefined &&
+          !hadPendingSync &&
+          !hasPendingProjectSqlSessionSync(targetProjectId) &&
+          getProjectSqlResultWriteSeq(targetProjectId) === writeSeqBefore
+        ) {
+          hydrateProjectSqlResultsFromServer(targetProjectId, wb.sqlSessionResults);
+        }
         updateDataForProject(targetProjectId, { workbench: wb });
         return wb;
       } catch (err) {

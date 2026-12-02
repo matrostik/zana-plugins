@@ -51,6 +51,7 @@ import {
 } from '../shared/types.ts';
 import type { SfTransport } from './sf-transport.ts';
 import { paginateSsotPages } from './ssot-pagination.ts';
+import { SqlResultsSessionStore } from './sql-results-session-store.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
 const MAX_SQL_COLUMNS_CACHE_ENTRIES = 50;
@@ -66,6 +67,7 @@ export interface ProjectInfo {
 export interface D360ToolkitDeps {
   transport: SfTransport;
   store: WorkbenchStore;
+  sqlResultsSession?: SqlResultsSessionStore;
   logger?: LoggerLike;
   defaultApiVersion?: () => string;
   retainGraphHistoryValues?: () => boolean;
@@ -900,6 +902,7 @@ interface CatalogScopeInfo {
 export class D360Toolkit {
   private readonly transport: SfTransport;
   private readonly store: WorkbenchStore;
+  private readonly sqlResultsSession: SqlResultsSessionStore;
   private readonly logger?: LoggerLike;
   private readonly defaultApiVersion: () => string;
   private readonly retainGraphHistoryValues: () => boolean;
@@ -921,6 +924,7 @@ export class D360Toolkit {
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
     this.store = deps.store;
+    this.sqlResultsSession = deps.sqlResultsSession ?? new SqlResultsSessionStore();
     this.logger = deps.logger;
     this.defaultApiVersion = deps.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
     this.retainGraphHistoryValues = deps.retainGraphHistoryValues ?? (() => false);
@@ -929,6 +933,10 @@ export class D360Toolkit {
     this.now = deps.now ?? (() => Date.now());
     this.dataspaceCacheTtlMs = deps.dataspaceCacheTtlMs ?? DATASPACE_CACHE_TTL_MS;
     this.apiVersionsWarmupTimeoutMs = deps.apiVersionsWarmupTimeoutMs ?? API_VERSIONS_WARMUP_TIMEOUT_MS;
+  }
+
+  getSqlResultsSession(): SqlResultsSessionStore {
+    return this.sqlResultsSession;
   }
 
   private recordOrgAliases(orgs: readonly SfOrgSummary[]): void {
@@ -1329,7 +1337,8 @@ export class D360Toolkit {
       history: this.store.listHistory(projectId),
       graphPresets: this.store.listGraphPresets(projectId),
       graphHistory: this.store.listGraphHistory(projectId, MAX_HISTORY_ENTRIES),
-      cliStatus: this.transport.getCliStatus?.()
+      cliStatus: this.transport.getCliStatus?.(),
+      sqlSessionResults: this.sqlResultsSession.getProjectSnapshot(projectId)
     };
   }
 

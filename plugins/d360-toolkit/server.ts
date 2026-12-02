@@ -5,6 +5,7 @@ import { registerCliAndTools } from './src/server/cli-and-tools.ts';
 import { D360Toolkit, type ProjectInfo } from './src/server/d360-toolkit.ts';
 import { registerRpcHandlers } from './src/server/rpc.ts';
 import { SfSessionTransport, type SfTransport } from './src/server/sf-transport.ts';
+import { SqlResultsSessionStore } from './src/server/sql-results-session-store.ts';
 import { WorkbenchStore } from './src/server/workbench-store.ts';
 
 export interface CreateD360PluginDeps {
@@ -85,7 +86,12 @@ function createProjectResolver(zcc: ZccPluginApi): (projectId: string) => Promis
 export default async function createPlugin(
   zcc: ZccPluginApi,
   deps: CreateD360PluginDeps = {}
-): Promise<{ toolkit: D360Toolkit; store: WorkbenchStore; transport: SfTransport }> {
+): Promise<{
+  toolkit: D360Toolkit;
+  store: WorkbenchStore;
+  transport: SfTransport;
+  sqlResultsSession: SqlResultsSessionStore;
+}> {
   const { getSfPath, getDefaultApiVersion, getRetainGraphHistoryValues } = await initializeSettings(zcc);
 
   const transport: SfTransport =
@@ -97,9 +103,11 @@ export default async function createPlugin(
     });
 
   const store = new WorkbenchStore(zcc.storage.database(), deps.now);
+  const sqlResultsSession = new SqlResultsSessionStore();
   const toolkit = new D360Toolkit({
     transport,
     store,
+    sqlResultsSession,
     logger: zcc.log,
     defaultApiVersion: getDefaultApiVersion,
     retainGraphHistoryValues: deps.retainGraphHistoryValues ?? getRetainGraphHistoryValues,
@@ -108,9 +116,12 @@ export default async function createPlugin(
     now: deps.now
   });
 
-  registerRpcHandlers(zcc, toolkit, store);
+  registerRpcHandlers(zcc, toolkit, store, sqlResultsSession);
   registerCliAndTools(zcc, toolkit);
-  zcc.onDispose(() => transport.clearSessionCache());
+  zcc.onDispose(() => {
+    transport.clearSessionCache();
+    sqlResultsSession.clearAll();
+  });
 
-  return { toolkit, store, transport };
+  return { toolkit, store, transport, sqlResultsSession };
 }
