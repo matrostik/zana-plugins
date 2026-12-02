@@ -115,7 +115,7 @@ ${r.stdout}`;/nonexistent flag|unknown flag|unexpected argument.*skip-connection
        SELECT
          rowid AS rid,
          ROW_NUMBER() OVER (
-           PARTITION BY project_id, dataspace
+           PARTITION BY project_id, COALESCE(NULLIF(TRIM(dataspace), ''), '${f}')
            ORDER BY updated_at ASC, rowid ASC
          ) - 1 AS pos
        FROM sql_tabs

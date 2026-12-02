@@ -1415,4 +1415,161 @@ describe('Query Studio enhancements', () => {
     });
     expect(cancelBtn.disabled).toBe(false);
   });
+
+  it('reconciles late sql.submit acceptance after unmount and immediate remount so polling resumes', async () => {
+    const submitDeferred = createDeferred<SqlExecutionResult>();
+    let statusCalls = 0;
+    setupDefaultRpc((method) => {
+      if (method === 'sql.submit') return submitDeferred.promise;
+      if (method === 'sql.status') {
+        statusCalls += 1;
+        return {
+          queryId: 'q-remount-1',
+          status: 'FINISHED',
+          columns: [{ name: 'val', type: 'TEXT' }],
+          rows: [['remounted-row']],
+          returnedRowCount: 1,
+          totalRowCount: 1,
+          offset: 0,
+          hasMore: false,
+          latencyMs: 10,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: []
+        } satisfies SqlExecutionResult;
+      }
+      return undefined;
+    });
+
+    const firstMount = render(<D360ProjectTab />);
+    expect(await screen.findByText('Query 1.sql')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('sql.submit', expect.anything()));
+
+    // Unmount and immediately remount BEFORE sql.submit resolves.
+    firstMount.unmount();
+    render(<D360ProjectTab />);
+    expect(await screen.findByText('Query 1.sql')).toBeTruthy();
+
+    await act(async () => {
+      submitDeferred.resolve({
+        queryId: 'q-remount-1',
+        status: 'RUNNING',
+        columns: [],
+        rows: [],
+        returnedRowCount: 0,
+        totalRowCount: null,
+        offset: 0,
+        hasMore: false,
+        latencyMs: 8,
+        dataspace: 'default',
+        transportMode: 'native-fetch',
+        warnings: []
+      });
+      await Promise.resolve();
+    });
+
+    // Newly mounted instance must pick up the accepted queryId, poll sql.status, and render rows.
+    await waitFor(() => expect(statusCalls).toBeGreaterThanOrEqual(1), { timeout: 2000 });
+    expect(await screen.findByText('remounted-row')).toBeTruthy();
+  });
+
+  it('cancels an active PENDING/RUNNING query when Mod-Enter starts a replacement run and disables pagination during replacement submit', async () => {
+    const secondSubmitDeferred = createDeferred<SqlExecutionResult>();
+    let submitCount = 0;
+    const cancelledQueryIds: string[] = [];
+    let rowsCalls = 0;
+
+    setupDefaultRpc((method, args) => {
+      if (method === 'sql.submit') {
+        submitCount += 1;
+        if (submitCount === 1) {
+          return {
+            queryId: 'q-polling-1',
+            status: 'RUNNING',
+            columns: [],
+            rows: [],
+            returnedRowCount: 0,
+            totalRowCount: null,
+            offset: 0,
+            hasMore: false,
+            latencyMs: 8,
+            dataspace: 'default',
+            transportMode: 'native-fetch',
+            warnings: []
+          } satisfies SqlExecutionResult;
+        }
+        if (submitCount === 2) {
+          return {
+            queryId: 'q-paged-2',
+            status: 'FINISHED',
+            columns: [{ name: 'val', type: 'TEXT' }],
+            rows: [['page-1-row']],
+            returnedRowCount: 1,
+            totalRowCount: 2,
+            offset: 0,
+            hasMore: true,
+            latencyMs: 8,
+            dataspace: 'default',
+            transportMode: 'native-fetch',
+            warnings: []
+          } satisfies SqlExecutionResult;
+        }
+        return secondSubmitDeferred.promise;
+      }
+      if (method === 'sql.cancel') {
+        cancelledQueryIds.push(String(args?.queryId ?? ''));
+        return { cancelled: true };
+      }
+      if (method === 'sql.rows') {
+        rowsCalls += 1;
+        return {
+          queryId: 'q-paged-2',
+          status: 'FINISHED',
+          columns: [{ name: 'val', type: 'TEXT' }],
+          rows: [['page-2-row']],
+          returnedRowCount: 1,
+          totalRowCount: 2,
+          offset: 100,
+          hasMore: false,
+          latencyMs: 8,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: []
+        } satisfies SqlExecutionResult;
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText('Query 1.sql')).toBeTruthy();
+
+    // 1. Start q-polling-1 (RUNNING), then trigger Mod-Enter (keyDown on SQL Editor) to start run #2.
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByText('q-polling-1')).toBeTruthy());
+
+    const editor = screen.getByLabelText('SQL Editor');
+    fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
+
+    await waitFor(() => expect(cancelledQueryIds).toContain('q-polling-1'));
+    expect(await screen.findByText('page-1-row')).toBeTruthy();
+
+    // 2. Start replacement run #3 (in flight) over the finished paged result.
+    fireEvent.keyDown(editor, { key: 'Enter', metaKey: true });
+    const nextBtn = screen.getByRole('button', { name: /Next/i }) as HTMLButtonElement;
+    const prevBtn = screen.getByRole('button', { name: /Prev/i }) as HTMLButtonElement;
+    expect(nextBtn.disabled).toBe(true);
+    expect(prevBtn.disabled).toBe(true);
+
+    // Rejecting replacement submit must unstick running=false and re-enable Next without spurious sql.rows.
+    await act(async () => {
+      secondSubmitDeferred.reject(new Error('Submit failed'));
+      await Promise.resolve();
+    });
+
+    expect(await screen.findByText('Submit failed')).toBeTruthy();
+    expect(rowsCalls).toBe(0);
+    expect(nextBtn.disabled).toBe(false);
+  });
 });

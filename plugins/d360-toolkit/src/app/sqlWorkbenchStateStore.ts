@@ -55,6 +55,22 @@ export function editorCacheKey(contextKey: string | undefined, tabId: string): s
 const workbenchStore = new Map<string, SqlWorkbenchViewState>();
 const editorStateStore = new Map<string, CachedEditorTabState>();
 
+type TabResultAcceptedListener = (stateKey: string, tabId: string, entry: SqlTabExecutionState) => void;
+const tabResultAcceptedListeners = new Set<TabResultAcceptedListener>();
+
+export function subscribeTabResultAccepted(listener: TabResultAcceptedListener): () => void {
+  tabResultAcceptedListeners.add(listener);
+  return () => {
+    tabResultAcceptedListeners.delete(listener);
+  };
+}
+
+export function emitTabResultAccepted(stateKey: string, tabId: string, entry: SqlTabExecutionState): void {
+  for (const listener of tabResultAcceptedListeners) {
+    listener(stateKey, tabId, entry);
+  }
+}
+
 export function loadSqlWorkbenchState(key: string): SqlWorkbenchViewState | undefined {
   if (!key) return undefined;
   const existing = workbenchStore.get(key);

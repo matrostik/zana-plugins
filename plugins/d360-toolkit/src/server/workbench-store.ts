@@ -149,7 +149,7 @@ const MIGRATIONS: readonly string[] = [
        SELECT
          rowid AS rid,
          ROW_NUMBER() OVER (
-           PARTITION BY project_id, dataspace
+           PARTITION BY project_id, COALESCE(NULLIF(TRIM(dataspace), ''), '${DEFAULT_DATASPACE}')
            ORDER BY updated_at ASC, rowid ASC
          ) - 1 AS pos
        FROM sql_tabs

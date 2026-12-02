@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { UI_SQL_PAGE_SIZE, type SqlExecutionResult } from '../shared/types.ts';
 import {
   createDefaultSqlWorkbenchViewState,
+  emitTabResultAccepted,
   loadSqlWorkbenchState,
   saveSqlWorkbenchState,
+  subscribeTabResultAccepted,
   type SqlTabExecutionState,
   type SqlWorkbenchViewState
 } from './sqlWorkbenchStateStore.ts';
@@ -73,6 +75,7 @@ function saveAcceptedResultToSessionStore(
       [tabId]: entry
     }
   });
+  emitTabResultAccepted(stateKey, tabId, entry);
 }
 
 function removeTabResultFromSessionStore(
@@ -155,6 +158,25 @@ export function useSqlWorkbenchSession(params: {
     if (committed.ownerKey !== workbenchStateKey) return;
     saveSqlWorkbenchState(committed.ownerKey, committed.state);
   }, [workbenchStateKey, committed]);
+
+  useEffect(() => {
+    return subscribeTabResultAccepted((stateKey, tabId, entry) => {
+      if (committedRef.current.ownerKey !== stateKey) return;
+      setCommitted((prev) => {
+        if (prev.ownerKey !== stateKey) return prev;
+        return {
+          ...prev,
+          state: {
+            ...prev.state,
+            tabResults: {
+              ...prev.state.tabResults,
+              [tabId]: entry
+            }
+          }
+        };
+      });
+    });
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -524,6 +546,21 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
       const submitDs = dataspace;
       const contextTabKey = `${runStateKey}::${targetTabId}`;
 
+      const prevExec = committedRef.current.state.tabResults[targetTabId];
+      if (
+        prevExec?.running &&
+        !prevExec.submitting &&
+        prevExec.result?.queryId &&
+        (prevExec.result.status === 'PENDING' || prevExec.result.status === 'RUNNING')
+      ) {
+        cancelQueryBestEffort(
+          rpcCall,
+          prevExec.orgKey ?? submitOrg,
+          prevExec.result.queryId,
+          prevExec.result.dataspace || prevExec.dataspace || submitDs
+        );
+      }
+
       engine.deletedTabKeys.delete(contextTabKey);
       engine.clearTabPollTimer(targetTabId);
       const submitEpoch = engine.nextTabEpoch(contextTabKey);
@@ -614,6 +651,8 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
   const fetchPage = useCallback(
     async (targetTabId: string | undefined, result: SqlExecutionResult | null, nextOffset: number) => {
       if (!orgKey || !targetTabId || !result?.queryId || nextOffset < 0 || closingTabs.has(targetTabId)) return;
+      const currentExec = committedRef.current.state.tabResults[targetTabId];
+      if (currentExec?.running || currentExec?.submitting) return;
       const pinnedDataspace = result.dataspace || dataspace;
       const expectedQueryId = result.queryId;
       const expectedStateKey = workbenchStateKey;

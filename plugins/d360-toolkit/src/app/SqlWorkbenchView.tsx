@@ -874,14 +874,14 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <button
                   className="d360-btn d360-btn-sm"
-                  disabled={!result || pageOffset === 0}
+                  disabled={!result || running || submitting || pageOffset === 0}
                   onClick={() => void handlePage(Math.max(0, pageOffset - UI_SQL_PAGE_SIZE))}
                 >
                   ◀ Prev
                 </button>
                 <button
                   className="d360-btn d360-btn-sm"
-                  disabled={!result || !result.hasMore}
+                  disabled={!result || running || submitting || !result.hasMore}
                   onClick={() => void handlePage(pageOffset + UI_SQL_PAGE_SIZE)}
                 >
                   Next ▶

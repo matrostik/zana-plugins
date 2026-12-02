@@ -221,4 +221,31 @@ describe('D360 Query Studio Enhancements (server & store)', () => {
     expect(reordered.map((t) => t.id)).toEqual([added.id, 'legacy-space', 'legacy-empty']);
     expect(reordered.map((t) => t.position)).toEqual([0, 1, 2]);
   });
+
+  it('backfills sql_tabs positions grouping blank/whitespace dataspace rows with default', () => {
+    const db = createMemoryPluginDb();
+    const prePositionDb = {
+      ...db,
+      migrate(statements: readonly string[]) {
+        const posIdx = statements.findIndex((s) => s.includes('ADD COLUMN position'));
+        db.migrate(statements.slice(0, posIdx));
+      }
+    };
+    new WorkbenchStore(prePositionDb);
+    db.runScript(`
+      INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, updated_at) VALUES
+        ('t-def-1', 'p1', 'default', 'Def1', 'SELECT 1', 10),
+        ('t-def-2', 'p1', 'default', 'Def2', 'SELECT 2', 30),
+        ('t-blank', 'p1', '  ', 'Blank', 'SELECT 3', 40),
+        ('t-empty', 'p1', '', 'Empty', 'SELECT 4', 20);
+    `);
+    const store = new WorkbenchStore(db);
+    const tabs = store.listTabs('p1', 'default');
+    expect(tabs.map((t) => [t.id, t.position])).toEqual([
+      ['t-def-1', 0],
+      ['t-empty', 1],
+      ['t-def-2', 2],
+      ['t-blank', 3]
+    ]);
+  });
 });
