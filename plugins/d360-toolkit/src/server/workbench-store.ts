@@ -140,7 +140,22 @@ const MIGRATIONS: readonly string[] = [
   // API version auto-discovery: orgs without an explicit pin follow the org's latest supported version.
   // Rows that differ from the legacy default (v65.0) were deliberately chosen, so keep them pinned.
   `ALTER TABLE org_prefs ADD COLUMN api_version_set INTEGER NOT NULL DEFAULT 0`,
-  `UPDATE org_prefs SET api_version_set = 1 WHERE api_version <> 'v65.0'`
+  `UPDATE org_prefs SET api_version_set = 1 WHERE api_version <> 'v65.0'`,
+  // Explicit query tab ordering so users can reorder tabs and editing a tab never shifts its position.
+  `ALTER TABLE sql_tabs ADD COLUMN position INTEGER NOT NULL DEFAULT 0`,
+  `UPDATE sql_tabs
+     SET position = ranked.pos
+     FROM (
+       SELECT
+         rowid AS rid,
+         ROW_NUMBER() OVER (
+           PARTITION BY project_id, COALESCE(NULLIF(TRIM(dataspace), ''), '${DEFAULT_DATASPACE}')
+           ORDER BY updated_at ASC, rowid ASC
+         ) - 1 AS pos
+       FROM sql_tabs
+     ) AS ranked
+     WHERE sql_tabs.rowid = ranked.rid`,
+  `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project_ds_pos ON sql_tabs(project_id, dataspace, position ASC, updated_at ASC)`
 ];
 
 const ORG_PREFS_COLUMNS =
@@ -502,7 +517,7 @@ export class WorkbenchStore {
   listTabs(projectId: string, dataspace?: string | null, options: { prefix?: string } = {}): SqlTabRecord[] {
     const rows = this.db
       .prepare(
-        'SELECT id, project_id, dataspace, title, sql, updated_at FROM sql_tabs WHERE project_id = ? ORDER BY updated_at ASC'
+        'SELECT id, project_id, dataspace, title, sql, position, updated_at FROM sql_tabs WHERE project_id = ? ORDER BY position ASC, updated_at ASC'
       )
       .all(projectId) as Array<{
       id: string;
@@ -510,6 +525,7 @@ export class WorkbenchStore {
       dataspace: string;
       title: string;
       sql: string;
+      position: number;
       updated_at: number;
     }>;
 
@@ -519,6 +535,7 @@ export class WorkbenchStore {
       dataspace: r.dataspace?.trim() || DEFAULT_DATASPACE,
       title: r.title,
       sql: r.sql,
+      position: r.position,
       updatedAt: r.updated_at
     }));
 
@@ -550,28 +567,73 @@ export class WorkbenchStore {
     const title = input.title.trim() || 'Untitled.sql';
     const existing = trimmedId
       ? (this.db
-          .prepare('SELECT project_id, dataspace FROM sql_tabs WHERE id = ?')
-          .get(id) as { project_id: string; dataspace: string } | undefined)
+          .prepare('SELECT project_id, dataspace, position FROM sql_tabs WHERE id = ?')
+          .get(id) as { project_id: string; dataspace: string; position: number } | undefined)
       : undefined;
     const dataspace =
       explicitDataspace ??
       (existing && existing.project_id === input.projectId
         ? existing.dataspace?.trim() || DEFAULT_DATASPACE
         : DEFAULT_DATASPACE);
+    const existingDataspace = existing?.dataspace?.trim() || DEFAULT_DATASPACE;
+    const keepExistingPosition =
+      Boolean(existing && existing.project_id === input.projectId && existingDataspace === dataspace);
+    const nextPosition = keepExistingPosition
+      ? existing!.position
+      : ((this.db
+          .prepare(
+            "SELECT COALESCE(MAX(position) + 1, 0) AS next_pos FROM sql_tabs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ?"
+          )
+          .get(input.projectId, DEFAULT_DATASPACE, dataspace) as { next_pos: number } | undefined)?.next_pos ?? 0);
     const { changes } = this.db
       .prepare(
-        `INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, position, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            dataspace = COALESCE(?, sql_tabs.dataspace),
            title = excluded.title,
            sql = excluded.sql,
+           position = excluded.position,
            updated_at = excluded.updated_at
          WHERE sql_tabs.project_id = excluded.project_id`
       )
-      .run(id, input.projectId, dataspace, title, input.sql, updatedAt, explicitDataspace);
+      .run(id, input.projectId, dataspace, title, input.sql, nextPosition, updatedAt, explicitDataspace);
     if (changes === 0) throw new Error('This record belongs to another project.');
-    return { id, projectId: input.projectId, dataspace, title, sql: input.sql, updatedAt };
+    return { id, projectId: input.projectId, dataspace, title, sql: input.sql, position: nextPosition, updatedAt };
+  }
+
+  reorderTabs(projectId: string, dataspace: string, tabIds: readonly string[]): SqlTabRecord[] {
+    const cleanDs = dataspace.trim() || DEFAULT_DATASPACE;
+    return this.db.transaction(() => {
+      const existingRows = this.db
+        .prepare(
+          "SELECT id FROM sql_tabs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ? ORDER BY position ASC, updated_at ASC"
+        )
+        .all(projectId, DEFAULT_DATASPACE, cleanDs) as Array<{ id: string }>;
+      const validIds = new Set(existingRows.map((r) => r.id));
+      const ordered: string[] = [];
+      const seen = new Set<string>();
+      for (const rawId of tabIds) {
+        const id = rawId.trim();
+        if (id && validIds.has(id) && !seen.has(id)) {
+          seen.add(id);
+          ordered.push(id);
+        }
+      }
+      for (const row of existingRows) {
+        if (!seen.has(row.id)) {
+          seen.add(row.id);
+          ordered.push(row.id);
+        }
+      }
+      const updateStmt = this.db.prepare(
+        "UPDATE sql_tabs SET position = ? WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ? AND id = ?"
+      );
+      ordered.forEach((tabId, index) => {
+        updateStmt.run(index, projectId, DEFAULT_DATASPACE, cleanDs, tabId);
+      });
+      return this.listTabs(projectId);
+    });
   }
 
   deleteTab(projectId: string, tabId: string): void {

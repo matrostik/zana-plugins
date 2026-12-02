@@ -9,11 +9,12 @@ import {
   type DataSpaceInfo,
   type DataspacePhase,
   type ProjectWorkbenchState,
-  type SchemaCatalog,
   type SfCliStatus,
   type SfOrgSummary
 } from '../shared/types.ts';
 import { loadCatalogIncremental } from './loadCatalogIncremental.ts';
+import { loadProjectSession } from './projectSessionStore.ts';
+import { useProjectSessionSnapshot, type ProjectDataSnapshot } from './useProjectSessionSnapshot.ts';
 
 function toErrorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -29,11 +30,17 @@ function findMatchingSpace(spaces: readonly DataSpaceInfo[], candidate?: string 
   return spaces.find((s) => sameSpace(s.name, candidate)) ?? null;
 }
 
-interface DataSpacesLoadState {
-  orgKey: string | null;
-  status: 'idle' | 'loading' | 'loaded' | 'error';
-  items: DataSpaceInfo[];
-  error: string | null;
+function deriveScopeKey(snapshot: ProjectDataSnapshot): string {
+  const orgKey = snapshot.workbench?.binding.orgKey ?? null;
+  if (!orgKey || snapshot.workbench?.cliStatus?.available === false) return '';
+  if (snapshot.unverifiedOverride && snapshot.unverifiedOverride.orgKey === orgKey) {
+    return `${orgKey}::${snapshot.unverifiedOverride.dataspace}`;
+  }
+  if (snapshot.dataspacesState.orgKey === orgKey && snapshot.dataspacesState.status === 'loaded') {
+    const matched = findMatchingSpace(snapshot.dataspacesState.items, snapshot.workbench?.binding.dataspace);
+    if (matched) return `${orgKey}::${matched.name}`;
+  }
+  return '';
 }
 
 const IDLE_CATALOG_PROGRESS: CatalogLoadProgress = {
@@ -46,106 +53,170 @@ export function useD360ProjectData(
   projectId: string,
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>
 ) {
-  const [workbench, setWorkbench] = useState<ProjectWorkbenchState | null>(null);
-  const [orgs, setOrgs] = useState<SfOrgSummary[]>([]);
+  const {
+    isSynced,
+    data: snapshot,
+    dataRef: committedRef,
+    updateData,
+    updateDataForProject
+  } = useProjectSessionSnapshot(projectId);
+  const {
+    workbench,
+    orgs,
+    dataspacesState,
+    unverifiedOverride,
+    catalogState,
+    graphsState,
+    showUnmappedDmos,
+    schemaSearch,
+    schemaKindFilter,
+    expandedSchemaObj
+  } = snapshot;
+
   const [orgsLoading, setOrgsLoading] = useState(false);
-  const [dataspacesState, setDataspacesState] = useState<DataSpacesLoadState>({
-    orgKey: null,
-    status: 'idle',
-    items: [],
-    error: null
-  });
-  const [unverifiedOverride, setUnverifiedOverride] = useState<{ orgKey: string; dataspace: string } | null>(null);
-  const [catalogState, setCatalogState] = useState<{ scopeKey: string; data: SchemaCatalog | null }>({
-    scopeKey: '',
-    data: null
-  });
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [catalogProgress, setCatalogProgress] = useState<CatalogLoadProgress>(IDLE_CATALOG_PROGRESS);
-  const [showUnmappedDmos, setShowUnmappedDmos] = useState(false);
-  const [schemaSearch, setSchemaSearch] = useState('');
-  const [schemaKindFilter, setSchemaKindFilter] = useState<'all' | D360ObjectKind>('all');
-  const [expandedSchemaObj, setExpandedSchemaObj] = useState<string | null>(null);
-  const [graphsState, setGraphsState] = useState<{ scopeKey: string; items: DataGraphSummary[] }>({
-    scopeKey: '',
-    items: []
-  });
   const [graphsLoading, setGraphsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [contextNotice, setContextNotice] = useState<string | null>(null);
+
+  const activeProjectIdRef = useRef(projectId);
+  const projectGenRef = useRef(0);
+  if (activeProjectIdRef.current !== projectId) {
+    activeProjectIdRef.current = projectId;
+    projectGenRef.current += 1;
+  }
 
   const wbSeqRef = useRef(0);
   const orgsSeqRef = useRef(0);
   const dsSeqRef = useRef(0);
   const catalogSeqRef = useRef(0);
   const graphsSeqRef = useRef(0);
-  const lastOrgRef = useRef<string | null>(null);
-  const lastReadyScopeRef = useRef<string>('');
+  const lastOrgRef = useRef<string | null>(workbench?.binding.orgKey ?? null);
+  const lastReadyScopeRef = useRef<string>(deriveScopeKey(snapshot));
+  const lastOwnerProjectRef = useRef<string>(projectId);
 
-  const loadWorkbench = useCallback(async (): Promise<ProjectWorkbenchState | null> => {
-    if (!projectId) return null;
-    const seq = ++wbSeqRef.current;
-    try {
-      const wb = await rpcCall<ProjectWorkbenchState>('workbench.load', { projectId });
-      if (seq === wbSeqRef.current) setWorkbench(wb);
-      return wb;
-    } catch (err) {
-      if (seq === wbSeqRef.current) setError(toErrorMessage(err));
-      return null;
-    }
-  }, [projectId, rpcCall]);
+  const isProjectOpCurrent = useCallback(
+    (targetProjectId: string, gen: number): boolean =>
+      activeProjectIdRef.current === targetProjectId &&
+      projectGenRef.current === gen &&
+      committedRef.current.ownerProjectId === targetProjectId,
+    [committedRef]
+  );
 
-  const loadOrgs = useCallback(async () => {
-    if (!projectId) return;
-    const seq = ++orgsSeqRef.current;
-    setOrgsLoading(true);
-    try {
-      const list = await rpcCall<SfOrgSummary[]>('orgs.list', { projectId });
-      if (seq === orgsSeqRef.current) setOrgs(list);
-    } catch (err) {
-      if (seq === orgsSeqRef.current) setError(toErrorMessage(err));
-    } finally {
-      if (seq === orgsSeqRef.current) setOrgsLoading(false);
-    }
-  }, [projectId, rpcCall]);
+  const setShowUnmappedDmos = useCallback((next: boolean) => updateData({ showUnmappedDmos: next }), [updateData]);
+  const setSchemaSearch = useCallback((next: string) => updateData({ schemaSearch: next }), [updateData]);
+  const setSchemaKindFilter = useCallback(
+    (next: 'all' | D360ObjectKind) => updateData({ schemaKindFilter: next }),
+    [updateData]
+  );
+  const setExpandedSchemaObj = useCallback(
+    (next: string | null) => updateData({ expandedSchemaObj: next }),
+    [updateData]
+  );
+
+  const loadWorkbench = useCallback(
+    async (expectedGen?: number): Promise<ProjectWorkbenchState | null> => {
+      const targetProjectId = projectId;
+      const gen = expectedGen ?? projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return null;
+      const seq = ++wbSeqRef.current;
+      try {
+        const wb = await rpcCall<ProjectWorkbenchState>('workbench.load', { projectId: targetProjectId });
+        if (!isProjectOpCurrent(targetProjectId, gen) || seq !== wbSeqRef.current) return null;
+        updateDataForProject(targetProjectId, { workbench: wb });
+        return wb;
+      } catch (err) {
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === wbSeqRef.current) {
+          setError(toErrorMessage(err));
+        }
+        return null;
+      }
+    },
+    [projectId, rpcCall, isProjectOpCurrent, updateDataForProject]
+  );
+
+  const loadOrgs = useCallback(
+    async (expectedGen?: number, options: { background?: boolean } = {}) => {
+      const targetProjectId = projectId;
+      const gen = expectedGen ?? projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
+      const seq = ++orgsSeqRef.current;
+      if (!options.background) setOrgsLoading(true);
+      try {
+        const list = await rpcCall<SfOrgSummary[]>('orgs.list', { projectId: targetProjectId });
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
+          updateDataForProject(targetProjectId, { orgs: list, orgsLoaded: true });
+        }
+      } catch (err) {
+        if (!options.background && isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
+          setError(toErrorMessage(err));
+        }
+      } finally {
+        if (!options.background && isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
+          setOrgsLoading(false);
+        }
+      }
+    },
+    [projectId, rpcCall, isProjectOpCurrent, updateDataForProject]
+  );
 
   const rescanOrgs = useCallback(async () => {
-    if (!projectId) return;
+    const targetProjectId = projectId;
+    const gen = projectGenRef.current;
+    if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
     setError(null);
-    const wb = await loadWorkbench();
+    const wb = await loadWorkbench(gen);
+    if (!isProjectOpCurrent(targetProjectId, gen)) return;
     if (wb?.cliStatus?.available === false) {
       orgsSeqRef.current++;
-      setOrgs([]);
+      updateDataForProject(targetProjectId, { orgs: [], orgsLoaded: false });
       setOrgsLoading(false);
       return;
     }
-    await loadOrgs();
-  }, [projectId, loadWorkbench, loadOrgs]);
+    await loadOrgs(gen);
+  }, [projectId, isProjectOpCurrent, loadWorkbench, loadOrgs, updateDataForProject]);
+
+  // Reset transient UI indicators and align scope trackers once a project switch commits.
+  useEffect(() => {
+    if (!isSynced) return;
+    if (lastOwnerProjectRef.current !== projectId) {
+      lastOwnerProjectRef.current = projectId;
+      lastOrgRef.current = committedRef.current.data.workbench?.binding.orgKey ?? null;
+      lastReadyScopeRef.current = deriveScopeKey(committedRef.current.data);
+      setOrgsLoading(false);
+      setCatalogLoading(false);
+      setCatalogProgress(IDLE_CATALOG_PROGRESS);
+      setGraphsLoading(false);
+      setError(null);
+      setContextNotice(null);
+    }
+  }, [isSynced, projectId, committedRef]);
 
   useEffect(() => {
-    if (!projectId) return;
-    setSchemaSearch('');
-    setSchemaKindFilter('all');
-    setExpandedSchemaObj(null);
-    lastOrgRef.current = null;
-    lastReadyScopeRef.current = '';
+    if (!projectId || !isSynced) return;
+    const targetProjectId = projectId;
+    const gen = projectGenRef.current;
+    const hasCachedOrgs = Boolean(
+      loadProjectSession(targetProjectId)?.orgsLoaded || committedRef.current.data.orgsLoaded
+    );
     let cancelled = false;
-    void loadWorkbench().then((wb) => {
-      if (cancelled) return;
+    void loadWorkbench(gen).then((wb) => {
+      if (cancelled || !isProjectOpCurrent(targetProjectId, gen)) return;
       if (wb?.cliStatus?.available === false) {
         orgsSeqRef.current++;
-        setOrgs([]);
+        updateDataForProject(targetProjectId, { orgs: [], orgsLoaded: false });
         setOrgsLoading(false);
         return;
       }
-      void loadOrgs();
+      void loadOrgs(gen, { background: hasCachedOrgs });
     });
     return () => {
       cancelled = true;
       wbSeqRef.current++;
       orgsSeqRef.current++;
     };
-  }, [projectId, loadWorkbench, loadOrgs]);
+  }, [projectId, isSynced, isProjectOpCurrent, loadWorkbench, loadOrgs, updateDataForProject, committedRef]);
 
   const cliStatus: SfCliStatus | null = workbench?.cliStatus ?? null;
   const cliUnavailable = cliStatus?.available === false;
@@ -197,90 +268,113 @@ export function useD360ProjectData(
 
   // Keep Schema Explorer search/filter across view switches; reset only when org or Data Space changes.
   useEffect(() => {
+    if (!isSynced) return;
     if (lastOrgRef.current && activeOrgKey !== lastOrgRef.current) {
-      setSchemaSearch('');
-      setSchemaKindFilter('all');
-      setExpandedSchemaObj(null);
+      updateData({ schemaSearch: '', schemaKindFilter: 'all', expandedSchemaObj: null });
       lastReadyScopeRef.current = '';
     }
     lastOrgRef.current = activeOrgKey;
-  }, [activeOrgKey]);
+  }, [isSynced, activeOrgKey, updateData]);
 
   useEffect(() => {
-    if (!activeScopeKey) return;
+    if (!isSynced || !activeScopeKey) return;
     if (lastReadyScopeRef.current && lastReadyScopeRef.current !== activeScopeKey) {
-      setSchemaSearch('');
-      setSchemaKindFilter('all');
-      setExpandedSchemaObj(null);
+      updateData({ schemaSearch: '', schemaKindFilter: 'all', expandedSchemaObj: null });
     }
     lastReadyScopeRef.current = activeScopeKey;
-  }, [activeScopeKey]);
+  }, [isSynced, activeScopeKey, updateData]);
 
   const bindProject = useCallback(
     async (nextOrg: string | null, nextDs?: string | null, notice?: string): Promise<boolean> => {
-      if (!projectId) return false;
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return false;
       setError(null);
       if (nextOrg !== activeOrgKey || nextDs) {
-        setUnverifiedOverride((prev) => (prev && prev.orgKey === nextOrg && nextDs === prev.dataspace ? prev : null));
+        updateDataForProject(targetProjectId, (prev) => ({
+          ...prev,
+          unverifiedOverride:
+            prev.unverifiedOverride &&
+            prev.unverifiedOverride.orgKey === nextOrg &&
+            nextDs === prev.unverifiedOverride.dataspace
+              ? prev.unverifiedOverride
+              : null
+        }));
       }
       try {
-        const args: Record<string, unknown> = { projectId, orgKey: nextOrg };
+        const args: Record<string, unknown> = { projectId: targetProjectId, orgKey: nextOrg };
         if (nextDs !== undefined) {
           args.dataspace = nextDs;
         }
         await rpcCall('orgs.bindProject', args);
-        await loadWorkbench();
+        if (!isProjectOpCurrent(targetProjectId, gen)) return false;
+        await loadWorkbench(gen);
+        if (!isProjectOpCurrent(targetProjectId, gen)) return false;
         if (notice) setContextNotice(notice);
         return true;
       } catch (err) {
-        setError(toErrorMessage(err));
+        if (isProjectOpCurrent(targetProjectId, gen)) {
+          setError(toErrorMessage(err));
+        }
         return false;
       }
     },
-    [projectId, activeOrgKey, rpcCall, loadWorkbench]
+    [projectId, activeOrgKey, rpcCall, isProjectOpCurrent, loadWorkbench, updateDataForProject]
   );
 
   const continueWithUnverifiedDataspace = useCallback(
     async (rawName: string) => {
-      if (!projectId || !activeOrgKey) return;
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      if (!targetProjectId || !activeOrgKey || !isProjectOpCurrent(targetProjectId, gen)) return;
       const clean = rawName.trim();
       if (!clean) {
         setError('Enter a Data Space API name to continue.');
         return;
       }
       setError(null);
-      setUnverifiedOverride({ orgKey: activeOrgKey, dataspace: clean });
+      updateDataForProject(targetProjectId, { unverifiedOverride: { orgKey: activeOrgKey, dataspace: clean } });
       try {
-        await rpcCall('orgs.bindProject', { projectId, orgKey: activeOrgKey, dataspace: clean });
-        await loadWorkbench();
+        await rpcCall('orgs.bindProject', { projectId: targetProjectId, orgKey: activeOrgKey, dataspace: clean });
+        if (!isProjectOpCurrent(targetProjectId, gen)) return;
+        await loadWorkbench(gen);
+        if (!isProjectOpCurrent(targetProjectId, gen)) return;
         setContextNotice(`Continuing with unverified Data Space "${clean}".`);
       } catch (err) {
-        setError(toErrorMessage(err));
+        if (isProjectOpCurrent(targetProjectId, gen)) {
+          setError(toErrorMessage(err));
+        }
       }
     },
-    [projectId, activeOrgKey, rpcCall, loadWorkbench]
+    [projectId, activeOrgKey, rpcCall, isProjectOpCurrent, loadWorkbench, updateDataForProject]
   );
 
   const activeOrgInfoRef = useRef(activeOrgInfo);
   activeOrgInfoRef.current = activeOrgInfo;
   const activeDataspaceInfoRef = useRef(resolvedVerifiedSpace);
   activeDataspaceInfoRef.current = resolvedVerifiedSpace;
-  const workbenchRef = useRef(workbench);
-  workbenchRef.current = workbench;
   const bindProjectRef = useRef(bindProject);
   bindProjectRef.current = bindProject;
 
   const loadDataspaces = useCallback(
-    async (orgKey: string, refresh: boolean) => {
+    async (orgKey: string, refresh: boolean, options: { background?: boolean } = {}) => {
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
       const seq = ++dsSeqRef.current;
-      setUnverifiedOverride((prev) => (prev && prev.orgKey === orgKey ? null : prev));
-      setDataspacesState({ orgKey, status: 'loading', items: [], error: null });
+      if (!options.background) {
+        updateDataForProject(targetProjectId, (prev) => ({
+          ...prev,
+          unverifiedOverride: prev.unverifiedOverride?.orgKey === orgKey ? null : prev.unverifiedOverride,
+          dataspacesState: { orgKey, status: 'loading', items: [], error: null }
+        }));
+      }
       try {
         const list = await rpcCall<DataSpaceInfo[]>('dataspaces.list', { orgKey, refresh });
-        if (seq !== dsSeqRef.current) return;
-        setDataspacesState({ orgKey, status: 'loaded', items: list, error: null });
+        if (!isProjectOpCurrent(targetProjectId, gen) || seq !== dsSeqRef.current) return;
+        updateDataForProject(targetProjectId, { dataspacesState: { orgKey, status: 'loaded', items: list, error: null } });
 
-        const currentBinding = workbenchRef.current?.binding;
+        const currentBinding = committedRef.current.data.workbench?.binding;
         const currentBoundDs = currentBinding?.orgKey === orgKey ? currentBinding.dataspace : null;
         if (findMatchingSpace(list, currentBoundDs)) {
           return;
@@ -295,37 +389,46 @@ export function useD360ProjectData(
           findMatchingSpace(list, explicitOrgDefault) ??
           (list.length === 1 ? list[0] : null);
 
-        if (autoPick) {
+        if (autoPick && isProjectOpCurrent(targetProjectId, gen)) {
           void bindProjectRef.current(orgKey, autoPick.name);
         }
       } catch (err) {
-        if (seq !== dsSeqRef.current) return;
+        if (!isProjectOpCurrent(targetProjectId, gen) || seq !== dsSeqRef.current) return;
+        if (options.background) return;
         const msg = toErrorMessage(err);
-        setDataspacesState({ orgKey, status: 'error', items: [], error: msg });
+        updateDataForProject(targetProjectId, { dataspacesState: { orgKey, status: 'error', items: [], error: msg } });
         setError(msg);
       }
     },
-    [rpcCall]
+    [projectId, rpcCall, isProjectOpCurrent, updateDataForProject, committedRef]
   );
 
-  // Step 1: Always discover org-level Data Spaces FIRST when the active org changes.
+  // Step 1: Discover org-level Data Spaces (rendering cached spaces immediately and revalidating in background).
   useEffect(() => {
+    if (!isSynced) return;
     if (!activeOrgKey || cliUnavailable) {
       dsSeqRef.current++;
-      setUnverifiedOverride(null);
-      setDataspacesState({ orgKey: null, status: 'idle', items: [], error: null });
+      updateData({
+        unverifiedOverride: null,
+        dataspacesState: { orgKey: null, status: 'idle', items: [], error: null }
+      });
       return () => {
         dsSeqRef.current++;
       };
     }
-    void loadDataspaces(activeOrgKey, false);
+    const cachedDs = committedRef.current.data.dataspacesState;
+    const hasCached = cachedDs.orgKey === activeOrgKey && cachedDs.status === 'loaded';
+    void loadDataspaces(activeOrgKey, false, { background: hasCached });
     return () => {
       dsSeqRef.current++;
     };
-  }, [activeOrgKey, cliUnavailable, loadDataspaces]);
+  }, [isSynced, activeOrgKey, cliUnavailable, loadDataspaces, updateData, committedRef]);
 
   const loadCatalog = useCallback(
     async (orgKey: string, ds: string, refresh: boolean, includeUnmapped: boolean) => {
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
       const seq = ++catalogSeqRef.current;
       const scopeKey = `${orgKey}::${ds}`;
       setCatalogLoading(true);
@@ -338,27 +441,38 @@ export function useD360ProjectData(
           refresh,
           includeUnmappedDmos: includeUnmapped,
           rpcCall,
-          isCurrent: () => seq === catalogSeqRef.current,
+          isCurrent: () => isProjectOpCurrent(targetProjectId, gen) && seq === catalogSeqRef.current,
           onUpdate: (nextCatalog, progress) => {
-            if (seq !== catalogSeqRef.current) return;
-            setCatalogState({ scopeKey, data: nextCatalog });
+            if (!isProjectOpCurrent(targetProjectId, gen) || seq !== catalogSeqRef.current) return;
+            updateDataForProject(targetProjectId, {
+              catalogState: {
+                scopeKey,
+                data: nextCatalog,
+                includesUnmappedDmos: Boolean(nextCatalog.includesUnmappedDmos),
+                complete: !progress.loading && !progress.partial
+              }
+            });
             setCatalogProgress(progress);
           }
         });
       } catch (err) {
-        if (seq === catalogSeqRef.current) setError(toErrorMessage(err));
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === catalogSeqRef.current) {
+          setError(toErrorMessage(err));
+        }
       } finally {
-        if (seq === catalogSeqRef.current) {
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === catalogSeqRef.current) {
           setCatalogLoading(false);
           setCatalogProgress((prev) => ({ ...prev, loading: false, pendingLabels: [] }));
         }
       }
     },
-    [rpcCall]
+    [projectId, rpcCall, isProjectOpCurrent, updateDataForProject]
   );
 
   const describeCatalogObject = useCallback(
     async (objectName: string): Promise<D360ObjectSummary | null> => {
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
       if (!activeOrgKey || !activeDataspace || dataspacePhase !== 'ready') return null;
       const scopeKey = `${activeOrgKey}::${activeDataspace}`;
       try {
@@ -367,73 +481,109 @@ export function useD360ProjectData(
           dataspace: activeDataspace,
           objectName
         });
-        if (!described || !described.name) return null;
-        setCatalogState((prev) => {
-          if (prev.scopeKey !== scopeKey || !prev.data) return prev;
+        if (!described || !described.name || !isProjectOpCurrent(targetProjectId, gen)) return null;
+        updateDataForProject(targetProjectId, (prev) => {
+          if (prev.catalogState.scopeKey !== scopeKey || !prev.catalogState.data) return prev;
           return {
-            scopeKey,
-            data: {
-              ...prev.data,
-              objects: mergeCatalogObjects(prev.data.objects, [described])
+            ...prev,
+            catalogState: {
+              ...prev.catalogState,
+              data: {
+                ...prev.catalogState.data,
+                objects: mergeCatalogObjects(prev.catalogState.data.objects, [described])
+              }
             }
           };
         });
         return described;
       } catch {
-        // Non-fatal: full metadata section may still populate fields or object may have none.
         return null;
       }
     },
-    [activeOrgKey, activeDataspace, dataspacePhase, rpcCall]
+    [projectId, activeOrgKey, activeDataspace, dataspacePhase, rpcCall, isProjectOpCurrent, updateDataForProject]
   );
 
   const loadGraphs = useCallback(
     async (orgKey: string, ds: string) => {
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
       const seq = ++graphsSeqRef.current;
       const scopeKey = `${orgKey}::${ds}`;
       setGraphsLoading(true);
       try {
         const res = await rpcCall<DataGraphSummary[]>('graphs.list', { orgKey, dataspace: ds });
-        if (seq === graphsSeqRef.current) {
-          setGraphsState({ scopeKey, items: res });
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === graphsSeqRef.current) {
+          updateDataForProject(targetProjectId, { graphsState: { scopeKey, items: res, loaded: true } });
         }
       } catch (err) {
-        if (seq === graphsSeqRef.current) setError(toErrorMessage(err));
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === graphsSeqRef.current) {
+          setError(toErrorMessage(err));
+        }
       } finally {
-        if (seq === graphsSeqRef.current) setGraphsLoading(false);
+        if (isProjectOpCurrent(targetProjectId, gen) && seq === graphsSeqRef.current) {
+          setGraphsLoading(false);
+        }
       }
     },
-    [rpcCall]
+    [projectId, rpcCall, isProjectOpCurrent, updateDataForProject]
   );
 
-  // Step 2: Only load Data Graphs AFTER Data Space context is ready.
+  // Step 2: Load Data Graphs AFTER Data Space context is ready (reusing cached graphs on revisit).
   useEffect(() => {
+    if (!isSynced) return;
     if (!activeOrgKey || cliUnavailable || dataspacePhase !== 'ready' || !activeDataspace) {
       graphsSeqRef.current++;
-      setGraphsState({ scopeKey: '', items: [] });
+      updateData({ graphsState: { scopeKey: '', items: [], loaded: false } });
       setGraphsLoading(false);
+      return;
+    }
+    const scopeKey = `${activeOrgKey}::${activeDataspace}`;
+    const cachedGraphs = committedRef.current.data.graphsState;
+    if (cachedGraphs.scopeKey === scopeKey && cachedGraphs.loaded) {
       return;
     }
     void loadGraphs(activeOrgKey, activeDataspace);
     return () => {
       graphsSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, dataspacePhase, cliUnavailable, loadGraphs]);
+  }, [isSynced, activeOrgKey, activeDataspace, dataspacePhase, cliUnavailable, loadGraphs, updateData, committedRef]);
 
-  // Step 2: Only load Schema Catalog AFTER Data Space context is ready.
+  // Step 2: Load Schema Catalog AFTER Data Space context is ready (reusing cached catalog on revisit).
   useEffect(() => {
+    if (!isSynced) return;
     if (!activeOrgKey || cliUnavailable || dataspacePhase !== 'ready' || !activeDataspace) {
       catalogSeqRef.current++;
-      setCatalogState({ scopeKey: '', data: null });
+      updateData({ catalogState: { scopeKey: '', data: null, includesUnmappedDmos: false, complete: false } });
       setCatalogLoading(false);
       setCatalogProgress(IDLE_CATALOG_PROGRESS);
+      return;
+    }
+    const scopeKey = `${activeOrgKey}::${activeDataspace}`;
+    const cachedCatalog = committedRef.current.data.catalogState;
+    if (
+      cachedCatalog.scopeKey === scopeKey &&
+      cachedCatalog.data &&
+      cachedCatalog.complete &&
+      (!showUnmappedDmos || cachedCatalog.includesUnmappedDmos)
+    ) {
       return;
     }
     void loadCatalog(activeOrgKey, activeDataspace, false, showUnmappedDmos);
     return () => {
       catalogSeqRef.current++;
     };
-  }, [activeOrgKey, activeDataspace, dataspacePhase, showUnmappedDmos, cliUnavailable, loadCatalog]);
+  }, [
+    isSynced,
+    activeOrgKey,
+    activeDataspace,
+    dataspacePhase,
+    showUnmappedDmos,
+    cliUnavailable,
+    loadCatalog,
+    updateData,
+    committedRef
+  ]);
 
   const switchDataspace = useCallback(
     async (nextDs: string, notice?: string): Promise<boolean> => {

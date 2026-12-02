@@ -1,6 +1,8 @@
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'd360-toolkit:layout:sidebar-width';
 export const EDITOR_HEIGHT_STORAGE_KEY = 'd360-toolkit:layout:editor-height-pct';
 export const SHOW_SYSTEM_OBJECTS_STORAGE_KEY = 'd360-toolkit:show-system-objects';
+export const D360_OBJECT_DRAG_MIME = 'application/x-d360-object';
+export const D360_TAB_DRAG_MIME = 'application/x-d360-tab';
 export const DEFAULT_SIDEBAR_WIDTH = 280;
 export const MIN_SIDEBAR_WIDTH = 200;
 export const MAX_SIDEBAR_WIDTH = 600;
@@ -8,6 +10,60 @@ export const DEFAULT_EDITOR_HEIGHT_PCT = 42;
 export const MIN_EDITOR_HEIGHT_PCT = 15;
 export const MAX_EDITOR_HEIGHT_PCT = 85;
 export const MIN_SPLIT_PANE_PX = 120;
+
+export function applyTabOrder<T extends { id: string }>(
+  tabs: readonly T[],
+  orderedIds?: readonly string[]
+): T[] {
+  if (!orderedIds || orderedIds.length === 0 || tabs.length <= 1) {
+    return [...tabs];
+  }
+  const byId = new Map(tabs.map((t) => [t.id, t]));
+  const result: T[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedIds) {
+    const match = byId.get(id);
+    if (match && !seen.has(id)) {
+      seen.add(id);
+      result.push(match);
+    }
+  }
+  for (const tab of tabs) {
+    if (!seen.has(tab.id)) {
+      result.push(tab);
+    }
+  }
+  return result;
+}
+
+export function reorderTabIds(
+  ids: readonly string[],
+  draggedId: string,
+  targetId: string,
+  placement: 'before' | 'after'
+): string[] | null {
+  if (!draggedId || !targetId || draggedId === targetId) return null;
+  const fromIdx = ids.indexOf(draggedId);
+  const targetIdx = ids.indexOf(targetId);
+  if (fromIdx === -1 || targetIdx === -1) return null;
+  const remaining = ids.filter((id) => id !== draggedId);
+  const nextTargetIdx = remaining.indexOf(targetId);
+  const insertIdx = placement === 'after' ? nextTargetIdx + 1 : nextTargetIdx;
+  remaining.splice(insertIdx, 0, draggedId);
+  if (remaining.every((id, idx) => id === ids[idx])) return null;
+  return remaining;
+}
+
+export function moveTabIdByOffset(ids: readonly string[], tabId: string, offset: -1 | 1): string[] | null {
+  const fromIdx = ids.indexOf(tabId);
+  if (fromIdx === -1) return null;
+  const toIdx = fromIdx + offset;
+  if (toIdx < 0 || toIdx >= ids.length) return null;
+  const next = [...ids];
+  const [moved] = next.splice(fromIdx, 1);
+  next.splice(toIdx, 0, moved);
+  return next;
+}
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

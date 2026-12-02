@@ -238,6 +238,24 @@ function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore):
     return { deleted: true };
   });
 
+  zcc.rpc.method('workbench.reorderTabs', (args) => {
+    const p = asRecord(args);
+    if (!Array.isArray(p.tabIds)) {
+      throw new Error('Invalid tabIds: expected an array of tab ID strings.');
+    }
+    const tabIds = p.tabIds.map((entry, idx) => {
+      if (typeof entry !== 'string' || !entry.trim()) {
+        throw new Error(`Invalid tabIds[${idx}]: expected a non-empty string.`);
+      }
+      return entry.trim();
+    });
+    return store.reorderTabs(
+      requireString(p, 'projectId'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      tabIds
+    );
+  });
+
   zcc.rpc.method('workbench.saveQuery', (args) => {
     const p = asRecord(args);
     return store.saveQuery({

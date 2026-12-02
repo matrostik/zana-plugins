@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { buildStarterSql, isSystemD360Object } from '../shared/d360-utils.ts';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { buildPreviewSql, buildStarterSql, isSystemD360Object } from '../shared/d360-utils.ts';
 import {
   DEFAULT_DATASPACE,
   SCHEMA_GROUP_PAGE_SIZE,
@@ -10,16 +10,25 @@ import {
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
-  type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
-import { SqlResultsTable } from './SqlResultsTable.tsx';
 import { ResizeHandle } from './ResizeHandle.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { SqlEditor } from './SqlEditor.tsx';
+import { SqlResultsTable } from './SqlResultsTable.tsx';
+import { SqlTabStrip } from './SqlTabStrip.tsx';
 import {
+  deleteCachedEditorState,
+  editorCacheKey,
+  sqlWorkbenchStateKey,
+  type SqlTabExecutionState
+} from './sqlWorkbenchStateStore.ts';
+import { useSqlQueryExecution, useSqlWorkbenchSession } from './useSqlQueryController.ts';
+import {
+  applyTabOrder,
   clampNumber,
   copyTextToClipboard,
+  D360_OBJECT_DRAG_MIME,
   DEFAULT_EDITOR_HEIGHT_PCT,
   DEFAULT_SIDEBAR_WIDTH,
   MAX_EDITOR_HEIGHT_PCT,
@@ -64,7 +73,6 @@ export interface SqlWorkbenchViewProps {
   onError: (msg: string | null) => void;
 }
 
-const POLL_DELAY_MS = 450;
 const FALLBACK_SPLIT_HEIGHT_PX = 500;
 const DEFAULT_DRAWER_WIDTH = 300;
 const MIN_DRAWER_WIDTH = 220;
@@ -145,15 +153,18 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     [tabs, dataspace]
   );
 
+  const spaceKey = `${projectId}::${dataspace}`;
   const [localStarterTabs, setLocalStarterTabs] = useState<Record<string, SqlTabRecord>>({});
   const [titleByTab, setTitleByTab] = useState<Record<string, string>>({});
+  const [optimisticTabOrderBySpace, setOptimisticTabOrderBySpace] = useState<Record<string, string[]>>({});
   const titleByTabRef = useRef(titleByTab);
   titleByTabRef.current = titleByTab;
 
   const effectiveTabs = useMemo(() => {
     const base = spaceTabs.length > 0 ? spaceTabs : localStarterTabs[dataspace] ? [localStarterTabs[dataspace]] : [];
-    return base.map((t) => (titleByTab[t.id] ? { ...t, title: titleByTab[t.id] } : t));
-  }, [spaceTabs, localStarterTabs, dataspace, titleByTab]);
+    const ordered = applyTabOrder(base, optimisticTabOrderBySpace[spaceKey]);
+    return ordered.map((t) => (titleByTab[t.id] ? { ...t, title: titleByTab[t.id] } : t));
+  }, [spaceTabs, localStarterTabs, dataspace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
 
   const spaceSavedQueries = useMemo(
     () => savedQueries.filter((q) => (q.dataspace || DEFAULT_DATASPACE) === dataspace),
@@ -165,45 +176,111 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     [history, dataspace]
   );
 
-  const [activeTabId, setActiveTabId] = useState<string>(effectiveTabs[0]?.id ?? '');
-  const [draftByTab, setDraftByTab] = useState<Record<string, string>>({});
-  const draftByTabRef = useRef(draftByTab);
-  draftByTabRef.current = draftByTab;
-  const [insertRequest, setInsertRequest] = useState<{ seq: number; text: string } | null>(null);
-  const [drawer, setDrawer] = useState<'none' | 'saved' | 'history'>('none');
-  const [showAllSpaces, setShowAllSpaces] = useState(false);
-  const [saveTitle, setSaveTitle] = useState('');
-
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<SqlExecutionResult | null>(null);
-  const [pageOffset, setPageOffset] = useState(0);
-  const [exporting, setExporting] = useState(false);
-
-  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimers = useRef(new Map<string, { timer: ReturnType<typeof setTimeout>; save: () => void }>()).current;
   const pendingSaves = useRef(new Map<string, Promise<void>>()).current;
+  const reorderSeqBySpace = useRef(new Map<string, number>()).current;
+  const pendingReorderBySpace = useRef(new Map<string, Promise<void>>()).current;
   const closingTabs = useRef(new Set<string>()).current;
   const ensuringSpaces = useRef(new Set<string>()).current;
   const pendingSqlLoadRef = useRef<{ dataspace: string; sql: string } | null>(null);
+  const stopAllPollsRef = useRef<() => void>(() => {});
 
-  const contextKey = `${orgKey ?? ''}::${dataspace}`;
-  const activeContextRef = useRef(contextKey);
-  activeContextRef.current = contextKey;
-
-  // Reset active SQL results and polling whenever org or Data Space changes.
-  const prevContextRef = useRef(contextKey);
-  useEffect(() => {
-    if (prevContextRef.current !== contextKey) {
-      prevContextRef.current = contextKey;
-      if (pollTimerRef.current) {
-        clearTimeout(pollTimerRef.current);
-        pollTimerRef.current = null;
-      }
-      setRunning(false);
-      setResult(null);
-      setPageOffset(0);
+  const flushPendingSaves = useCallback(() => {
+    const entries = Array.from(saveTimers.values());
+    saveTimers.clear();
+    for (const { timer, save } of entries) {
+      clearTimeout(timer);
+      save();
     }
-  }, [contextKey]);
+  }, [saveTimers]);
+
+  const workbenchStateKey = sqlWorkbenchStateKey(projectId, orgKey, dataspace);
+  const { isSynced, session, committedRef, updateSession } = useSqlWorkbenchSession({
+    workbenchStateKey,
+    fallbackTabId: effectiveTabs[0]?.id ?? '',
+    onBeforeContextSwitch: () => {
+      flushPendingSaves();
+      stopAllPollsRef.current();
+    },
+    onUnmount: () => {
+      flushPendingSaves();
+      stopAllPollsRef.current();
+    }
+  });
+
+  const { activeTabId, draftByTab, tabResults, drawer, showAllSpaces } = session;
+
+  const setActiveTabId = useCallback(
+    (nextId: string) => {
+      updateSession((prev) => (prev.activeTabId === nextId ? prev : { ...prev, activeTabId: nextId }));
+    },
+    [updateSession]
+  );
+
+  const setDraftByTab = useCallback(
+    (updater: (prev: Record<string, string>) => Record<string, string>) => {
+      updateSession((prev) => {
+        const nextDrafts = updater(prev.draftByTab);
+        return nextDrafts === prev.draftByTab ? prev : { ...prev, draftByTab: nextDrafts };
+      });
+    },
+    [updateSession]
+  );
+
+  const setDrawer = useCallback(
+    (nextDrawer: 'none' | 'saved' | 'history') => {
+      updateSession((prev) => (prev.drawer === nextDrawer ? prev : { ...prev, drawer: nextDrawer }));
+    },
+    [updateSession]
+  );
+
+  const setShowAllSpaces = useCallback(
+    (nextShow: boolean) => {
+      updateSession((prev) => (prev.showAllSpaces === nextShow ? prev : { ...prev, showAllSpaces: nextShow }));
+    },
+    [updateSession]
+  );
+
+  const updateTabResult = useCallback(
+    (tabId: string, updater: (prev: SqlTabExecutionState | undefined) => SqlTabExecutionState | null) => {
+      updateSession((prev) => {
+        const nextEntry = updater(prev.tabResults[tabId]);
+        if (nextEntry === null) {
+          if (!(tabId in prev.tabResults)) return prev;
+          const next = { ...prev.tabResults };
+          delete next[tabId];
+          return { ...prev, tabResults: next };
+        }
+        return { ...prev, tabResults: { ...prev.tabResults, [tabId]: nextEntry } };
+      });
+    },
+    [updateSession]
+  );
+
+  const queryExec = useSqlQueryExecution({
+    workbenchStateKey,
+    isSynced,
+    projectId,
+    orgKey,
+    dataspace,
+    tabResults,
+    committedRef,
+    updateTabResult,
+    closingTabs,
+    rpcCall,
+    onWorkbenchChanged,
+    onError
+  });
+  stopAllPollsRef.current = queryExec.stopAllPolls;
+
+  const [insertRequest, setInsertRequest] = useState<{ seq: number; text: string } | null>(null);
+  const [saveTitle, setSaveTitle] = useState('');
+  const [exporting, setExporting] = useState(false);
+
+  // Drag-and-drop state for dragging Schema Explorer objects onto the SQL editor.
+  const [draggingObjectName, setDraggingObjectName] = useState<string | null>(null);
+  const [editorDropActive, setEditorDropActive] = useState(false);
+  const editorDragDepthRef = useRef(0);
 
   // Clear optimistic title overrides once the server workbench catches up.
   useEffect(() => {
@@ -220,9 +297,23 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     });
   }, [spaceTabs]);
 
+  // Clear optimistic tab order once server tabs reflect the persisted order.
+  useEffect(() => {
+    setOptimisticTabOrderBySpace((prev) => {
+      const override = prev[spaceKey];
+      if (!override) return prev;
+      const serverIds = spaceTabs.map((t) => t.id);
+      if (override.length === serverIds.length && override.every((id, idx) => id === serverIds[idx])) {
+        const next = { ...prev };
+        delete next[spaceKey];
+        return next;
+      }
+      return prev;
+    });
+  }, [spaceTabs, spaceKey]);
+
   // Ensure each visited Data Space has at least one persisted SQL tab with a space-aware starter query.
   useEffect(() => {
-    const spaceKey = `${projectId}::${dataspace}`;
     if (spaceTabs.length > 0) {
       ensuringSpaces.delete(spaceKey);
       setLocalStarterTabs((prev) => {
@@ -271,24 +362,46 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     return () => {
       cancelled = true;
     };
-  }, [projectId, orgKey, dataspace, dataspacePrefix, catalog, tabs.length, spaceTabs.length, rpcCall, onWorkbenchChanged, onError, ensuringSpaces]);
+  }, [
+    projectId,
+    orgKey,
+    dataspace,
+    spaceKey,
+    effectiveDataspacePrefix,
+    visibleCatalog,
+    catalog,
+    tabs.length,
+    spaceTabs.length,
+    rpcCall,
+    setActiveTabId,
+    onWorkbenchChanged,
+    onError,
+    ensuringSpaces
+  ]);
 
+  // Only reset activeTabId once restored state has synced and the stored activeTabId no longer exists.
   useEffect(() => {
-    if (!effectiveTabs.some((t) => t.id === activeTabId)) {
-      setActiveTabId(effectiveTabs[0]?.id ?? '');
+    if (isSynced && effectiveTabs.length > 0 && !effectiveTabs.some((t) => t.id === activeTabId)) {
+      setActiveTabId(effectiveTabs[0].id);
     }
-  }, [effectiveTabs, activeTabId]);
-
-  useEffect(() => {
-    return () => {
-      if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-      for (const { timer } of saveTimers.values()) clearTimeout(timer);
-      saveTimers.clear();
-    };
-  }, [saveTimers]);
+  }, [isSynced, effectiveTabs, activeTabId, setActiveTabId]);
 
   const activeTab = effectiveTabs.find((t) => t.id === activeTabId) ?? effectiveTabs[0];
   const currentSql = activeTab ? (draftByTab[activeTab.id] ?? activeTab.sql) : '';
+
+  const activeTabExec = activeTab ? tabResults[activeTab.id] : undefined;
+  const running = Boolean(activeTabExec?.running);
+  const submitting = Boolean(activeTabExec?.submitting);
+  const result = activeTabExec?.result ?? null;
+  const pageOffset = activeTabExec?.pageOffset ?? 0;
+
+  const runningTabIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const [tabId, entry] of Object.entries(tabResults)) {
+      if (entry.running) ids.add(tabId);
+    }
+    return ids;
+  }, [tabResults]);
 
   const enqueueTabSave = (id: string, title: string, sql: string, tabDataspace: string) => {
     const save = (pendingSaves.get(id) ?? Promise.resolve())
@@ -335,7 +448,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
       saveTimers.delete(tab.id);
     }
 
-    const latestSql = draftByTabRef.current[tab.id] ?? tab.sql;
+    const latestSql = committedRef.current.state.draftByTab[tab.id] ?? tab.sql;
     const tabDataspace = tab.dataspace || dataspace;
 
     setTitleByTab((prev) => ({ ...prev, [tab.id]: trimmed }));
@@ -344,6 +457,50 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     );
 
     await enqueueTabSave(tab.id, trimmed, latestSql, tabDataspace);
+  };
+
+  const handleReorderTabs = (nextTabIds: string[]) => {
+    if (nextTabIds.length <= 1) return Promise.resolve();
+    const targetSpace = dataspace;
+    const targetSpaceKey = `${projectId}::${targetSpace}`;
+    const seq = (reorderSeqBySpace.get(targetSpaceKey) ?? 0) + 1;
+    reorderSeqBySpace.set(targetSpaceKey, seq);
+    setOptimisticTabOrderBySpace((prev) => ({ ...prev, [targetSpaceKey]: nextTabIds }));
+
+    const prevChain = pendingReorderBySpace.get(targetSpaceKey) ?? Promise.resolve();
+    const task = prevChain
+      .catch(() => {})
+      .then(async () => {
+        try {
+          await rpcCall('workbench.reorderTabs', {
+            projectId,
+            dataspace: targetSpace,
+            tabIds: nextTabIds
+          });
+          if (reorderSeqBySpace.get(targetSpaceKey) === seq) {
+            onWorkbenchChanged();
+          }
+        } catch (err) {
+          if (reorderSeqBySpace.get(targetSpaceKey) === seq) {
+            setOptimisticTabOrderBySpace((prev) => {
+              if (!prev[targetSpaceKey]) return prev;
+              const next = { ...prev };
+              delete next[targetSpaceKey];
+              return next;
+            });
+            // Refresh from server so rollback reflects any earlier reorder that already succeeded.
+            onWorkbenchChanged();
+            onError(err instanceof Error ? err.message : String(err));
+          }
+        }
+      })
+      .finally(() => {
+        if (pendingReorderBySpace.get(targetSpaceKey) === task) {
+          pendingReorderBySpace.delete(targetSpaceKey);
+        }
+      });
+    pendingReorderBySpace.set(targetSpaceKey, task);
+    return task;
   };
 
   // Apply deferred SQL load after a cross-space Saved Query / History switch finishes landing on the target space.
@@ -392,107 +549,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     setEditorHeightPct((prev) => clampNumber(prev + deltaPct, minPct, maxPct));
   };
 
-  const pollQueryStatus = async (targetOrg: string, queryId: string, ds: string) => {
-    const expectedContext = `${targetOrg}::${ds}`;
-    try {
-      const st = await rpcCall<SqlExecutionResult>('sql.status', {
-        orgKey: targetOrg,
-        queryId,
-        dataspace: ds
-      });
-      if (activeContextRef.current !== expectedContext) return;
-      if (st.status === 'PENDING' || st.status === 'RUNNING') {
-        setResult(st);
-        pollTimerRef.current = setTimeout(() => void pollQueryStatus(targetOrg, queryId, ds), POLL_DELAY_MS);
-        return;
-      }
-      if (st.status === 'FINISHED' && st.rows.length === 0 && (st.totalRowCount ?? 1) > 0) {
-        const page = await rpcCall<SqlExecutionResult>('sql.rows', {
-          orgKey: targetOrg,
-          queryId,
-          offset: 0,
-          limit: UI_SQL_PAGE_SIZE,
-          dataspace: ds
-        });
-        if (activeContextRef.current !== expectedContext) return;
-        setResult(page);
-      } else {
-        setResult(st);
-      }
-      setRunning(false);
-      onWorkbenchChanged();
-    } catch (err) {
-      if (activeContextRef.current !== expectedContext) return;
-      setRunning(false);
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleRunSql = async () => {
-    if (!orgKey) {
-      onError('Select or connect a Salesforce org before running SQL.');
-      return;
-    }
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    const runContext = `${orgKey}::${dataspace}`;
-    onError(null);
-    setRunning(true);
-    setPageOffset(0);
-    try {
-      const res = await rpcCall<SqlExecutionResult>('sql.submit', {
-        orgKey,
-        dataspace,
-        sql: currentSql,
-        pageSize: UI_SQL_PAGE_SIZE,
-        projectId
-      });
-      if (activeContextRef.current !== runContext) return;
-      setResult(res);
-      if (res.status === 'PENDING' || res.status === 'RUNNING') {
-        pollTimerRef.current = setTimeout(() => void pollQueryStatus(orgKey, res.queryId, res.dataspace || dataspace), POLL_DELAY_MS);
-      } else {
-        setRunning(false);
-        onWorkbenchChanged();
-      }
-    } catch (err) {
-      if (activeContextRef.current !== runContext) return;
-      setRunning(false);
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleCancelSql = async () => {
-    if (!orgKey || !result?.queryId) return;
-    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
-    const pinnedDataspace = result.dataspace || dataspace;
-    try {
-      await rpcCall('sql.cancel', { orgKey, queryId: result.queryId, dataspace: pinnedDataspace });
-      setResult((prev) => (prev ? { ...prev, status: 'CANCELLED' } : prev));
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const handlePage = async (nextOffset: number) => {
-    if (!orgKey || !result?.queryId || nextOffset < 0) return;
-    const pinnedDataspace = result.dataspace || dataspace;
-    onError(null);
-    try {
-      const page = await rpcCall<SqlExecutionResult>('sql.rows', {
-        orgKey,
-        queryId: result.queryId,
-        offset: nextOffset,
-        limit: UI_SQL_PAGE_SIZE,
-        dataspace: pinnedDataspace
-      });
-      setPageOffset(nextOffset);
-      setResult(page);
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const handleRunSql = () => queryExec.runSql(activeTab?.id, currentSql);
+  const handleCancelSql = () => queryExec.cancelSql(activeTab?.id, result);
+  const handleClearResults = () => queryExec.clearTabResult(activeTab?.id, running);
+  const handlePage = (nextOffset: number) => queryExec.fetchPage(activeTab?.id, result, nextOffset);
 
   const handleExport = async (format: 'csv' | 'json') => {
     if (!orgKey || !result?.queryId) return;
@@ -539,7 +599,11 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handleCloseTab = async (tabId: string) => {
     if (effectiveTabs.length <= 1 || closingTabs.has(tabId)) return;
+    const originStateKey = workbenchStateKey;
+    const originOrgKey = orgKey;
+    const originDataspace = dataspace;
     closingTabs.add(tabId);
+
     const scheduled = saveTimers.get(tabId);
     if (scheduled) {
       clearTimeout(scheduled.timer);
@@ -548,6 +612,20 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     try {
       await pendingSaves.get(tabId);
       await rpcCall('workbench.deleteTab', { projectId, tabId });
+      queryExec.cleanupDeletedTab(tabId, {
+        stateKey: originStateKey,
+        orgKey: originOrgKey,
+        dataspace: originDataspace
+      });
+      if (committedRef.current.ownerKey === originStateKey) {
+        setDraftByTab((prev) => {
+          if (!(tabId in prev)) return prev;
+          const next = { ...prev };
+          delete next[tabId];
+          return next;
+        });
+      }
+      deleteCachedEditorState(editorCacheKey(originStateKey, tabId));
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -581,6 +659,48 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     }
   };
 
+  const isSchemaObjectDrag = (e: DragEvent): boolean =>
+    Boolean(draggingObjectName) || Array.from(e.dataTransfer?.types ?? []).includes(D360_OBJECT_DRAG_MIME);
+
+  const handleEditorDragEnterCapture = (e: DragEvent<HTMLDivElement>) => {
+    if (!isSchemaObjectDrag(e)) return;
+    e.preventDefault();
+    editorDragDepthRef.current += 1;
+    setEditorDropActive(true);
+  };
+
+  const handleEditorDragOverCapture = (e: DragEvent<HTMLDivElement>) => {
+    if (!isSchemaObjectDrag(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!editorDropActive) setEditorDropActive(true);
+  };
+
+  const handleEditorDragLeaveCapture = (e: DragEvent<HTMLDivElement>) => {
+    if (!isSchemaObjectDrag(e)) return;
+    editorDragDepthRef.current = Math.max(0, editorDragDepthRef.current - 1);
+    if (editorDragDepthRef.current === 0) {
+      setEditorDropActive(false);
+    }
+  };
+
+  const handleEditorDropCapture = (e: DragEvent<HTMLDivElement>) => {
+    if (!isSchemaObjectDrag(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rawDroppedName = e.dataTransfer?.getData(D360_OBJECT_DRAG_MIME)?.trim() || draggingObjectName || '';
+    editorDragDepthRef.current = 0;
+    setEditorDropActive(false);
+    setDraggingObjectName(null);
+    if (!rawDroppedName) return;
+    const matchedObject = catalog?.objects.find((obj) => obj.name === rawDroppedName);
+    if (matchedObject) {
+      handleSqlChange(buildPreviewSql(matchedObject.name));
+    }
+  };
+
   return (
     <div className="d360-workspace" ref={workspaceRef}>
       <SchemaExplorer
@@ -606,6 +726,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         sidebarWidth={sidebarWidth}
         insertToken={insertToken}
         handleSqlChange={handleSqlChange}
+        onObjectDragStart={(name) => setDraggingObjectName(name)}
+        onObjectDragEnd={() => {
+          editorDragDepthRef.current = 0;
+          setEditorDropActive(false);
+          setDraggingObjectName(null);
+        }}
       />
 
       <ResizeHandle
@@ -625,6 +751,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         <SqlTabStrip
           tabs={effectiveTabs}
           activeTabId={activeTab?.id ?? ''}
+          runningTabIds={runningTabIds}
           drawer={drawer}
           savedCount={spaceSavedQueries.length}
           historyCount={spaceHistory.length}
@@ -632,14 +759,19 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           onNewTab={() => void handleNewTab()}
           onRenameTab={(tab, nextTitle) => void handleRenameTab(tab, nextTitle)}
           onCloseTab={(id) => void handleCloseTab(id)}
+          onReorderTabs={(nextIds) => void handleReorderTabs(nextIds)}
           onToggleDrawer={(target) => setDrawer(drawer === target ? 'none' : target)}
         />
 
         <div className="d360-split-vertical" ref={splitContainerRef}>
           <div
-            className="d360-editor-pane"
+            className={`d360-editor-pane${editorDropActive ? ' d360-editor-drop-active' : ''}`}
             data-testid="d360-editor-pane"
             style={{ flex: `0 0 ${editorHeightPct}%`, height: `${editorHeightPct}%` }}
+            onDragEnterCapture={handleEditorDragEnterCapture}
+            onDragOverCapture={handleEditorDragOverCapture}
+            onDragLeaveCapture={handleEditorDragLeaveCapture}
+            onDropCapture={handleEditorDropCapture}
           >
             <div className="d360-editor-toolbar">
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -653,7 +785,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
                 <button
                   className="d360-btn d360-btn-danger"
                   onClick={() => void handleCancelSql()}
-                  disabled={!running || !result?.queryId}
+                  disabled={!running || submitting || !result?.queryId}
                 >
                   ■ Cancel
                 </button>
@@ -682,6 +814,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             </div>
 
             <SqlEditor
+              contextKey={workbenchStateKey}
               tabId={activeTab?.id}
               value={currentSql}
               onChange={handleSqlChange}
@@ -690,6 +823,14 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               onDescribeObject={onDescribeObject}
               insertRequest={insertRequest}
             />
+
+            {editorDropActive && (
+              <div className="d360-editor-drop-overlay" data-testid="d360-editor-drop-overlay" aria-hidden="true">
+                <div className="d360-editor-drop-badge">
+                  Drop to preview <code>{draggingObjectName || 'object'}</code> (LIMIT 50)
+                </div>
+              </div>
+            )}
           </div>
 
           <ResizeHandle
@@ -733,14 +874,14 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <button
                   className="d360-btn d360-btn-sm"
-                  disabled={!result || pageOffset === 0}
+                  disabled={!result || running || submitting || pageOffset === 0}
                   onClick={() => void handlePage(Math.max(0, pageOffset - UI_SQL_PAGE_SIZE))}
                 >
                   ◀ Prev
                 </button>
                 <button
                   className="d360-btn d360-btn-sm"
-                  disabled={!result || !result.hasMore}
+                  disabled={!result || running || submitting || !result.hasMore}
                   onClick={() => void handlePage(pageOffset + UI_SQL_PAGE_SIZE)}
                 >
                   Next ▶
@@ -758,6 +899,15 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
                   onClick={() => void handleExport('json')}
                 >
                   Export JSON
+                </button>
+                <button
+                  type="button"
+                  className="d360-btn d360-btn-sm"
+                  disabled={!result || running}
+                  onClick={handleClearResults}
+                  title="Clear SQL results for this tab"
+                >
+                  Clear
                 </button>
               </div>
             </div>
@@ -803,177 +953,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   );
 }
 
-function SqlTabStrip({
-  tabs,
-  activeTabId,
-  drawer,
-  savedCount,
-  historyCount,
-  onSelectTab,
-  onNewTab,
-  onRenameTab,
-  onCloseTab,
-  onToggleDrawer
-}: {
-  tabs: SqlTabRecord[];
-  activeTabId: string;
-  drawer: 'none' | 'saved' | 'history';
-  savedCount: number;
-  historyCount: number;
-  onSelectTab: (id: string) => void;
-  onNewTab: () => void;
-  onRenameTab: (tab: SqlTabRecord, nextTitle: string) => void;
-  onCloseTab: (id: string) => void;
-  onToggleDrawer: (target: 'saved' | 'history') => void;
-}) {
-  const [renamingTabId, setRenamingTabId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState('');
-  const renameInputRef = useRef<HTMLInputElement | null>(null);
-  const cancelledRenameRef = useRef(false);
-
-  useEffect(() => {
-    if (renamingTabId && renameInputRef.current) {
-      renameInputRef.current.focus();
-      renameInputRef.current.select();
-    }
-  }, [renamingTabId]);
-
-  const startRename = (tab: SqlTabRecord) => {
-    cancelledRenameRef.current = false;
-    setRenamingTabId(tab.id);
-    setRenameDraft(tab.title);
-  };
-
-  const commitRename = (tab: SqlTabRecord) => {
-    if (cancelledRenameRef.current) {
-      cancelledRenameRef.current = false;
-      setRenamingTabId(null);
-      return;
-    }
-    const next = renameDraft.trim();
-    setRenamingTabId(null);
-    if (next && next !== tab.title) {
-      onRenameTab(tab, next);
-    }
-  };
-
-  const canClose = tabs.length > 1;
-
-  return (
-    <div className="d360-tab-strip">
-      <div className="d360-doc-tabs">
-        {tabs.map((tab) => {
-          const isActive = tab.id === activeTabId;
-          const isRenaming = renamingTabId === tab.id;
-          return (
-            <div
-              key={tab.id}
-              className={`d360-doc-tab ${isActive ? 'active' : ''}`}
-              onClick={() => onSelectTab(tab.id)}
-            >
-              {isRenaming ? (
-                <input
-                  ref={renameInputRef}
-                  className="d360-doc-tab-input"
-                  aria-label="Rename query tab"
-                  value={renameDraft}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => setRenameDraft(e.target.value)}
-                  onBlur={() => commitRename(tab)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitRename(tab);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      cancelledRenameRef.current = true;
-                      setRenamingTabId(null);
-                    }
-                  }}
-                />
-              ) : (
-                <span
-                  className="d360-doc-tab-title"
-                  title={`${tab.title} (double-click to rename)`}
-                  onDoubleClick={(e) => {
-                    e.stopPropagation();
-                    startRename(tab);
-                  }}
-                >
-                  {tab.title}
-                </span>
-              )}
-
-              {!isRenaming && (
-                <span className="d360-doc-tab-actions">
-                  <button
-                    type="button"
-                    className="d360-doc-tab-btn"
-                    aria-label={`Rename ${tab.title}`}
-                    title={`Rename ${tab.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      startRename(tab);
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M11.5 2.5L13.5 4.5L5.5 12.5L2.5 13.5L3.5 10.5L11.5 2.5Z"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    className="d360-doc-tab-btn d360-doc-tab-close"
-                    disabled={!canClose}
-                    aria-label={`Close ${tab.title}`}
-                    title={canClose ? `Close ${tab.title}` : 'At least one query tab must remain open'}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onCloseTab(tab.id);
-                    }}
-                  >
-                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                      <path
-                        d="M4 4L12 12M12 4L4 12"
-                        stroke="currentColor"
-                        strokeWidth="1.75"
-                        strokeLinecap="round"
-                      />
-                    </svg>
-                  </button>
-                </span>
-              )}
-            </div>
-          );
-        })}
-        <button type="button" className="d360-btn d360-btn-sm" onClick={onNewTab}>
-          + Tab
-        </button>
-      </div>
-      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-        <button
-          type="button"
-          className={`d360-btn d360-btn-sm ${drawer === 'saved' ? 'd360-btn-primary' : ''}`}
-          onClick={() => onToggleDrawer('saved')}
-        >
-          ★ Saved ({savedCount})
-        </button>
-        <button
-          type="button"
-          className={`d360-btn d360-btn-sm ${drawer === 'history' ? 'd360-btn-primary' : ''}`}
-          onClick={() => onToggleDrawer('history')}
-        >
-          ◷ History ({historyCount})
-        </button>
-      </div>
-    </div>
-  );
-}
-
 interface IndexedCatalogObject {
   obj: D360ObjectSummary;
   nameLower: string;
@@ -1003,7 +982,9 @@ function SchemaExplorer({
   onExpandedObjChange,
   sidebarWidth,
   insertToken,
-  handleSqlChange
+  handleSqlChange,
+  onObjectDragStart,
+  onObjectDragEnd
 }: {
   orgKey: string | null;
   dataspace: string;
@@ -1027,6 +1008,8 @@ function SchemaExplorer({
   sidebarWidth: number;
   insertToken: (text: string) => void;
   handleSqlChange: (sql: string) => void;
+  onObjectDragStart: (objectName: string) => void;
+  onObjectDragEnd: () => void;
 }) {
   const [groupLimits, setGroupLimits] = useState<Partial<Record<D360ObjectKind, number>>>({});
   const [describingObj, setDescribingObj] = useState<string | null>(null);
@@ -1227,9 +1210,19 @@ function SchemaExplorer({
                     <div key={obj.name}>
                       <div
                         className={`d360-schema-row ${isOpen ? 'selected' : ''}`}
+                        draggable
+                        data-object-name={obj.name}
                         onClick={() => handleToggleExpand(obj)}
                         onDoubleClick={() => insertToken(obj.name)}
-                        title="Click to inspect fields · Double-click to insert into SQL"
+                        onDragStart={(e) => {
+                          if (e.dataTransfer) {
+                            e.dataTransfer.effectAllowed = 'copy';
+                            e.dataTransfer.setData(D360_OBJECT_DRAG_MIME, obj.name);
+                          }
+                          onObjectDragStart(obj.name);
+                        }}
+                        onDragEnd={() => onObjectDragEnd()}
+                        title="Click to inspect fields · Double-click to insert · Drag into SQL editor for Preview 50"
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {isOpen ? '▾' : '▸'} {obj.name}
@@ -1256,7 +1249,7 @@ function SchemaExplorer({
                             </button>
                             <button
                               className="d360-btn d360-btn-sm"
-                              onClick={() => handleSqlChange(`SELECT *\nFROM ${obj.name}\nLIMIT 50`)}
+                              onClick={() => handleSqlChange(buildPreviewSql(obj.name))}
                             >
                               Preview 50
                             </button>
