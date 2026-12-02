@@ -5,6 +5,8 @@ export interface SqlTabExecutionState {
   result: SqlExecutionResult | null;
   pageOffset: number;
   running: boolean;
+  /** True while `sql.submit` is still in flight and `result.queryId` belongs to a prior run. */
+  submitting?: boolean;
   /** Org key that submitted this query, used to ensure resumed polls never target a different org. */
   orgKey?: string;
   /** Data Space that submitted this query. */

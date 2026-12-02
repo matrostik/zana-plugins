@@ -137,23 +137,23 @@ export function useD360ProjectData(
   );
 
   const loadOrgs = useCallback(
-    async (expectedGen?: number) => {
+    async (expectedGen?: number, options: { background?: boolean } = {}) => {
       const targetProjectId = projectId;
       const gen = expectedGen ?? projectGenRef.current;
       if (!targetProjectId || !isProjectOpCurrent(targetProjectId, gen)) return;
       const seq = ++orgsSeqRef.current;
-      setOrgsLoading(true);
+      if (!options.background) setOrgsLoading(true);
       try {
         const list = await rpcCall<SfOrgSummary[]>('orgs.list', { projectId: targetProjectId });
         if (isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
           updateDataForProject(targetProjectId, { orgs: list, orgsLoaded: true });
         }
       } catch (err) {
-        if (isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
+        if (!options.background && isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
           setError(toErrorMessage(err));
         }
       } finally {
-        if (isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
+        if (!options.background && isProjectOpCurrent(targetProjectId, gen) && seq === orgsSeqRef.current) {
           setOrgsLoading(false);
         }
       }
@@ -209,9 +209,7 @@ export function useD360ProjectData(
         setOrgsLoading(false);
         return;
       }
-      if (!hasCachedOrgs) {
-        void loadOrgs(gen);
-      }
+      void loadOrgs(gen, { background: hasCachedOrgs });
     });
     return () => {
       cancelled = true;

@@ -10,6 +10,8 @@ import {
 
 const POLL_DELAY_MS = 450;
 
+type RpcCallFn = <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
+
 export function mergeSqlExecutionResult(
   prev: SqlExecutionResult | null | undefined,
   incoming: SqlExecutionResult
@@ -26,8 +28,8 @@ export function sanitizeTabResultsForUnmount(
   let changed = false;
   const next: Record<string, SqlTabExecutionState> = {};
   for (const [tabId, entry] of Object.entries(tabResults)) {
-    if (entry.running && !entry.result?.queryId) {
-      next[tabId] = { ...entry, running: false };
+    if (entry.submitting || (entry.running && !entry.result?.queryId)) {
+      next[tabId] = { ...entry, running: false, submitting: false };
       changed = true;
     } else {
       next[tabId] = entry;
@@ -71,6 +73,52 @@ function saveAcceptedResultToSessionStore(
       [tabId]: entry
     }
   });
+}
+
+function removeTabResultFromSessionStore(
+  stateKey: string,
+  tabId: string
+): SqlTabExecutionState | undefined {
+  const existing = loadSqlWorkbenchState(stateKey);
+  if (!existing || !(tabId in existing.tabResults)) return undefined;
+  const removed = existing.tabResults[tabId];
+  const nextTabResults = { ...existing.tabResults };
+  delete nextTabResults[tabId];
+  saveSqlWorkbenchState(stateKey, {
+    ...existing,
+    tabResults: nextTabResults
+  });
+  return removed;
+}
+
+function cancelQueryBestEffort(
+  rpcCall: RpcCallFn,
+  orgKey: string,
+  queryId: string,
+  dataspace: string
+): void {
+  void rpcCall('sql.cancel', { orgKey, queryId, dataspace }).catch((err) => {
+    console.warn(`[d360-toolkit] Best-effort sql.cancel failed for queryId=${queryId} orgKey=${orgKey}:`, err);
+  });
+}
+
+async function fetchFinishedQueryResult(
+  rpcCall: RpcCallFn,
+  targetOrg: string,
+  queryId: string,
+  ds: string,
+  statusResult: SqlExecutionResult
+): Promise<SqlExecutionResult> {
+  if (statusResult.status === 'FINISHED' && statusResult.rows.length === 0 && (statusResult.totalRowCount ?? 1) > 0) {
+    return rpcCall<SqlExecutionResult>('sql.rows', {
+      orgKey: targetOrg,
+      queryId,
+      offset: 0,
+      limit: UI_SQL_PAGE_SIZE,
+      dataspace: ds
+    });
+  }
+  return statusResult;
 }
 
 /**
@@ -145,9 +193,50 @@ interface SqlPollingEngineParams {
     tabId: string,
     updater: (prev: SqlTabExecutionState | undefined) => SqlTabExecutionState | null
   ) => void;
-  rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
+  rpcCall: RpcCallFn;
   onWorkbenchChanged: () => void;
   onError: (msg: string | null) => void;
+}
+
+function useResumePendingPolls(params: {
+  isSynced: boolean;
+  workbenchStateKey: string;
+  orgKey: string | null;
+  dataspace: string;
+  tabResults: Record<string, SqlTabExecutionState>;
+  pollTimers: Map<string, ReturnType<typeof setTimeout>>;
+  cancellingTabs: Set<string>;
+  nextRunSeq: (tabId: string) => number;
+  schedulePoll: (
+    tabId: string,
+    targetOrg: string,
+    queryId: string,
+    ds: string,
+    expectedStateKey: string,
+    runSeq: number
+  ) => void;
+}) {
+  const { isSynced, workbenchStateKey, orgKey, dataspace, tabResults, pollTimers, cancellingTabs, nextRunSeq, schedulePoll } =
+    params;
+
+  useEffect(() => {
+    if (!isSynced || !orgKey) return;
+    for (const [tabId, entry] of Object.entries(tabResults)) {
+      if (
+        entry.running &&
+        !entry.submitting &&
+        entry.result?.queryId &&
+        (entry.result.status === 'PENDING' || entry.result.status === 'RUNNING') &&
+        !pollTimers.has(tabId) &&
+        !cancellingTabs.has(tabId)
+      ) {
+        const boundOrg: string = entry.orgKey ?? orgKey;
+        if (boundOrg !== orgKey) continue;
+        const boundDs = entry.result.dataspace || entry.dataspace || dataspace;
+        schedulePoll(tabId, boundOrg, entry.result.queryId, boundDs, workbenchStateKey, nextRunSeq(tabId));
+      }
+    }
+  }, [isSynced, workbenchStateKey, orgKey, dataspace, tabResults, pollTimers, cancellingTabs, nextRunSeq, schedulePoll]);
 }
 
 /**
@@ -175,6 +264,14 @@ function useSqlPollingEngine(params: SqlPollingEngineParams) {
   const cancellingTabs = useRef(new Set<string>()).current;
   const activeStateKeyRef = useRef(workbenchStateKey);
   activeStateKeyRef.current = workbenchStateKey;
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const nextRunSeq = useCallback(
     (tabId: string): number => {
@@ -218,7 +315,9 @@ function useSqlPollingEngine(params: SqlPollingEngineParams) {
 
   const isContextActive = useCallback(
     (expectedStateKey: string): boolean =>
-      activeStateKeyRef.current === expectedStateKey && committedRef.current.ownerKey === expectedStateKey,
+      isMountedRef.current &&
+      activeStateKeyRef.current === expectedStateKey &&
+      committedRef.current.ownerKey === expectedStateKey,
     [committedRef]
   );
 
@@ -259,21 +358,11 @@ function useSqlPollingEngine(params: SqlPollingEngineParams) {
           schedulePoll(tabId, targetOrg, queryId, ds, expectedStateKey, runSeq);
           return;
         }
-        const finalResult =
-          st.status === 'FINISHED' && st.rows.length === 0 && (st.totalRowCount ?? 1) > 0
-            ? await rpcCall<SqlExecutionResult>('sql.rows', {
-                orgKey: targetOrg,
-                queryId,
-                offset: 0,
-                limit: UI_SQL_PAGE_SIZE,
-                dataspace: ds
-              })
-            : st;
+        const finalResult = await fetchFinishedQueryResult(rpcCall, targetOrg, queryId, ds, st);
         if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
-        const resetOffset = finalResult !== st;
         updateTabResult(tabId, (prev) => ({
           result: mergeSqlExecutionResult(prev?.result, finalResult),
-          pageOffset: resetOffset ? 0 : (prev?.pageOffset ?? 0),
+          pageOffset: finalResult !== st ? 0 : (prev?.pageOffset ?? 0),
           running: false,
           orgKey: targetOrg,
           dataspace: ds
@@ -291,25 +380,17 @@ function useSqlPollingEngine(params: SqlPollingEngineParams) {
   );
   pollStatusRef.current = pollQueryStatus;
 
-  // Resume polling only after restored state commits, skipping tabs currently being cancelled.
-  useEffect(() => {
-    if (!isSynced || !orgKey) return;
-    const activeOrgKey: string = orgKey;
-    for (const [tabId, entry] of Object.entries(tabResults)) {
-      if (
-        entry.running &&
-        entry.result?.queryId &&
-        (entry.result.status === 'PENDING' || entry.result.status === 'RUNNING') &&
-        !pollTimers.has(tabId) &&
-        !cancellingTabs.has(tabId)
-      ) {
-        const boundOrg: string = entry.orgKey ?? activeOrgKey;
-        if (boundOrg !== activeOrgKey) continue;
-        const boundDs = entry.result.dataspace || entry.dataspace || dataspace;
-        schedulePoll(tabId, boundOrg, entry.result.queryId, boundDs, workbenchStateKey, nextRunSeq(tabId));
-      }
-    }
-  }, [isSynced, workbenchStateKey, orgKey, dataspace, tabResults, pollTimers, cancellingTabs, nextRunSeq, schedulePoll]);
+  useResumePendingPolls({
+    isSynced,
+    workbenchStateKey,
+    orgKey,
+    dataspace,
+    tabResults,
+    pollTimers,
+    cancellingTabs,
+    nextRunSeq,
+    schedulePoll
+  });
 
   return {
     nextRunSeq,
@@ -325,6 +406,73 @@ function useSqlPollingEngine(params: SqlPollingEngineParams) {
   };
 }
 
+type PollingEngine = ReturnType<typeof useSqlPollingEngine>;
+
+function handleSubmittedSqlResult(params: {
+  res: SqlExecutionResult;
+  targetTabId: string;
+  runStateKey: string;
+  contextTabKey: string;
+  submitOrg: string;
+  submitDs: string;
+  submitEpoch: number;
+  runSeq: number;
+  engine: PollingEngine;
+  rpcCall: RpcCallFn;
+  updateTabResult: SqlPollingEngineParams['updateTabResult'];
+  onWorkbenchChanged: () => void;
+}) {
+  const {
+    res,
+    targetTabId,
+    runStateKey,
+    contextTabKey,
+    submitOrg,
+    submitDs,
+    submitEpoch,
+    runSeq,
+    engine,
+    rpcCall,
+    updateTabResult,
+    onWorkbenchChanged
+  } = params;
+  const isPending = res.status === 'PENDING' || res.status === 'RUNNING';
+  const boundDs = res.dataspace || submitDs;
+
+  if (engine.deletedTabKeys.has(contextTabKey) || engine.getTabEpoch(contextTabKey) !== submitEpoch) {
+    if (res.queryId && isPending) cancelQueryBestEffort(rpcCall, submitOrg, res.queryId, boundDs);
+    return;
+  }
+
+  const nextEntry: SqlTabExecutionState = {
+    result: res,
+    pageOffset: 0,
+    running: isPending,
+    submitting: false,
+    orgKey: submitOrg,
+    dataspace: boundDs
+  };
+  if (!engine.isContextActive(runStateKey)) {
+    saveAcceptedResultToSessionStore(runStateKey, targetTabId, nextEntry);
+    return;
+  }
+  const activeSeq = engine.isRunCurrent(targetTabId, runStateKey, runSeq)
+    ? runSeq
+    : engine.nextRunSeq(targetTabId);
+  updateTabResult(targetTabId, () => nextEntry);
+  if (isPending) {
+    engine.schedulePoll(targetTabId, submitOrg, res.queryId, boundDs, runStateKey, activeSeq);
+  } else {
+    onWorkbenchChanged();
+  }
+}
+
+export interface DeletedTabOrigin {
+  stateKey: string;
+  orgKey: string | null;
+  dataspace: string;
+}
+
 export interface UseSqlQueryExecutionParams {
   workbenchStateKey: string;
   isSynced: boolean;
@@ -338,7 +486,7 @@ export interface UseSqlQueryExecutionParams {
     updater: (prev: SqlTabExecutionState | undefined) => SqlTabExecutionState | null
   ) => void;
   closingTabs: Set<string>;
-  rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
+  rpcCall: RpcCallFn;
   onWorkbenchChanged: () => void;
   onError: (msg: string | null) => void;
 }
@@ -386,6 +534,7 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
         result: prev?.result ?? null,
         pageOffset: 0,
         running: true,
+        submitting: true,
         orgKey: submitOrg,
         dataspace: submitDs
       }));
@@ -398,40 +547,23 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
           pageSize: UI_SQL_PAGE_SIZE,
           projectId
         });
-        const isPending = res.status === 'PENDING' || res.status === 'RUNNING';
-        const boundDs = res.dataspace || submitDs;
-
-        if (engine.deletedTabKeys.has(contextTabKey)) {
-          if (res.queryId && isPending) {
-            void rpcCall('sql.cancel', { orgKey: submitOrg, queryId: res.queryId, dataspace: boundDs }).catch(() => {});
-          }
-          return;
-        }
-        if (engine.getTabEpoch(contextTabKey) !== submitEpoch) return;
-
-        const nextEntry: SqlTabExecutionState = {
-          result: res,
-          pageOffset: 0,
-          running: isPending,
-          orgKey: submitOrg,
-          dataspace: boundDs
-        };
-        if (engine.isContextActive(runStateKey)) {
-          const activeSeq = engine.isRunCurrent(targetTabId, runStateKey, runSeq)
-            ? runSeq
-            : engine.nextRunSeq(targetTabId);
-          updateTabResult(targetTabId, () => nextEntry);
-          if (isPending) {
-            engine.schedulePoll(targetTabId, submitOrg, res.queryId, boundDs, runStateKey, activeSeq);
-          } else {
-            onWorkbenchChanged();
-          }
-        } else {
-          saveAcceptedResultToSessionStore(runStateKey, targetTabId, nextEntry);
-        }
+        handleSubmittedSqlResult({
+          res,
+          targetTabId,
+          runStateKey,
+          contextTabKey,
+          submitOrg,
+          submitDs,
+          submitEpoch,
+          runSeq,
+          engine,
+          rpcCall,
+          updateTabResult,
+          onWorkbenchChanged
+        });
       } catch (err) {
         if (!engine.isRunCurrent(targetTabId, runStateKey, runSeq)) return;
-        updateTabResult(targetTabId, (prev) => (prev ? { ...prev, running: false } : null));
+        updateTabResult(targetTabId, (prev) => (prev ? { ...prev, running: false, submitting: false } : null));
         onError(err instanceof Error ? err.message : String(err));
       }
     },
@@ -441,6 +573,7 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
   const cancelSql = useCallback(
     async (targetTabId: string | undefined, result: SqlExecutionResult | null) => {
       if (!orgKey || !targetTabId || !result?.queryId) return;
+      if (committedRef.current.state.tabResults[targetTabId]?.submitting) return;
       const expectedStateKey = workbenchStateKey;
       engine.cancellingTabs.add(targetTabId);
       engine.clearTabPollTimer(targetTabId);
@@ -463,7 +596,7 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
         engine.cancellingTabs.delete(targetTabId);
       }
     },
-    [orgKey, dataspace, workbenchStateKey, engine, rpcCall, updateTabResult, onError]
+    [orgKey, dataspace, workbenchStateKey, committedRef, engine, rpcCall, updateTabResult, onError]
   );
 
   const clearTabResult = useCallback(
@@ -513,26 +646,48 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
   );
 
   const cleanupDeletedTab = useCallback(
-    (tabId: string) => {
-      const contextTabKey = `${workbenchStateKey}::${tabId}`;
+    (tabId: string, origin?: DeletedTabOrigin) => {
+      const originStateKey = origin?.stateKey ?? workbenchStateKey;
+      const originOrgKey = origin ? origin.orgKey : orgKey;
+      const originDataspace = origin?.dataspace ?? dataspace;
+      const contextTabKey = `${originStateKey}::${tabId}`;
+
       engine.deletedTabKeys.add(contextTabKey);
       engine.nextTabEpoch(contextTabKey);
-      engine.clearTabPollTimer(tabId);
-      engine.nextRunSeq(tabId);
-      const closedExec = committedRef.current.state.tabResults[tabId];
-      if (closedExec?.running && closedExec.result?.queryId) {
-        const cancelOrg = closedExec.orgKey ?? orgKey;
+
+      if (engine.isContextActive(originStateKey)) {
+        engine.clearTabPollTimer(tabId);
+        engine.nextRunSeq(tabId);
+        const closedExec = committedRef.current.state.tabResults[tabId];
+        if (closedExec?.running && closedExec.result?.queryId) {
+          const cancelOrg = closedExec.orgKey ?? originOrgKey;
+          if (cancelOrg) {
+            cancelQueryBestEffort(
+              rpcCall,
+              cancelOrg,
+              closedExec.result.queryId,
+              closedExec.result.dataspace || closedExec.dataspace || originDataspace
+            );
+          }
+        }
+        updateTabResult(tabId, () => null);
+        return;
+      }
+
+      const removedExec = removeTabResultFromSessionStore(originStateKey, tabId);
+      if (removedExec?.running && removedExec.result?.queryId) {
+        const cancelOrg = removedExec.orgKey ?? originOrgKey;
         if (cancelOrg) {
-          void rpcCall('sql.cancel', {
-            orgKey: cancelOrg,
-            queryId: closedExec.result.queryId,
-            dataspace: closedExec.result.dataspace || closedExec.dataspace || dataspace
-          }).catch(() => {});
+          cancelQueryBestEffort(
+            rpcCall,
+            cancelOrg,
+            removedExec.result.queryId,
+            removedExec.result.dataspace || removedExec.dataspace || originDataspace
+          );
         }
       }
-      updateTabResult(tabId, () => null);
     },
-    [workbenchStateKey, engine, committedRef, orgKey, dataspace, rpcCall, updateTabResult]
+    [workbenchStateKey, orgKey, dataspace, engine, committedRef, rpcCall, updateTabResult]
   );
 
   return {

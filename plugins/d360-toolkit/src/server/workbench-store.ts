@@ -581,8 +581,10 @@ export class WorkbenchStore {
     const nextPosition = keepExistingPosition
       ? existing!.position
       : ((this.db
-          .prepare('SELECT COALESCE(MAX(position) + 1, 0) AS next_pos FROM sql_tabs WHERE project_id = ? AND dataspace = ?')
-          .get(input.projectId, dataspace) as { next_pos: number } | undefined)?.next_pos ?? 0);
+          .prepare(
+            "SELECT COALESCE(MAX(position) + 1, 0) AS next_pos FROM sql_tabs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ?"
+          )
+          .get(input.projectId, DEFAULT_DATASPACE, dataspace) as { next_pos: number } | undefined)?.next_pos ?? 0);
     const { changes } = this.db
       .prepare(
         `INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, position, updated_at)
@@ -605,9 +607,9 @@ export class WorkbenchStore {
     return this.db.transaction(() => {
       const existingRows = this.db
         .prepare(
-          'SELECT id FROM sql_tabs WHERE project_id = ? AND dataspace = ? ORDER BY position ASC, updated_at ASC'
+          "SELECT id FROM sql_tabs WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ? ORDER BY position ASC, updated_at ASC"
         )
-        .all(projectId, cleanDs) as Array<{ id: string }>;
+        .all(projectId, DEFAULT_DATASPACE, cleanDs) as Array<{ id: string }>;
       const validIds = new Set(existingRows.map((r) => r.id));
       const ordered: string[] = [];
       const seen = new Set<string>();
@@ -625,10 +627,10 @@ export class WorkbenchStore {
         }
       }
       const updateStmt = this.db.prepare(
-        'UPDATE sql_tabs SET position = ? WHERE project_id = ? AND dataspace = ? AND id = ?'
+        "UPDATE sql_tabs SET position = ? WHERE project_id = ? AND COALESCE(NULLIF(TRIM(dataspace), ''), ?) = ? AND id = ?"
       );
       ordered.forEach((tabId, index) => {
-        updateStmt.run(index, projectId, cleanDs, tabId);
+        updateStmt.run(index, projectId, DEFAULT_DATASPACE, cleanDs, tabId);
       });
       return this.listTabs(projectId);
     });

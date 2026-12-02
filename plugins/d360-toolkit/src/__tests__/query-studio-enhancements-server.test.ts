@@ -1,0 +1,224 @@
+import { describe, expect, it, vi } from 'vitest';
+import { buildPreviewSql } from '../shared/d360-utils.ts';
+import { applyTabOrder } from '../app/ui-utils.ts';
+import { D360Toolkit } from '../server/d360-toolkit.ts';
+import type { SfTransport } from '../server/sf-transport.ts';
+import { WorkbenchStore } from '../server/workbench-store.ts';
+import { createMemoryPluginDb } from './fake-host.ts';
+
+describe('D360 Query Studio Enhancements (server & store)', () => {
+  it('persists explicit tab positions in WorkbenchStore and keeps order stable across edits', () => {
+    const db = createMemoryPluginDb();
+    let clock = 1000;
+    const store = new WorkbenchStore(db, () => ++clock);
+
+    const t1 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'First.sql', sql: 'SELECT 1' });
+    const t2 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'Second.sql', sql: 'SELECT 2' });
+    const t3 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'Third.sql', sql: 'SELECT 3' });
+
+    expect(store.listTabs('proj-1', 'default').map((t) => t.id)).toEqual([t1.id, t2.id, t3.id]);
+
+    // Editing First.sql updates updated_at, but must NOT move it to the end.
+    store.saveTab({ id: t1.id, projectId: 'proj-1', dataspace: 'default', title: 'First.sql', sql: 'SELECT 111' });
+    expect(store.listTabs('proj-1', 'default').map((t) => t.id)).toEqual([t1.id, t2.id, t3.id]);
+
+    // Reorder tabs to [t3, t1, t2] and verify persistence.
+    const reordered = store.reorderTabs('proj-1', 'default', [t3.id, t1.id, t2.id]);
+    expect(reordered.map((t) => t.id)).toEqual([t3.id, t1.id, t2.id]);
+    expect(reordered.map((t) => t.position)).toEqual([0, 1, 2]);
+    expect(store.listTabs('proj-1', 'default').map((t) => t.id)).toEqual([t3.id, t1.id, t2.id]);
+
+    // Adding a new tab appends after the reordered tabs.
+    const t4 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'Fourth.sql', sql: 'SELECT 4' });
+    expect(store.listTabs('proj-1', 'default').map((t) => t.id)).toEqual([t3.id, t1.id, t2.id, t4.id]);
+  });
+
+  it('caches SQL column metadata on the server across submitSql and follow-up getSqlStatus calls for 0-row queries', async () => {
+    const db = createMemoryPluginDb();
+    const store = new WorkbenchStore(db);
+    const transport: SfTransport = {
+      async listOrgs() { return []; },
+      async loginOrg() { return []; },
+      async logoutOrg() { return []; },
+      detectProjectDefaultOrg() { return null; },
+      getCliStatus() { return { available: true, command: 'sf', resolvedPath: '/usr/bin/sf' }; },
+      clearSessionCache() {},
+      async request<T = unknown>(_orgKey: string, req: { method: string; path: string }) {
+        if (req.method === 'POST' && req.path.includes('/ssot/query-sql')) {
+          return {
+            status: 200,
+            latencyMs: 10,
+            byteLength: 120,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'srv-empty-q1',
+              status: { completionStatus: 'Running', queryId: 'srv-empty-q1' },
+              metadata: [
+                { name: 'ssot__Id__c', type: 'VARCHAR' },
+                { name: 'ssot__Email__c', type: 'VARCHAR' }
+              ],
+              data: []
+            } as T
+          };
+        }
+        if (req.method === 'GET' && req.path.includes('/ssot/query-sql/srv-empty-q1')) {
+          return {
+            status: 200,
+            latencyMs: 12,
+            byteLength: 80,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'srv-empty-q1',
+              status: { completionStatus: 'Finished', queryId: 'srv-empty-q1', rowCount: 0 }
+            } as T
+          };
+        }
+        return { status: 200, latencyMs: 1, byteLength: 2, transportMode: 'native-fetch' as const, data: [] as T };
+      }
+    };
+
+    const toolkit = new D360Toolkit({ transport, store });
+    const submitted = await toolkit.submitSql({
+      orgKey: 'd360-prod',
+      dataspace: 'default',
+      sql: 'SELECT * FROM Empty_Object__dlm LIMIT 50'
+    });
+    expect(submitted.columns.map((c) => c.name)).toEqual(['ssot__Id__c', 'ssot__Email__c']);
+
+    const finished = await toolkit.getSqlStatus('d360-prod', 'srv-empty-q1', 'default');
+    expect(finished.status).toBe('FINISHED');
+    expect(finished.rows).toEqual([]);
+    expect(finished.columns.map((c) => c.name)).toEqual(['ssot__Id__c', 'ssot__Email__c']);
+  });
+
+  it('updates tab positions atomically in reorderTabs and assigns target-space position when moving a tab across dataspaces', () => {
+    const db = createMemoryPluginDb();
+    let clock = 1000;
+    const store = new WorkbenchStore(db, () => ++clock);
+    const tabsIn = (ds: string) => store.listTabs('proj-1').filter((t) => t.dataspace === ds);
+
+    const d1 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'Def 1', sql: 'SELECT 1' });
+    const d2 = store.saveTab({ projectId: 'proj-1', dataspace: 'default', title: 'Def 2', sql: 'SELECT 2' });
+    const s1 = store.saveTab({ projectId: 'proj-1', dataspace: 'sales', title: 'Sales 1', sql: 'SELECT 10' });
+    const s2 = store.saveTab({ projectId: 'proj-1', dataspace: 'sales', title: 'Sales 2', sql: 'SELECT 20' });
+    expect([s1.position, s2.position]).toEqual([0, 1]);
+
+    // Move d1 (position 0 in default) into sales: it must get position 2, NOT collide with s1 (position 0).
+    const moved = store.saveTab({
+      id: d1.id,
+      projectId: 'proj-1',
+      dataspace: 'sales',
+      title: 'Moved Def 1',
+      sql: 'SELECT 1'
+    });
+    expect(moved.dataspace).toBe('sales');
+    expect(moved.position).toBe(2);
+    expect(tabsIn('sales').map((t) => [t.id, t.position])).toEqual([
+      [s1.id, 0],
+      [s2.id, 1],
+      [d1.id, 2]
+    ]);
+    expect(tabsIn('default').map((t) => t.id)).toEqual([d2.id]);
+
+    // Verify reorderTabs executes inside db.transaction and rolls back atomically on failure.
+    const txSpy = vi.spyOn(db, 'transaction');
+    const origPrepare = db.prepare.bind(db);
+    let updateCalls = 0;
+    const prepareSpy = vi.spyOn(db, 'prepare').mockImplementation((sql: string) => {
+      const stmt = origPrepare(sql);
+      if (sql.includes('UPDATE sql_tabs SET position')) {
+        return {
+          ...stmt,
+          run: (...params: unknown[]) => {
+            updateCalls += 1;
+            if (updateCalls === 2) {
+              throw new Error('simulated mid-reorder failure');
+            }
+            return stmt.run(...params);
+          }
+        };
+      }
+      return stmt;
+    });
+
+    expect(() => store.reorderTabs('proj-1', 'sales', [d1.id, s2.id, s1.id])).toThrow(
+      'simulated mid-reorder failure'
+    );
+    expect(txSpy).toHaveBeenCalledTimes(1);
+    prepareSpy.mockRestore();
+
+    // Order in 'sales' must remain completely untouched after rollback.
+    expect(tabsIn('sales').map((t) => [t.id, t.position])).toEqual([
+      [s1.id, 0],
+      [s2.id, 1],
+      [d1.id, 2]
+    ]);
+  });
+
+  it('backfills sql_tabs positions via window function migration, orders tabs via applyTabOrder, and hardens preview SQL generation', () => {
+    // 1. Pre-position-migration DB -> WorkbenchStore backfills position with partitioned ROW_NUMBER().
+    const db = createMemoryPluginDb();
+    let capturedMigrations: readonly string[] = [];
+    const prePositionDb = {
+      ...db,
+      migrate(statements: readonly string[]) {
+        capturedMigrations = statements;
+        const posIdx = statements.findIndex((s) => s.includes('ADD COLUMN position'));
+        expect(posIdx).toBeGreaterThan(0);
+        db.migrate(statements.slice(0, posIdx));
+      }
+    };
+    new WorkbenchStore(prePositionDb);
+    expect(capturedMigrations.some((s) => s.includes('ROW_NUMBER() OVER'))).toBe(true);
+    db.runScript(`
+      INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, updated_at) VALUES
+        ('t-b', 'p1', 'default', 'B', 'SELECT 2', 200),
+        ('t-a', 'p1', 'default', 'A', 'SELECT 1', 100),
+        ('t-c', 'p1', 'default', 'C', 'SELECT 3', 200),
+        ('t-s1', 'p1', 'sales', 'S1', 'SELECT 10', 300),
+        ('t-s0', 'p1', 'sales', 'S0', 'SELECT 9', 150);
+    `);
+    const store = new WorkbenchStore(db);
+    const defaultTabs = store.listTabs('p1').filter((t) => t.dataspace === 'default');
+    const salesTabs = store.listTabs('p1').filter((t) => t.dataspace === 'sales');
+    expect(defaultTabs.map((t) => [t.id, t.position])).toEqual([
+      ['t-a', 0],
+      ['t-b', 1],
+      ['t-c', 2]
+    ]);
+    expect(salesTabs.map((t) => [t.id, t.position])).toEqual([
+      ['t-s0', 0],
+      ['t-s1', 1]
+    ]);
+
+    // 2. applyTabOrder pure helper deduplicates, ignores unknown IDs, and appends unspecified tabs.
+    const ordered = applyTabOrder(
+      [{ id: 'a' }, { id: 'b' }, { id: 'c' }],
+      ['c', 'missing', 'c', 'a']
+    );
+    expect(ordered.map((t) => t.id)).toEqual(['c', 'a', 'b']);
+
+    // 3. buildPreviewSql rejects sub-1 fractional limits (falls back to 50) and quotes non-identifier names.
+    expect(buildPreviewSql('ssot__Individual__dlm', 0.5)).toBe('SELECT *\nFROM ssot__Individual__dlm\nLIMIT 50');
+    expect(buildPreviewSql('ssot__Individual__dlm UNION SELECT * FROM secret')).toBe(
+      'SELECT *\nFROM "ssot__Individual__dlm UNION SELECT * FROM secret"\nLIMIT 50'
+    );
+  });
+
+  it('normalizes blank or whitespace-padded dataspace values in saveTab and reorderTabs', () => {
+    const db = createMemoryPluginDb();
+    const store = new WorkbenchStore(db);
+    db.runScript(`
+      INSERT INTO sql_tabs (id, project_id, dataspace, title, sql, position, updated_at) VALUES
+        ('legacy-empty', 'p1', '', 'Legacy Empty.sql', 'SELECT 1', 0, 100),
+        ('legacy-space', 'p1', '   ', 'Legacy Space.sql', 'SELECT 2', 1, 200);
+    `);
+
+    const added = store.saveTab({ projectId: 'p1', dataspace: 'default', title: 'New Default.sql', sql: 'SELECT 3' });
+    expect(added.position).toBe(2);
+
+    const reordered = store.reorderTabs('p1', 'default', [added.id, 'legacy-space', 'legacy-empty']);
+    expect(reordered.map((t) => t.id)).toEqual([added.id, 'legacy-space', 'legacy-empty']);
+    expect(reordered.map((t) => t.position)).toEqual([0, 1, 2]);
+  });
+});

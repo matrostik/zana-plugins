@@ -391,6 +391,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const activeTabExec = activeTab ? tabResults[activeTab.id] : undefined;
   const running = Boolean(activeTabExec?.running);
+  const submitting = Boolean(activeTabExec?.submitting);
   const result = activeTabExec?.result ?? null;
   const pageOffset = activeTabExec?.pageOffset ?? 0;
 
@@ -489,8 +490,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             });
             // Refresh from server so rollback reflects any earlier reorder that already succeeded.
             onWorkbenchChanged();
+            onError(err instanceof Error ? err.message : String(err));
           }
-          onError(err instanceof Error ? err.message : String(err));
         }
       })
       .finally(() => {
@@ -598,6 +599,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handleCloseTab = async (tabId: string) => {
     if (effectiveTabs.length <= 1 || closingTabs.has(tabId)) return;
+    const originStateKey = workbenchStateKey;
+    const originOrgKey = orgKey;
+    const originDataspace = dataspace;
     closingTabs.add(tabId);
 
     const scheduled = saveTimers.get(tabId);
@@ -608,14 +612,20 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     try {
       await pendingSaves.get(tabId);
       await rpcCall('workbench.deleteTab', { projectId, tabId });
-      queryExec.cleanupDeletedTab(tabId);
-      setDraftByTab((prev) => {
-        if (!(tabId in prev)) return prev;
-        const next = { ...prev };
-        delete next[tabId];
-        return next;
+      queryExec.cleanupDeletedTab(tabId, {
+        stateKey: originStateKey,
+        orgKey: originOrgKey,
+        dataspace: originDataspace
       });
-      deleteCachedEditorState(editorCacheKey(workbenchStateKey, tabId));
+      if (committedRef.current.ownerKey === originStateKey) {
+        setDraftByTab((prev) => {
+          if (!(tabId in prev)) return prev;
+          const next = { ...prev };
+          delete next[tabId];
+          return next;
+        });
+      }
+      deleteCachedEditorState(editorCacheKey(originStateKey, tabId));
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -775,7 +785,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
                 <button
                   className="d360-btn d360-btn-danger"
                   onClick={() => void handleCancelSql()}
-                  disabled={!running || !result?.queryId}
+                  disabled={!running || submitting || !result?.queryId}
                 >
                   ■ Cancel
                 </button>
