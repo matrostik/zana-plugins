@@ -24,6 +24,7 @@ import {
   MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
   UI_SQL_EXPORT_MAX_ROWS,
+  UI_SQL_MAX_PAGE_SIZE,
   UI_SQL_PAGE_SIZE,
   type CatalogSectionKind,
   type CatalogSectionResult,
@@ -1909,7 +1910,7 @@ export class D360Toolkit {
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
     const dsPrefix = this.findCachedDataspaceInfo(params.orgKey, ds)?.prefix;
     const version = await this.resolveApiVersion(params.orgKey);
-    const pageSize = clampPositiveInt(params.pageSize, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const pageSize = clampPositiveInt(params.pageSize, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     let result: SqlExecutionResult;
     try {
@@ -2022,7 +2023,7 @@ export class D360Toolkit {
     const dsPrefix = this.findCachedDataspaceInfo(orgKey, ds)?.prefix;
     const rawOffset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0;
     const offset = Math.max(0, Math.floor(rawOffset));
-    const limit = clampPositiveInt(options.limit, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const limit = clampPositiveInt(options.limit, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     const res = await this.transport.request(orgKey, {
       method: 'GET',
@@ -2066,7 +2067,7 @@ export class D360Toolkit {
     const limit =
       params.caller === 'agent'
         ? clampPositiveInt(params.maxRows, AGENT_SQL_MAX_ROWS, AGENT_SQL_DEFAULT_ROWS)
-        : clampPositiveInt(params.maxRows, UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+        : clampPositiveInt(params.maxRows, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
 
     const start = this.now();
     let result = await this.submitSql({

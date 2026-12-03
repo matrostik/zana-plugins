@@ -1,6 +1,9 @@
+import { UI_SQL_PAGE_SIZE, UI_SQL_PAGE_SIZE_OPTIONS } from '../shared/types.ts';
+
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'd360-toolkit:layout:sidebar-width';
 export const EDITOR_HEIGHT_STORAGE_KEY = 'd360-toolkit:layout:editor-height-pct';
 export const SHOW_SYSTEM_OBJECTS_STORAGE_KEY = 'd360-toolkit:show-system-objects';
+export const SQL_PAGE_SIZE_STORAGE_KEY = 'd360-toolkit:sql-page-size';
 export const D360_OBJECT_DRAG_MIME = 'application/x-d360-object';
 export const D360_TAB_DRAG_MIME = 'application/x-d360-tab';
 export const DEFAULT_SIDEBAR_WIDTH = 280;
@@ -10,6 +13,31 @@ export const DEFAULT_EDITOR_HEIGHT_PCT = 42;
 export const MIN_EDITOR_HEIGHT_PCT = 15;
 export const MAX_EDITOR_HEIGHT_PCT = 85;
 export const MIN_SPLIT_PANE_PX = 120;
+
+export function normalizeSqlPageSize(value: number): number {
+  return (UI_SQL_PAGE_SIZE_OPTIONS as readonly number[]).includes(value) ? value : UI_SQL_PAGE_SIZE;
+}
+
+export function readStoredSqlPageSize(): number {
+  if (typeof window === 'undefined') return UI_SQL_PAGE_SIZE;
+  try {
+    const raw = window.localStorage?.getItem(SQL_PAGE_SIZE_STORAGE_KEY);
+    if (!raw) return UI_SQL_PAGE_SIZE;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? normalizeSqlPageSize(parsed) : UI_SQL_PAGE_SIZE;
+  } catch {
+    return UI_SQL_PAGE_SIZE;
+  }
+}
+
+export function writeStoredSqlPageSize(value: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage?.setItem(SQL_PAGE_SIZE_STORAGE_KEY, String(value));
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
 
 export function applyTabOrder<T extends { id: string }>(
   tabs: readonly T[],

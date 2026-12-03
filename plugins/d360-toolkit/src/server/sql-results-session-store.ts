@@ -1,5 +1,6 @@
 import {
   DEFAULT_DATASPACE,
+  UI_SQL_MAX_PAGE_SIZE,
   type SqlExecutionResult,
   type SqlQueryStatusState,
   type SqlSessionResultsByContext,
@@ -39,7 +40,8 @@ function cloneExecutionState(entry: SqlTabExecutionState): SqlTabExecutionState 
     running: entry.running,
     submitting: false,
     ...(entry.orgKey ? { orgKey: entry.orgKey } : {}),
-    ...(entry.dataspace ? { dataspace: entry.dataspace } : {})
+    ...(entry.dataspace ? { dataspace: entry.dataspace } : {}),
+    ...(entry.pageSize ? { pageSize: entry.pageSize } : {})
   };
 }
 
@@ -106,13 +108,18 @@ export function sanitizeSqlTabExecutionState(raw: unknown): SqlTabExecutionState
   const running = Boolean(rec.running) && !rec.submitting && Boolean(result.queryId) && isInProgressStatus;
   const orgKey = typeof rec.orgKey === 'string' && rec.orgKey.trim() ? rec.orgKey.trim() : undefined;
   const dataspace = typeof rec.dataspace === 'string' && rec.dataspace.trim() ? rec.dataspace.trim() : undefined;
+  const pageSize =
+    typeof rec.pageSize === 'number' && Number.isFinite(rec.pageSize) && rec.pageSize >= 1
+      ? Math.min(UI_SQL_MAX_PAGE_SIZE, Math.floor(rec.pageSize))
+      : undefined;
   return {
     result,
     pageOffset,
     running,
     submitting: false,
     ...(orgKey ? { orgKey } : {}),
-    ...(dataspace ? { dataspace } : {})
+    ...(dataspace ? { dataspace } : {}),
+    ...(pageSize ? { pageSize } : {})
   };
 }
 

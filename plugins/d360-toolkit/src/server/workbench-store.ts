@@ -668,10 +668,17 @@ export class WorkbenchStore {
   }
 
   saveQuery(input: { id?: string; projectId: string; title: string; sql: string; dataspace?: string }): SavedQueryRecord {
-    const id = input.id?.trim() || `sq_${randomUUID()}`;
+    const trimmedId = input.id?.trim();
+    const id = trimmedId || `sq_${randomUUID()}`;
     const now = this.now();
     const dataspace = input.dataspace?.trim() || DEFAULT_DATASPACE;
     const title = input.title.trim() || 'Saved Query';
+    const existing = trimmedId
+      ? (this.db
+          .prepare('SELECT created_at FROM saved_queries WHERE id = ? AND project_id = ?')
+          .get(id, input.projectId) as { created_at: number } | undefined)
+      : undefined;
+    const createdAt = existing?.created_at ?? now;
     const { changes } = this.db
       .prepare(
         `INSERT INTO saved_queries (id, project_id, title, sql, dataspace, created_at, updated_at)
@@ -683,9 +690,9 @@ export class WorkbenchStore {
            updated_at = excluded.updated_at
          WHERE saved_queries.project_id = excluded.project_id`
       )
-      .run(id, input.projectId, title, input.sql, dataspace, now, now);
+      .run(id, input.projectId, title, input.sql, dataspace, createdAt, now);
     if (changes === 0) throw new Error('This record belongs to another project.');
-    return { id, projectId: input.projectId, title, sql: input.sql, dataspace, createdAt: now, updatedAt: now };
+    return { id, projectId: input.projectId, title, sql: input.sql, dataspace, createdAt, updatedAt: now };
   }
 
   deleteSavedQuery(projectId: string, queryId: string): void {

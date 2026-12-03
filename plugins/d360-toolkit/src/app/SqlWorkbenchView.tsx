@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { buildPreviewSql, buildStarterSql, isSystemD360Object } from '../shared/d360-utils.ts';
+import { buildCountSql, buildPreviewSql, buildStarterSql, isSystemD360Object } from '../shared/d360-utils.ts';
 import {
   DEFAULT_DATASPACE,
   SCHEMA_GROUP_PAGE_SIZE,
-  UI_SQL_PAGE_SIZE,
+  UI_SQL_PAGE_SIZE_OPTIONS,
   type CatalogLoadProgress,
   type D360ObjectKind,
   type D360ObjectSummary,
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
+  type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
 import { ResizeHandle } from './ResizeHandle.tsx';
@@ -37,12 +38,13 @@ import {
   MIN_SIDEBAR_WIDTH,
   MIN_SPLIT_PANE_PX
 } from './ui-utils.ts';
+import { useLinkedSavedQuery } from './useLinkedSavedQuery.ts';
+import { useSqlPageSize } from './useSqlPageSize.ts';
 
 export interface SqlWorkbenchViewProps {
   projectId: string;
   orgKey: string | null;
   dataspace: string;
-  dataspaceLabel: string;
   dataspacePrefix?: string;
   apiVersion: string;
   catalog: SchemaCatalog | null;
@@ -64,6 +66,8 @@ export interface SqlWorkbenchViewProps {
   onSidebarWidthChange?: (updater: number | ((prev: number) => number)) => void;
   editorHeightPct?: number;
   onEditorHeightPctChange?: (updater: number | ((prev: number) => number)) => void;
+  pageSize?: number;
+  onPageSizeChange?: (next: number) => void;
   tabs: SqlTabRecord[];
   savedQueries: SavedQueryRecord[];
   history: QueryHistoryRecord[];
@@ -95,7 +99,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     projectId,
     orgKey,
     dataspace,
-    dataspaceLabel,
     dataspacePrefix,
     apiVersion,
     catalog,
@@ -121,6 +124,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [localExpandedObj, setLocalExpandedObj] = useState<string | null>(null);
   const [localSidebarWidth, setLocalSidebarWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
   const [localEditorHeightPct, setLocalEditorHeightPct] = useState(DEFAULT_EDITOR_HEIGHT_PCT);
+  const [pageSize, setPageSize] = useSqlPageSize(props.pageSize, props.onPageSizeChange);
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
 
   const showSystemObjects = props.showSystemObjects ?? localShowSystemObjects;
@@ -165,6 +169,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     const ordered = applyTabOrder(base, optimisticTabOrderBySpace[spaceKey]);
     return ordered.map((t) => (titleByTab[t.id] ? { ...t, title: titleByTab[t.id] } : t));
   }, [spaceTabs, localStarterTabs, dataspace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
+  const effectiveTabsRef = useRef(effectiveTabs);
+  effectiveTabsRef.current = effectiveTabs;
 
   const spaceSavedQueries = useMemo(
     () => savedQueries.filter((q) => (q.dataspace || DEFAULT_DATASPACE) === dataspace),
@@ -182,7 +188,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const pendingReorderBySpace = useRef(new Map<string, Promise<void>>()).current;
   const closingTabs = useRef(new Set<string>()).current;
   const ensuringSpaces = useRef(new Set<string>()).current;
-  const pendingSqlLoadRef = useRef<{ dataspace: string; sql: string } | null>(null);
+  const pendingSqlLoadRef = useRef<{ dataspace: string; sql: string; savedQueryId?: string } | null>(null);
   const stopAllPollsRef = useRef<() => void>(() => {});
 
   const flushPendingSaves = useCallback(() => {
@@ -209,6 +215,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   });
 
   const { activeTabId, draftByTab, tabResults, drawer, showAllSpaces } = session;
+  const linkedSavedQueryByTab = session.linkedSavedQueryByTab ?? {};
 
   const setActiveTabId = useCallback(
     (nextId: string) => {
@@ -226,6 +233,37 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     },
     [updateSession]
   );
+
+  const activeTab = effectiveTabs.find((t) => t.id === activeTabId) ?? effectiveTabs[0];
+  const currentSql = activeTab ? (draftByTab[activeTab.id] ?? activeTab.sql) : '';
+
+  const {
+    saveTitle,
+    setSaveTitle,
+    linkedSavedQuery,
+    hasLinkedSavedChanges,
+    updatingSavedQueryId,
+    justUpdatedSavedQueryId,
+    setLinkedSavedQueryForTab,
+    handleSaveCurrentQuery,
+    handleUpdateSavedQuery,
+    handleDeleteSavedQuery
+  } = useLinkedSavedQuery({
+    projectId,
+    dataspace,
+    workbenchStateKey,
+    activeTab,
+    currentSql,
+    spaceSavedQueries,
+    linkedSavedQueryByTab,
+    committedRef,
+    effectiveTabsRef,
+    closingTabs,
+    updateSession,
+    rpcCall,
+    onWorkbenchChanged,
+    onError
+  });
 
   const setDrawer = useCallback(
     (nextDrawer: 'none' | 'saved' | 'history') => {
@@ -263,6 +301,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     projectId,
     orgKey,
     dataspace,
+    pageSize,
     tabResults,
     committedRef,
     updateTabResult,
@@ -274,7 +313,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   stopAllPollsRef.current = queryExec.stopAllPolls;
 
   const [insertRequest, setInsertRequest] = useState<{ seq: number; text: string } | null>(null);
-  const [saveTitle, setSaveTitle] = useState('');
   const [exporting, setExporting] = useState(false);
 
   // Drag-and-drop state for dragging Schema Explorer objects onto the SQL editor.
@@ -328,13 +366,14 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     if (ensuringSpaces.has(spaceKey)) return;
     ensuringSpaces.add(spaceKey);
 
-    const pendingForSpace = pendingSqlLoadRef.current?.dataspace === dataspace ? pendingSqlLoadRef.current.sql : null;
+    const pendingForSpace = pendingSqlLoadRef.current?.dataspace === dataspace ? pendingSqlLoadRef.current : null;
     const starterSql =
-      pendingForSpace ??
+      pendingForSpace?.sql ??
       buildStarterSql(dataspace, {
         prefix: effectiveDataspacePrefix,
         sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
       });
+    const pendingSavedQueryId = pendingForSpace?.savedQueryId;
     if (pendingForSpace) {
       pendingSqlLoadRef.current = null;
     }
@@ -350,6 +389,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         if (cancelled) return;
         setLocalStarterTabs((prev) => ({ ...prev, [dataspace]: created }));
         setActiveTabId(created.id);
+        if (pendingSavedQueryId) {
+          setLinkedSavedQueryForTab(created.id, pendingSavedQueryId);
+        }
         onWorkbenchChanged();
       })
       .catch((err) => {
@@ -374,6 +416,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     spaceTabs.length,
     rpcCall,
     setActiveTabId,
+    setLinkedSavedQueryForTab,
     onWorkbenchChanged,
     onError,
     ensuringSpaces
@@ -386,14 +429,14 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     }
   }, [isSynced, effectiveTabs, activeTabId, setActiveTabId]);
 
-  const activeTab = effectiveTabs.find((t) => t.id === activeTabId) ?? effectiveTabs[0];
-  const currentSql = activeTab ? (draftByTab[activeTab.id] ?? activeTab.sql) : '';
+
 
   const activeTabExec = activeTab ? tabResults[activeTab.id] : undefined;
   const running = Boolean(activeTabExec?.running);
   const submitting = Boolean(activeTabExec?.submitting);
   const result = activeTabExec?.result ?? null;
   const pageOffset = activeTabExec?.pageOffset ?? 0;
+  const resultPageSize = activeTabExec?.pageSize ?? pageSize;
 
   const runningTabIds = useMemo(() => {
     const ids = new Set<string>();
@@ -436,6 +479,16 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
       void enqueueTabSave(id, latestTitle, nextSql, tabDataspace);
     };
     saveTimers.set(id, { timer: setTimeout(saveDraft, 500), save: saveDraft });
+  };
+
+  const handleReplaceWithGeneratedSql = (sql: string) => {
+    setLinkedSavedQueryForTab(activeTab?.id, null);
+    handleSqlChange(sql);
+  };
+
+  const handleClearQuery = () => {
+    if (!activeTab || currentSql.length === 0) return;
+    handleSqlChange('');
   };
 
   const handleRenameTab = async (tab: SqlTabRecord, rawTitle: string) => {
@@ -505,20 +558,39 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   // Apply deferred SQL load after a cross-space Saved Query / History switch finishes landing on the target space.
   useEffect(() => {
+    if (!isSynced) return;
     const pending = pendingSqlLoadRef.current;
     if (!pending || pending.dataspace !== dataspace || !activeTab) return;
     pendingSqlLoadRef.current = null;
     handleSqlChange(pending.sql);
-  }, [dataspace, activeTab]);
+    setLinkedSavedQueryForTab(activeTab.id, pending.savedQueryId ?? null);
+  }, [isSynced, dataspace, activeTab]);
 
-  const handleLoadQueryFromDrawer = async (sql: string, itemDataspace: string, label: string) => {
+  const handleLoadQueryFromDrawer = async (
+    sql: string,
+    itemDataspace: string,
+    label: string,
+    savedQueryId?: string
+  ) => {
     const targetDs = itemDataspace || DEFAULT_DATASPACE;
     if (targetDs !== dataspace) {
-      pendingSqlLoadRef.current = { dataspace: targetDs, sql };
-      await onSwitchDataspace(targetDs, `Switched Data Space to "${targetDs}" to load ${label}.`);
+      const pending = { dataspace: targetDs, sql, savedQueryId };
+      pendingSqlLoadRef.current = pending;
+      try {
+        const switched = await onSwitchDataspace(targetDs, `Switched Data Space to "${targetDs}" to load ${label}.`);
+        if (switched === false && pendingSqlLoadRef.current === pending) {
+          pendingSqlLoadRef.current = null;
+        }
+      } catch (err) {
+        if (pendingSqlLoadRef.current === pending) {
+          pendingSqlLoadRef.current = null;
+        }
+        throw err;
+      }
       return;
     }
     handleSqlChange(sql);
+    setLinkedSavedQueryForTab(activeTab?.id, savedQueryId ?? null);
   };
 
   const insertToken = (text: string) => {
@@ -553,6 +625,21 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const handleCancelSql = () => queryExec.cancelSql(activeTab?.id, result);
   const handleClearResults = () => queryExec.clearTabResult(activeTab?.id, running);
   const handlePage = (nextOffset: number) => queryExec.fetchPage(activeTab?.id, result, nextOffset);
+
+  const handlePageSizeChange = (rawSize: number) => {
+    const nextSize = setPageSize(rawSize);
+    if (
+      result &&
+      result.status === 'FINISHED' &&
+      result.queryId &&
+      result.queryId !== 'sync' &&
+      !running &&
+      !submitting &&
+      resultPageSize !== nextSize
+    ) {
+      void queryExec.fetchPage(activeTab?.id, result, 0, nextSize);
+    }
+  };
 
   const handleExport = async (format: 'csv' | 'json') => {
     if (!orgKey || !result?.queryId) return;
@@ -624,6 +711,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           delete next[tabId];
           return next;
         });
+        setLinkedSavedQueryForTab(tabId, null);
       }
       deleteCachedEditorState(editorCacheKey(originStateKey, tabId));
       onWorkbenchChanged();
@@ -634,30 +722,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     }
   };
 
-  const handleSaveCurrentQuery = async () => {
-    const title = saveTitle.trim() || activeTab?.title || 'Saved Query';
-    try {
-      await rpcCall('workbench.saveQuery', {
-        projectId,
-        title,
-        sql: currentSql,
-        dataspace
-      });
-      setSaveTitle('');
-      onWorkbenchChanged();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
-  const handleDeleteSavedQuery = async (queryId: string) => {
-    try {
-      await rpcCall('workbench.deleteSavedQuery', { projectId, queryId });
-      onWorkbenchChanged();
-    } catch (err) {
-      onError(err instanceof Error ? err.message : String(err));
-    }
-  };
 
   const isSchemaObjectDrag = (e: DragEvent): boolean =>
     Boolean(draggingObjectName) || Array.from(e.dataTransfer?.types ?? []).includes(D360_OBJECT_DRAG_MIME);
@@ -697,7 +762,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     if (!rawDroppedName) return;
     const matchedObject = catalog?.objects.find((obj) => obj.name === rawDroppedName);
     if (matchedObject) {
-      handleSqlChange(buildPreviewSql(matchedObject.name));
+      handleReplaceWithGeneratedSql(buildPreviewSql(matchedObject.name));
     }
   };
 
@@ -706,7 +771,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
       <SchemaExplorer
         orgKey={orgKey}
         dataspace={dataspace}
-        dataspaceLabel={dataspaceLabel}
         dataspacePrefix={dataspacePrefix ?? catalog?.dataspacePrefix}
         catalog={catalog}
         catalogLoading={catalogLoading}
@@ -725,7 +789,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         onExpandedObjChange={setExpandedObj}
         sidebarWidth={sidebarWidth}
         insertToken={insertToken}
-        handleSqlChange={handleSqlChange}
+        onGenerateSql={handleReplaceWithGeneratedSql}
         onObjectDragStart={(name) => setDraggingObjectName(name)}
         onObjectDragEnd={() => {
           editorDragDepthRef.current = 0;
@@ -773,45 +837,27 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             onDragLeaveCapture={handleEditorDragLeaveCapture}
             onDropCapture={handleEditorDropCapture}
           >
-            <div className="d360-editor-toolbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <button
-                  className="d360-btn d360-btn-primary"
-                  onClick={() => void handleRunSql()}
-                  disabled={running || !orgKey}
-                >
-                  ▶ {running ? 'Running…' : 'Run Query'}
-                </button>
-                <button
-                  className="d360-btn d360-btn-danger"
-                  onClick={() => void handleCancelSql()}
-                  disabled={!running || submitting || !result?.queryId}
-                >
-                  ■ Cancel
-                </button>
-                <span className="d360-badge d360-badge-ds" title={`Active Data Space: ${dataspaceLabel}`}>
-                  Space: {dataspace}
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
-                {result && (
-                  <span
-                    className={`d360-badge ${
-                      result.status === 'FINISHED'
-                        ? 'd360-badge-rt'
-                        : result.status === 'FAILED'
-                          ? 'd360-badge-danger'
-                          : 'd360-badge-prod'
-                    }`}
-                  >
-                    {result.status}
-                  </span>
-                )}
-                <code style={{ opacity: 0.7 }}>
-                  POST /services/data/{apiVersion}/ssot/query-sql?dataspace={dataspace}
-                </code>
-              </div>
-            </div>
+            <SqlEditorToolbar
+              orgKey={orgKey}
+              dataspace={dataspace}
+              apiVersion={apiVersion}
+              running={running}
+              submitting={submitting}
+              result={result}
+              canClearQuery={Boolean(activeTab && currentSql.length > 0)}
+              canSaveSql={Boolean(currentSql.trim())}
+              linkedSavedQuery={linkedSavedQuery}
+              hasLinkedSavedChanges={hasLinkedSavedChanges}
+              updatingSavedQuery={Boolean(linkedSavedQuery && updatingSavedQueryId === linkedSavedQuery.id)}
+              justUpdatedSavedQuery={Boolean(linkedSavedQuery && justUpdatedSavedQueryId === linkedSavedQuery.id)}
+              onRun={() => void handleRunSql()}
+              onCancel={() => void handleCancelSql()}
+              onClearQuery={handleClearQuery}
+              onSaveLinkedUpdates={() => {
+                if (linkedSavedQuery) void handleUpdateSavedQuery(linkedSavedQuery);
+              }}
+              onUnlinkSavedQuery={() => setLinkedSavedQueryForTab(activeTab?.id, null)}
+            />
 
             <SqlEditor
               contextKey={workbenchStateKey}
@@ -849,68 +895,19 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
           {/* Paginated Results */}
           <div className="d360-results-pane" data-testid="d360-results-pane">
-            <div className="d360-results-bar">
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-                {result ? (
-                  <>
-                    <span className="d360-badge d360-badge-ds">Space: {result.dataspace || dataspace}</span>
-                    <span>
-                      <strong>{result.totalRowCount ?? result.returnedRowCount}</strong> rows (showing{' '}
-                      {result.returnedRowCount > 0 ? pageOffset + 1 : 0}–{pageOffset + result.returnedRowCount})
-                    </span>
-                    <span>·</span>
-                    <span>
-                      <strong>{result.latencyMs} ms</strong>
-                    </span>
-                    <span>·</span>
-                    <code>{result.queryId}</code>
-                  </>
-                ) : (
-                  <span style={{ opacity: 0.7 }}>
-                    Run a Data 360 SQL query in <code>{dataspace}</code> to inspect results.
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <button
-                  className="d360-btn d360-btn-sm"
-                  disabled={!result || running || submitting || pageOffset === 0}
-                  onClick={() => void handlePage(Math.max(0, pageOffset - UI_SQL_PAGE_SIZE))}
-                >
-                  ◀ Prev
-                </button>
-                <button
-                  className="d360-btn d360-btn-sm"
-                  disabled={!result || running || submitting || !result.hasMore}
-                  onClick={() => void handlePage(pageOffset + UI_SQL_PAGE_SIZE)}
-                >
-                  Next ▶
-                </button>
-                <button
-                  className="d360-btn d360-btn-sm"
-                  disabled={!result || exporting || result.status !== 'FINISHED'}
-                  onClick={() => void handleExport('csv')}
-                >
-                  Export CSV
-                </button>
-                <button
-                  className="d360-btn d360-btn-sm"
-                  disabled={!result || exporting || result.status !== 'FINISHED'}
-                  onClick={() => void handleExport('json')}
-                >
-                  Export JSON
-                </button>
-                <button
-                  type="button"
-                  className="d360-btn d360-btn-sm"
-                  disabled={!result || running}
-                  onClick={handleClearResults}
-                  title="Clear SQL results for this tab"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
+            <SqlResultsBar
+              result={result}
+              pageOffset={pageOffset}
+              pageSize={result ? resultPageSize : pageSize}
+              running={running}
+              submitting={submitting}
+              exporting={exporting}
+              onPageSizeChange={handlePageSizeChange}
+              onPrevPage={() => void handlePage(Math.max(0, pageOffset - resultPageSize))}
+              onNextPage={() => void handlePage(pageOffset + resultPageSize)}
+              onExport={(fmt) => void handleExport(fmt)}
+              onClearResults={handleClearResults}
+            />
 
             <SqlResultsTable result={result} />
           </div>
@@ -942,13 +939,254 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             totalHistoryCount={history.length}
             saveTitle={saveTitle}
             setSaveTitle={setSaveTitle}
+            canSaveCurrentSql={Boolean(currentSql.trim())}
+            linkedSavedQueryId={linkedSavedQuery?.id ?? null}
+            hasLinkedSavedChanges={hasLinkedSavedChanges}
+            updatingSavedQueryId={updatingSavedQueryId}
+            justUpdatedSavedQueryId={justUpdatedSavedQueryId}
             onClose={() => setDrawer('none')}
             handleSaveCurrentQuery={handleSaveCurrentQuery}
+            onUpdateSavedQuery={handleUpdateSavedQuery}
             onLoadQuery={handleLoadQueryFromDrawer}
             onDeleteSavedQuery={handleDeleteSavedQuery}
           />
         </>
       )}
+    </div>
+  );
+}
+
+interface LinkedSavedQueryBarProps {
+  savedQuery: SavedQueryRecord;
+  canSaveSql: boolean;
+  hasChanges: boolean;
+  updating: boolean;
+  justUpdated: boolean;
+  onSaveUpdates: () => void;
+  onUnlink: () => void;
+}
+
+function LinkedSavedQueryBar({
+  savedQuery,
+  canSaveSql,
+  hasChanges,
+  updating,
+  justUpdated,
+  onSaveUpdates,
+  onUnlink
+}: LinkedSavedQueryBarProps) {
+  return (
+    <div className="d360-saved-link-bar" data-testid="d360-linked-saved-query">
+      <span className="d360-saved-link-label" title={`Linked saved query: ${savedQuery.title}`}>
+        ★ {savedQuery.title}
+        {hasChanges && (
+          <span className="d360-modified-dot" title="Unsaved changes" aria-label="Unsaved changes" />
+        )}
+      </span>
+      <button
+        type="button"
+        className={`d360-btn d360-btn-sm ${hasChanges ? 'd360-btn-primary' : ''}`}
+        disabled={!canSaveSql || !hasChanges || updating}
+        onClick={onSaveUpdates}
+        title={`Save updates to "${savedQuery.title}"`}
+      >
+        {updating ? 'Saving…' : justUpdated ? 'Saved ✓' : 'Save Updates'}
+      </button>
+      <button
+        type="button"
+        className="d360-doc-tab-btn"
+        aria-label="Unlink saved query"
+        title="Detach tab from saved query"
+        onClick={onUnlink}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+interface SqlEditorToolbarProps {
+  orgKey: string | null;
+  dataspace: string;
+  apiVersion: string;
+  running: boolean;
+  submitting: boolean;
+  result: SqlExecutionResult | null;
+  canClearQuery: boolean;
+  canSaveSql: boolean;
+  linkedSavedQuery: SavedQueryRecord | null;
+  hasLinkedSavedChanges: boolean;
+  updatingSavedQuery: boolean;
+  justUpdatedSavedQuery: boolean;
+  onRun: () => void;
+  onCancel: () => void;
+  onClearQuery: () => void;
+  onSaveLinkedUpdates: () => void;
+  onUnlinkSavedQuery: () => void;
+}
+
+function SqlEditorToolbar(props: SqlEditorToolbarProps) {
+  const { orgKey, dataspace, apiVersion, running, submitting, result, linkedSavedQuery } = props;
+  const statusClass =
+    result?.status === 'FINISHED'
+      ? 'd360-badge-rt'
+      : result?.status === 'FAILED'
+        ? 'd360-badge-danger'
+        : 'd360-badge-prod';
+  return (
+    <div className="d360-editor-toolbar">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <button type="button" className="d360-btn d360-btn-primary" onClick={props.onRun} disabled={running || !orgKey}>
+          ▶ {running ? 'Running…' : 'Run Query'}
+        </button>
+        <button
+          type="button"
+          className="d360-btn d360-btn-danger"
+          onClick={props.onCancel}
+          disabled={!running || submitting || !result?.queryId}
+        >
+          ■ Cancel
+        </button>
+        <button
+          type="button"
+          className="d360-btn"
+          onClick={props.onClearQuery}
+          disabled={!props.canClearQuery}
+          title="Clear SQL query in this tab"
+        >
+          Clear Query
+        </button>
+        {linkedSavedQuery && (
+          <LinkedSavedQueryBar
+            savedQuery={linkedSavedQuery}
+            canSaveSql={props.canSaveSql}
+            hasChanges={props.hasLinkedSavedChanges}
+            updating={props.updatingSavedQuery}
+            justUpdated={props.justUpdatedSavedQuery}
+            onSaveUpdates={props.onSaveLinkedUpdates}
+            onUnlink={props.onUnlinkSavedQuery}
+          />
+        )}
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
+        {result && <span className={`d360-badge ${statusClass}`}>{result.status}</span>}
+        <code style={{ opacity: 0.7 }}>
+          POST /services/data/{apiVersion}/ssot/query-sql?dataspace={dataspace}
+        </code>
+      </div>
+    </div>
+  );
+}
+
+interface SqlResultsPaginationProps {
+  hasResult: boolean;
+  hasMore: boolean;
+  pageOffset: number;
+  pageSize: number;
+  busy: boolean;
+  onPageSizeChange: (nextSize: number) => void;
+  onPrevPage: () => void;
+  onNextPage: () => void;
+}
+
+function SqlResultsPagination({
+  hasResult,
+  hasMore,
+  pageOffset,
+  pageSize,
+  busy,
+  onPageSizeChange,
+  onPrevPage,
+  onNextPage
+}: SqlResultsPaginationProps) {
+  return (
+    <>
+      <select
+        className="d360-page-size-select"
+        aria-label="Rows per page"
+        title="Rows per page"
+        value={pageSize}
+        disabled={busy}
+        onChange={(e) => onPageSizeChange(Number(e.target.value))}
+      >
+        {UI_SQL_PAGE_SIZE_OPTIONS.map((size) => (
+          <option key={size} value={size}>
+            {size} / page
+          </option>
+        ))}
+      </select>
+      <button type="button" className="d360-btn d360-btn-sm" disabled={!hasResult || busy || pageOffset === 0} onClick={onPrevPage}>
+        ◀ Prev
+      </button>
+      <button type="button" className="d360-btn d360-btn-sm" disabled={!hasResult || busy || !hasMore} onClick={onNextPage}>
+        Next ▶
+      </button>
+    </>
+  );
+}
+
+interface SqlResultsBarProps {
+  result: SqlExecutionResult | null;
+  pageOffset: number;
+  pageSize: number;
+  running: boolean;
+  submitting: boolean;
+  exporting: boolean;
+  onPageSizeChange: (nextSize: number) => void;
+  onPrevPage: () => void;
+  onNextPage: () => void;
+  onExport: (format: 'csv' | 'json') => void;
+  onClearResults: () => void;
+}
+
+function SqlResultsBar(props: SqlResultsBarProps) {
+  const { result, pageOffset, pageSize, running, submitting, exporting } = props;
+  const exportDisabled = !result || exporting || result.status !== 'FINISHED';
+  return (
+    <div className="d360-results-bar">
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        {result ? (
+          <>
+            <span>
+              <strong>{result.totalRowCount ?? result.returnedRowCount}</strong> rows (showing{' '}
+              {result.returnedRowCount > 0 ? pageOffset + 1 : 0}–{pageOffset + result.returnedRowCount})
+            </span>
+            <span>·</span>
+            <span><strong>{result.latencyMs} ms</strong></span>
+            <span>·</span>
+            <code>{result.queryId}</code>
+          </>
+        ) : (
+          <span style={{ opacity: 0.7 }}>Run a Data 360 SQL query to inspect results.</span>
+        )}
+      </div>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <SqlResultsPagination
+          hasResult={Boolean(result)}
+          hasMore={Boolean(result?.hasMore)}
+          pageOffset={pageOffset}
+          pageSize={pageSize}
+          busy={running || submitting}
+          onPageSizeChange={props.onPageSizeChange}
+          onPrevPage={props.onPrevPage}
+          onNextPage={props.onNextPage}
+        />
+        <button type="button" className="d360-btn d360-btn-sm" disabled={exportDisabled} onClick={() => props.onExport('csv')}>
+          Export CSV
+        </button>
+        <button type="button" className="d360-btn d360-btn-sm" disabled={exportDisabled} onClick={() => props.onExport('json')}>
+          Export JSON
+        </button>
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm"
+          disabled={!result || running}
+          onClick={props.onClearResults}
+          title="Clear SQL results for this tab"
+        >
+          Clear
+        </button>
+      </div>
     </div>
   );
 }
@@ -963,7 +1201,6 @@ interface IndexedCatalogObject {
 function SchemaExplorer({
   orgKey,
   dataspace,
-  dataspaceLabel,
   dataspacePrefix,
   catalog,
   catalogLoading,
@@ -982,13 +1219,12 @@ function SchemaExplorer({
   onExpandedObjChange,
   sidebarWidth,
   insertToken,
-  handleSqlChange,
+  onGenerateSql,
   onObjectDragStart,
   onObjectDragEnd
 }: {
   orgKey: string | null;
   dataspace: string;
-  dataspaceLabel: string;
   dataspacePrefix?: string;
   catalog: SchemaCatalog | null;
   catalogLoading: boolean;
@@ -1007,7 +1243,7 @@ function SchemaExplorer({
   onExpandedObjChange: (next: string | null) => void;
   sidebarWidth: number;
   insertToken: (text: string) => void;
-  handleSqlChange: (sql: string) => void;
+  onGenerateSql: (sql: string) => void;
   onObjectDragStart: (objectName: string) => void;
   onObjectDragEnd: () => void;
 }) {
@@ -1113,14 +1349,6 @@ function SchemaExplorer({
               '↻ Refresh'
             )}
           </button>
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-          <span className="d360-badge d360-badge-ds" title={`Scoped to Data Space: ${dataspaceLabel}`}>
-            {dataspace}
-          </span>
-          {dataspacePrefix && (
-            <span className="d360-badge d360-badge-muted">prefix: {dataspacePrefix}</span>
-          )}
         </div>
         <SearchInput
           value={schemaSearch}
@@ -1240,18 +1468,28 @@ function SchemaExplorer({
                       </div>
                       {isOpen && (
                         <div className="d360-fields">
-                          <div style={{ marginBottom: 4, display: 'flex', gap: 4 }}>
+                          <div style={{ marginBottom: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             <button
+                              type="button"
                               className="d360-btn d360-btn-sm"
                               onClick={() => insertToken(obj.name)}
                             >
                               + Insert Name
                             </button>
                             <button
+                              type="button"
                               className="d360-btn d360-btn-sm"
-                              onClick={() => handleSqlChange(buildPreviewSql(obj.name))}
+                              onClick={() => onGenerateSql(buildPreviewSql(obj.name))}
                             >
                               Preview 50
+                            </button>
+                            <button
+                              type="button"
+                              className="d360-btn d360-btn-sm"
+                              title={`Insert SELECT COUNT(*) query for ${obj.name}`}
+                              onClick={() => onGenerateSql(buildCountSql(obj.name))}
+                            >
+                              Count
                             </button>
                           </div>
                           {obj.fields.length === 0 && describingObj === obj.name ? (
@@ -1363,8 +1601,14 @@ function SqlQueryDrawer({
   totalHistoryCount,
   saveTitle,
   setSaveTitle,
+  canSaveCurrentSql,
+  linkedSavedQueryId,
+  hasLinkedSavedChanges,
+  updatingSavedQueryId,
+  justUpdatedSavedQueryId,
   onClose,
   handleSaveCurrentQuery,
+  onUpdateSavedQuery,
   onLoadQuery,
   onDeleteSavedQuery
 }: {
@@ -1379,9 +1623,15 @@ function SqlQueryDrawer({
   totalHistoryCount: number;
   saveTitle: string;
   setSaveTitle: (title: string) => void;
+  canSaveCurrentSql: boolean;
+  linkedSavedQueryId: string | null;
+  hasLinkedSavedChanges: boolean;
+  updatingSavedQueryId: string | null;
+  justUpdatedSavedQueryId: string | null;
   onClose: () => void;
   handleSaveCurrentQuery: () => Promise<void>;
-  onLoadQuery: (sql: string, itemDataspace: string, label: string) => Promise<void>;
+  onUpdateSavedQuery: (sq: SavedQueryRecord) => Promise<void>;
+  onLoadQuery: (sql: string, itemDataspace: string, label: string, savedQueryId?: string) => Promise<void>;
   onDeleteSavedQuery: (id: string) => Promise<void>;
 }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -1428,7 +1678,12 @@ function SqlQueryDrawer({
               onChange={(e) => setSaveTitle(e.target.value)}
               placeholder={`Save in ${activeDataspace} as...`}
             />
-            <button className="d360-btn d360-btn-primary d360-btn-sm" onClick={() => void handleSaveCurrentQuery()}>
+            <button
+              type="button"
+              className="d360-btn d360-btn-primary d360-btn-sm"
+              disabled={!canSaveCurrentSql}
+              onClick={() => void handleSaveCurrentQuery()}
+            >
               Save
             </button>
           </div>
@@ -1446,16 +1701,38 @@ function SqlQueryDrawer({
             savedQueries.map((sq) => {
               const sqSpace = sq.dataspace || DEFAULT_DATASPACE;
               const isOtherSpace = sqSpace !== activeDataspace;
+              const isLinked = sq.id === linkedSavedQueryId && !isOtherSpace;
+              const isUpdating = updatingSavedQueryId === sq.id;
+              const isJustUpdated = justUpdatedSavedQueryId === sq.id;
               return (
                 <div
                   key={sq.id}
-                  className="d360-dg-card"
+                  className={`d360-dg-card${isLinked ? ' selected' : ''}`}
                   title={isOtherSpace ? `Click to switch to "${sqSpace}" and load query` : 'Click to load query'}
-                  onClick={() => void onLoadQuery(sq.sql, sqSpace, `"${sq.title}"`)}
+                  onClick={() => void onLoadQuery(sq.sql, sqSpace, `"${sq.title}"`, sq.id)}
                 >
                   <div className="d360-row-between">
-                    <strong>{sq.title}</strong>
-                    <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
+                    <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {sq.title}
+                    </strong>
+                    <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className={`d360-btn d360-btn-sm${isLinked && hasLinkedSavedChanges ? ' d360-btn-primary' : ''}`}
+                        aria-label={`Update ${sq.title}`}
+                        title={
+                          isOtherSpace
+                            ? `Switch to "${sqSpace}" to update this saved query`
+                            : 'Save current editor SQL into this saved query'
+                        }
+                        disabled={!canSaveCurrentSql || isOtherSpace || isUpdating}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onUpdateSavedQuery(sq);
+                        }}
+                      >
+                        {isUpdating ? 'Saving…' : isJustUpdated ? 'Updated' : 'Update'}
+                      </button>
                       <button
                         type="button"
                         className="d360-btn d360-btn-sm"
@@ -1480,10 +1757,15 @@ function SqlQueryDrawer({
                       </button>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4 }}>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 4, flexWrap: 'wrap' }}>
                     <span className={`d360-badge ${isOtherSpace ? 'd360-badge-prod' : 'd360-badge-ds'}`}>
                       {sqSpace}
                     </span>
+                    {isLinked && (
+                      <span className={`d360-badge ${hasLinkedSavedChanges ? 'd360-badge-prod' : 'd360-badge-rt'}`}>
+                        {hasLinkedSavedChanges ? 'Modified' : 'Loaded'}
+                      </span>
+                    )}
                     {isOtherSpace && (
                       <span style={{ fontSize: 10.5, opacity: 0.7 }}>switches space on click</span>
                     )}

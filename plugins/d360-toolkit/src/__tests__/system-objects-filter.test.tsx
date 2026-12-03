@@ -119,7 +119,6 @@ describe('System objects visibility setting in Schema Explorer & Project Org set
         projectId="proj-1"
         orgKey="d360-dev"
         dataspace="default"
-        dataspaceLabel="Default"
         apiVersion="v66.0"
         catalog={makeCatalogWithSystemObjects()}
         catalogLoading={false}

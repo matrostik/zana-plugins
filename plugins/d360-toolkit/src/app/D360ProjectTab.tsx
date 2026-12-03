@@ -22,6 +22,7 @@ import {
   writeStoredBoolean,
   writeStoredNumber
 } from './ui-utils.ts';
+import { useSqlPageSize } from './useSqlPageSize.ts';
 import { loadProjectSession, patchProjectSession, type ActiveProjectView } from './projectSessionStore.ts';
 import { useD360ThemeMode, type ThemeModePreference } from './themeMode.ts';
 import { useD360ProjectData } from './useD360ProjectData.ts';
@@ -68,6 +69,7 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
   const [showSystemObjects, setShowSystemObjectsState] = useState<boolean>(() =>
     readStoredBoolean(SHOW_SYSTEM_OBJECTS_STORAGE_KEY, false)
   );
+  const [sqlPageSize, setSqlPageSize] = useSqlPageSize();
 
   const setShowSystemObjects = useCallback((next: boolean) => {
     setShowSystemObjectsState(next);
@@ -204,6 +206,8 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
         onEditorHeightPctChange={setEditorHeightPct}
         showSystemObjects={showSystemObjects}
         onToggleSystemObjects={setShowSystemObjects}
+        sqlPageSize={sqlPageSize}
+        onSqlPageSizeChange={setSqlPageSize}
         rpcCall={rpcCall}
         state={state}
       />
@@ -355,6 +359,8 @@ function ProjectWorkspaceBody({
   onEditorHeightPctChange,
   showSystemObjects,
   onToggleSystemObjects,
+  sqlPageSize,
+  onSqlPageSizeChange,
   rpcCall,
   state
 }: {
@@ -366,6 +372,8 @@ function ProjectWorkspaceBody({
   onEditorHeightPctChange: (updater: number | ((prev: number) => number)) => void;
   showSystemObjects: boolean;
   onToggleSystemObjects: (next: boolean) => void;
+  sqlPageSize: number;
+  onSqlPageSizeChange: (next: number) => void;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   state: ReturnType<typeof useD360ProjectData>;
 }) {
@@ -431,7 +439,6 @@ function ProjectWorkspaceBody({
         projectId={projectId}
         orgKey={state.activeOrgKey}
         dataspace={effectiveDataspace}
-        dataspaceLabel={state.activeDataspaceInfo?.label ?? effectiveDataspace}
         dataspacePrefix={state.activeDataspaceInfo?.prefix ?? state.catalog?.dataspacePrefix}
         apiVersion={state.apiVersion}
         catalog={state.catalog}
@@ -453,6 +460,8 @@ function ProjectWorkspaceBody({
         onSidebarWidthChange={onSidebarWidthChange}
         editorHeightPct={editorHeightPct}
         onEditorHeightPctChange={onEditorHeightPctChange}
+        pageSize={sqlPageSize}
+        onPageSizeChange={onSqlPageSizeChange}
         tabs={state.workbench?.tabs ?? []}
         savedQueries={state.workbench?.savedQueries ?? []}
         history={state.workbench?.history ?? []}
