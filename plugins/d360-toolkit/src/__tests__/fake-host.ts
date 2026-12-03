@@ -50,17 +50,25 @@ export function createMemoryPluginDb(): PluginDatabase {
     },
     migrate(statements: readonly string[]) {
       sqlite.exec(
-        'CREATE TABLE IF NOT EXISTS _migrations (statement TEXT PRIMARY KEY, applied_at_ms INTEGER NOT NULL)'
+        'CREATE TABLE IF NOT EXISTS _migrations (idx INTEGER PRIMARY KEY, statement TEXT NOT NULL, applied_at_ms INTEGER NOT NULL)'
       );
-      const hasMigration = sqlite.prepare('SELECT 1 FROM _migrations WHERE statement = ?');
+      const getMigration = sqlite.prepare('SELECT statement FROM _migrations WHERE idx = ?');
       const recordMigration = sqlite.prepare(
-        'INSERT INTO _migrations (statement, applied_at_ms) VALUES (?, ?)'
+        'INSERT INTO _migrations (idx, statement, applied_at_ms) VALUES (?, ?, ?)'
       );
-      for (const statement of statements) {
-        if (hasMigration.get(statement)) continue;
+      statements.forEach((statement, idx) => {
+        const existing = getMigration.get(idx) as { statement: string } | undefined;
+        if (existing) {
+          if (existing.statement !== statement) {
+            throw new Error(
+              `migration ${idx} does not match the recorded statement; append a new migration instead of changing or reusing an index`
+            );
+          }
+          return;
+        }
         sqlite.prepare(statement).run();
-        recordMigration.run(statement, Date.now());
-      }
+        recordMigration.run(idx, statement, Date.now());
+      });
     },
     transaction<T>(fn: () => T): T {
       sqlite.exec('BEGIN');

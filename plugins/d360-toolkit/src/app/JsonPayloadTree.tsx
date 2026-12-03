@@ -97,6 +97,15 @@ function applyCollapsedBranches(lines: FlatJsonLine[], collapsedIds: ReadonlySet
   return visible;
 }
 
+function getJsonValueClassName(value: unknown, isBranch: boolean): string {
+  if (isBranch) return 'd360-json-branch';
+  if (value === null || value === undefined) return 'd360-json-null';
+  if (typeof value === 'string') return 'd360-json-str';
+  if (typeof value === 'number') return 'd360-json-num';
+  if (typeof value === 'boolean') return 'd360-json-bool';
+  return '';
+}
+
 function JsonTreeRow({
   line,
   collapsed,
@@ -108,6 +117,7 @@ function JsonTreeRow({
   searching: boolean;
   onToggle: (id: string) => void;
 }) {
+  const valueClass = getJsonValueClassName(line.value, line.isBranch);
   return (
     <div className="d360-json-line" style={{ paddingLeft: line.depth * 16 + 6 }}>
       {line.isBranch ? (
@@ -124,9 +134,9 @@ function JsonTreeRow({
       ) : (
         <span className="d360-json-caret" aria-hidden="true" />
       )}
-      <span style={{ color: 'var(--d360-accent)' }}>{line.key}</span>
-      <span style={{ opacity: 0.6 }}>:</span>
-      <span>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
+      <span className="d360-json-key">{line.key}</span>
+      <span className="d360-json-colon">:</span>
+      <span className={valueClass}>{line.isBranch ? String(line.value) : JSON.stringify(line.value)}</span>
     </div>
   );
 }

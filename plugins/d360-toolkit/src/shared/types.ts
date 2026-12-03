@@ -168,6 +168,24 @@ export interface SqlExecutionResult {
   error?: string;
 }
 
+export interface SqlTabExecutionState {
+  result: SqlExecutionResult | null;
+  pageOffset: number;
+  running: boolean;
+  /** True while `sql.submit` is still in flight and `result.queryId` belongs to a prior run. */
+  submitting?: boolean;
+  /** Org key that submitted this query, used to ensure resumed polls never target a different org. */
+  orgKey?: string;
+  /** Data Space that submitted this query. */
+  dataspace?: string;
+}
+
+/**
+ * In-memory Query Studio tab results grouped by `${orgKey}::${dataspace}` context key.
+ * Scoped to the single active project in server memory and cleared on project switch or app close.
+ */
+export type SqlSessionResultsByContext = Record<string, Record<string, SqlTabExecutionState>>;
+
 export interface SqlTabRecord {
   id: string;
   projectId: string;
@@ -310,4 +328,6 @@ export interface ProjectWorkbenchState {
   graphPresets: DataGraphPresetRecord[];
   graphHistory?: DataGraphHistoryRecord[];
   cliStatus?: SfCliStatus;
+  /** Ephemeral server-memory Query Studio tab results for the active project session. */
+  sqlSessionResults?: SqlSessionResultsByContext;
 }

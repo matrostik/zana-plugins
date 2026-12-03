@@ -37,99 +37,96 @@ export interface SqlEditorProps {
 }
 
 const d360HighlightStyle = HighlightStyle.define([
-  { tag: tags.keyword, color: '#38bdf8', fontWeight: '600' },
-  { tag: tags.string, color: '#86efac' },
-  { tag: tags.number, color: '#f9a8d4' },
-  { tag: tags.comment, color: '#6e819e', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#fbbf24' },
-  { tag: tags.variableName, color: '#e6edf7' }
+  { tag: tags.keyword, color: 'var(--d360-sql-kw, #0b57d0)', fontWeight: '600' },
+  { tag: tags.string, color: 'var(--d360-sql-str, #0f766e)' },
+  { tag: tags.number, color: 'var(--d360-sql-num, #9a3412)' },
+  { tag: tags.comment, color: 'var(--d360-sql-cmt, #64748b)', fontStyle: 'italic' },
+  { tag: tags.operator, color: 'var(--d360-sql-op, #475569)' },
+  { tag: tags.variableName, color: 'var(--d360-sql-var, #111827)' }
 ]);
 
-const d360EditorTheme = EditorView.theme(
-  {
-    '&': {
-      height: '100%',
-      backgroundColor: 'var(--d360-bg-input, #0e141d)',
-      color: 'var(--d360-text, #e6edf7)',
-      fontFamily: 'var(--d360-mono)',
-      fontSize: '12.5px'
-    },
-    '.cm-scroller': {
-      cursor: 'text',
-      fontFamily: 'var(--d360-mono)',
-      overflow: 'auto'
-    },
-    '.cm-content': {
-      cursor: 'text',
-      caretColor: 'var(--d360-accent, #38bdf8)',
-      padding: '8px 0'
-    },
-    '.cm-cursor, .cm-dropCursor': {
-      borderLeftColor: 'var(--d360-accent, #38bdf8)',
-      borderLeftWidth: '2px'
-    },
-    '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(56, 189, 248, 0.28)'
-    },
-    '.cm-gutters': {
-      backgroundColor: 'var(--d360-bg-panel, #121822)',
-      borderRight: '1px solid var(--d360-border, #232f42)',
-      color: 'var(--d360-text-muted, #6e819e)'
-    },
-    '.cm-activeLine': {
-      backgroundColor: 'rgba(56, 189, 248, 0.06)'
-    },
-    '.cm-activeLineGutter': {
-      backgroundColor: 'rgba(56, 189, 248, 0.08)',
-      color: 'var(--d360-text, #e6edf7)'
-    },
-    '.cm-tooltip': {
-      backgroundColor: 'var(--d360-bg-elevated, #18202e)',
-      border: '1px solid var(--d360-border-strong, #32435e)',
-      borderRadius: '6px',
-      boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
-      color: 'var(--d360-text, #e6edf7)',
-      zIndex: '50'
-    },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul': {
-      fontFamily: 'var(--d360-mono)',
-      fontSize: '12px',
-      maxHeight: '260px',
-      minWidth: '240px',
-      maxWidth: '520px',
-      padding: '4px 0'
-    },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
-      padding: '4px 10px',
-      display: 'flex',
-      alignItems: 'center',
-      gap: '8px'
-    },
-    '.cm-tooltip-autocomplete ul li[aria-selected]': {
-      backgroundColor: 'rgba(56, 189, 248, 0.2)',
-      color: 'var(--d360-text, #e6edf7)'
-    },
-    '.cm-completionMatchedText': {
-      color: 'var(--d360-accent, #38bdf8)',
-      fontWeight: '700',
-      textDecoration: 'none'
-    },
-    '.cm-completionDetail': {
-      marginLeft: 'auto',
-      paddingLeft: '12px',
-      fontSize: '11px',
-      fontStyle: 'normal',
-      color: 'var(--d360-text-muted, #6e819e)'
-    },
-    '.cm-completionInfo': {
-      padding: '6px 10px',
-      fontSize: '11.5px',
-      color: 'var(--d360-text-sec, #9fb0c9)',
-      borderColor: 'var(--d360-border-strong, #32435e)'
-    }
+const d360EditorTheme = EditorView.theme({
+  '&': {
+    height: '100%',
+    backgroundColor: 'var(--d360-bg-code, #fafbfd)',
+    color: 'var(--d360-text, #111827)',
+    fontFamily: 'var(--d360-mono)',
+    fontSize: '12.5px'
   },
-  { dark: true }
-);
+  '.cm-scroller': {
+    cursor: 'text',
+    fontFamily: 'var(--d360-mono)',
+    overflow: 'auto'
+  },
+  '.cm-content': {
+    cursor: 'text',
+    caretColor: 'var(--d360-accent, #0b57d0)',
+    padding: '10px 0'
+  },
+  '.cm-cursor, .cm-dropCursor': {
+    borderLeftColor: 'var(--d360-accent, #0b57d0)',
+    borderLeftWidth: '2px'
+  },
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
+    backgroundColor: 'var(--d360-cm-selection, rgba(11, 87, 208, 0.18))'
+  },
+  '.cm-gutters': {
+    backgroundColor: 'var(--d360-bg-panel, #ffffff)',
+    borderRight: '1px solid var(--d360-border, #e0e5ee)',
+    color: 'var(--d360-text-muted, #5b6779)'
+  },
+  '.cm-activeLine': {
+    backgroundColor: 'var(--d360-cm-active-line, rgba(11, 87, 208, 0.05))'
+  },
+  '.cm-activeLineGutter': {
+    backgroundColor: 'var(--d360-cm-active-gutter, rgba(11, 87, 208, 0.08))',
+    color: 'var(--d360-text, #111827)'
+  },
+  '.cm-tooltip': {
+    backgroundColor: 'var(--d360-bg-panel, #ffffff)',
+    border: '1px solid var(--d360-border-strong, #c2cddd)',
+    borderRadius: '7px',
+    boxShadow: 'var(--d360-shadow-float, 0 8px 24px rgba(15, 23, 42, 0.1))',
+    color: 'var(--d360-text, #111827)',
+    zIndex: '50'
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul': {
+    fontFamily: 'var(--d360-mono)',
+    fontSize: '12px',
+    maxHeight: '260px',
+    minWidth: '240px',
+    maxWidth: '520px',
+    padding: '4px 0'
+  },
+  '.cm-tooltip.cm-tooltip-autocomplete > ul > li': {
+    padding: '4px 10px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px'
+  },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': {
+    backgroundColor: 'var(--d360-bg-active, #e4ecfb)',
+    color: 'var(--d360-text, #111827)'
+  },
+  '.cm-completionMatchedText': {
+    color: 'var(--d360-ds, #0b57d0)',
+    fontWeight: '700',
+    textDecoration: 'none'
+  },
+  '.cm-completionDetail': {
+    marginLeft: 'auto',
+    paddingLeft: '12px',
+    fontSize: '11px',
+    fontStyle: 'normal',
+    color: 'var(--d360-text-muted, #5b6779)'
+  },
+  '.cm-completionInfo': {
+    padding: '6px 10px',
+    fontSize: '11.5px',
+    color: 'var(--d360-text-sec, #475569)',
+    borderColor: 'var(--d360-border-strong, #c2cddd)'
+  }
+});
 
 function createDynamicSqlExtensions(params: {
   completionSource: CompletionSource;

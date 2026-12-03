@@ -23,9 +23,16 @@ import {
   writeStoredNumber
 } from './ui-utils.ts';
 import { loadProjectSession, patchProjectSession, type ActiveProjectView } from './projectSessionStore.ts';
+import { useD360ThemeMode, type ThemeModePreference } from './themeMode.ts';
 import { useD360ProjectData } from './useD360ProjectData.ts';
 
 type ActiveView = ActiveProjectView;
+
+const THEME_MODE_OPTIONS: ReadonlyArray<{ value: ThemeModePreference; label: string; title: string }> = [
+  { value: 'auto', label: 'Auto', title: 'Follow Zana host light or dark theme' },
+  { value: 'light', label: 'Light', title: 'Swiss Observatory Light mode' },
+  { value: 'dark', label: 'Dark', title: 'Swiss Observatory Dark mode' }
+];
 
 export function D360ProjectTab({ projectId: propProjectId }: { projectId?: string } = {}) {
   ensureStylesInjected();
@@ -35,6 +42,7 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
   const projectId = propProjectId || ctx.projectId || '';
+  const { preference: themePreference, resolvedMode, setPreference: setThemePreference } = useD360ThemeMode();
 
   const [activeView, setActiveViewState] = useState<ActiveView>(() => loadProjectSession(projectId)?.activeView ?? 'sql');
   const prevProjectIdRef = useRef(projectId);
@@ -95,7 +103,7 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
 
   if (!projectId) {
     return (
-      <div className="d360-root">
+      <div className="d360-root" data-d360-theme="swiss" data-d360-mode={resolvedMode}>
         <div className="d360-empty">D360 Toolkit operates at the project level. Open a project to continue.</div>
       </div>
     );
@@ -109,7 +117,7 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
     state.error === state.dataspaceError;
 
   return (
-    <div className="d360-root">
+    <div className="d360-root" data-d360-theme="swiss" data-d360-mode={resolvedMode}>
       <ProjectToolbar
         activeView={activeView}
         setActiveView={setActiveView}
@@ -122,6 +130,8 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
         orgs={state.orgs}
         dataspaces={state.dataspaces}
         apiVersion={state.apiVersion}
+        themePreference={themePreference}
+        onSelectThemePreference={setThemePreference}
         onBindProject={state.bindProject}
         onRefreshDataspaces={state.refreshDataspaces}
       />
@@ -229,7 +239,7 @@ function DataSpaceGate({
             <span className="d360-spinner d360-spinner-md" aria-hidden="true" />
             <strong style={{ fontSize: 15 }}>Loading Data Spaces for <code>{orgKey}</code>…</strong>
           </div>
-          <div style={{ fontSize: 12, opacity: 0.75 }}>
+          <div className="d360-meta-muted">
             Establishing Data Space context before loading objects, SQL tabs, and Data Graphs.
           </div>
         </div>
@@ -253,7 +263,7 @@ function DataSpaceGate({
             <span className="d360-badge d360-badge-danger">Discovery Error</span>
           </div>
           {error && <ErrorAlert variant="box" message={error} />}
-          <div style={{ fontSize: 12, opacity: 0.85 }}>
+          <div className="d360-meta-muted">
             D360 Toolkit does not silently fall back to <code>default</code> when discovery fails. Retry after
             updating permissions, or explicitly continue with an unverified Data Space API name:
           </div>
@@ -292,7 +302,7 @@ function DataSpaceGate({
       <div className="d360-gate-card">
         <div className="d360-row-between">
           <div>
-            <div className="d360-section-label" style={{ color: 'var(--d360-accent)' }}>
+            <div className="d360-section-label" style={{ color: 'var(--d360-ds)' }}>
               Step 1 · Data Space Context Required
             </div>
             <strong style={{ fontSize: 15 }}>
@@ -303,7 +313,7 @@ function DataSpaceGate({
             ↻ Refresh Spaces
           </button>
         </div>
-        <div style={{ fontSize: 12, opacity: 0.85 }}>
+        <div className="d360-meta-muted">
           Select a Data Space to scope Schema Explorer objects, SQL tabs &amp; queries, and Data Graphs before
           loading metadata. Your choice is remembered per project and org.
         </div>
@@ -319,7 +329,7 @@ function DataSpaceGate({
                 <strong>{ds.label}</strong>
                 {ds.status && <span className="d360-badge d360-badge-rt">{ds.status}</span>}
               </div>
-              <div style={{ fontFamily: 'var(--d360-mono)', fontSize: 11.5, opacity: 0.85, display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+              <div style={{ fontFamily: 'var(--d360-mono)', fontSize: 11.5, color: 'var(--d360-text-sec)', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                 <span>{ds.name}</span>
                 {ds.prefix ? (
                   <span className="d360-badge d360-badge-ds">prefix: {ds.prefix}</span>
@@ -327,7 +337,7 @@ function DataSpaceGate({
                   <span className="d360-badge d360-badge-muted">unprefixed</span>
                 )}
               </div>
-              {ds.description && <div style={{ fontSize: 11.5, opacity: 0.7 }}>{ds.description}</div>}
+              {ds.description && <div className="d360-meta-muted" style={{ fontSize: 11.5 }}>{ds.description}</div>}
             </button>
           ))}
         </div>
@@ -486,6 +496,31 @@ function ProjectWorkspaceBody({
   );
 }
 
+function ThemeModeSwitcher({
+  preference,
+  onSelect
+}: {
+  preference: ThemeModePreference;
+  onSelect: (next: ThemeModePreference) => void;
+}) {
+  return (
+    <div className="d360-mode-seg" role="group" aria-label="Theme mode">
+      {THEME_MODE_OPTIONS.map((opt) => (
+        <button
+          key={opt.value}
+          type="button"
+          className={`d360-mode-btn ${preference === opt.value ? 'active' : ''}`}
+          aria-pressed={preference === opt.value}
+          title={opt.title}
+          onClick={() => onSelect(opt.value)}
+        >
+          {opt.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function ProjectToolbar(props: {
   activeView: ActiveView;
   setActiveView: (view: ActiveView) => void;
@@ -498,14 +533,18 @@ function ProjectToolbar(props: {
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
+  themePreference: ThemeModePreference;
+  onSelectThemePreference: (next: ThemeModePreference) => void;
   onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<boolean | void>;
   onRefreshDataspaces: () => void;
 }) {
   return (
     <header className="d360-topbar">
       <div className="d360-brand">
-        <div className="d360-brand-mark">360</div>
-        <span className="d360-brand-title">D360 Toolkit</span>
+        <div className="d360-brand-identity">
+          <div className="d360-brand-mark">360</div>
+          <span className="d360-brand-title">D360 Toolkit</span>
+        </div>
         <nav className="d360-nav" aria-label="D360 Toolkit Views">
           <button
             className={`d360-nav-btn ${props.activeView === 'sql' ? 'active' : ''}`}
@@ -545,6 +584,8 @@ function ProjectToolbar(props: {
         orgs={props.orgs}
         dataspaces={props.dataspaces}
         apiVersion={props.apiVersion}
+        themePreference={props.themePreference}
+        onSelectThemePreference={props.onSelectThemePreference}
         onBindProject={props.onBindProject}
         onRefreshDataspaces={props.onRefreshDataspaces}
       />
@@ -562,6 +603,8 @@ function ProjectContextControls({
   orgs,
   dataspaces,
   apiVersion,
+  themePreference,
+  onSelectThemePreference,
   onBindProject,
   onRefreshDataspaces
 }: {
@@ -574,6 +617,8 @@ function ProjectContextControls({
   orgs: SfOrgSummary[];
   dataspaces: DataSpaceInfo[];
   apiVersion: string;
+  themePreference: ThemeModePreference;
+  onSelectThemePreference: (next: ThemeModePreference) => void;
   onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<boolean | void>;
   onRefreshDataspaces: () => void;
 }) {
@@ -610,7 +655,7 @@ function ProjectContextControls({
         )}
       </div>
 
-      <span className="d360-crumb-sep" aria-hidden="true">›</span>
+      <span className="d360-crumb-sep" aria-hidden="true">/</span>
 
       <div className={spacePillClass}>
         <label htmlFor="d360-ds-select">Space</label>
@@ -655,14 +700,22 @@ function ProjectContextControls({
       <span className="d360-badge d360-badge-muted">
         sf · {apiVersion} · {activeOrgInfo?.transportMode === 'sf-cli-rest' ? 'CLI' : 'Fetch'}
       </span>
+
+      <ThemeModeSwitcher preference={themePreference} onSelect={onSelectThemePreference} />
     </div>
   );
 }
 
 export function D360DetachedPlaceholder({ focusWindow, bringBack }: PluginDetachedTabProps) {
   ensureStylesInjected();
+  const { resolvedMode } = useD360ThemeMode();
   return (
-    <div className="d360-root" style={{ alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+    <div
+      className="d360-root"
+      data-d360-theme="swiss"
+      data-d360-mode={resolvedMode}
+      style={{ alignItems: 'center', justifyContent: 'center', gap: 12 }}
+    >
       <strong>D360 Toolkit is open in a detached window.</strong>
       <div style={{ display: 'flex', gap: 8 }}>
         <button className="d360-btn d360-btn-primary" onClick={focusWindow}>

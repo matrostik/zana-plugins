@@ -1340,7 +1340,7 @@ describe('Query Studio enhancements', () => {
     expect(saved?.tabResults['tab-1']?.submitting).toBe(false);
   });
 
-  it('disables Cancel while a new sql.submit is in flight over a previous result and supports pointer Move left/right tab actions', async () => {
+  it('disables Cancel while a new sql.submit is in flight over a previous result and omits Move left/right tab arrow buttons', async () => {
     const submitDeferred = createDeferred<SqlExecutionResult>();
     let submitCount = 0;
     const reorderedCalls: Array<{ tabIds: string[] }> = [];
@@ -1381,9 +1381,10 @@ describe('Query Studio enhancements', () => {
     render(<D360ProjectTab />);
     expect(await screen.findByText('First.sql')).toBeTruthy();
 
-    // Pointer Move right on First.sql reorders tabs without dragging (WCAG 2.5.7).
-    const moveRightBtn = screen.getByRole('button', { name: 'Move First.sql right' });
-    fireEvent.click(moveRightBtn);
+    // Tab strip omits left/right move arrow buttons while keeping keyboard Alt+Arrow reorder.
+    expect(screen.queryByRole('button', { name: 'Move First.sql left' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Move First.sql right' })).toBeNull();
+    fireEvent.keyDown(screen.getByRole('tab', { name: /First\.sql/i }), { key: 'ArrowRight', altKey: true });
     await waitFor(() => expect(reorderedCalls).toEqual([{ tabIds: ['tab-2', 'tab-1'] }]));
 
     // Run first query to completion.

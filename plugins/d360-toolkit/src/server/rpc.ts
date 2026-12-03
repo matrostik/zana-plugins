@@ -7,6 +7,11 @@ import {
   type DataGraphQueryInput
 } from '../shared/types.ts';
 import type { D360Toolkit } from './d360-toolkit.ts';
+import {
+  sanitizeSqlTabExecutionState,
+  sqlResultContextKey,
+  type SqlResultsSessionStore
+} from './sql-results-session-store.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
 const VALID_CATALOG_SECTIONS = new Set<CatalogSectionKind>(['dlo', 'ci', 'metadata', 'dmo-page']);
@@ -220,7 +225,61 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
   });
 }
 
-function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore): void {
+function registerSqlSessionRpcHandlers(zcc: ZccPluginApi, sessionStore: SqlResultsSessionStore): void {
+  zcc.rpc.method('sql.session.get', (args) => {
+    const p = asRecord(args);
+    const projectId = requireString(p, 'projectId');
+    const orgKey = optionalString(p, 'orgKey') ?? null;
+    const dataspace = optionalString(p, 'dataspace');
+    const resultsByContext = sessionStore.getProjectSnapshot(projectId);
+    const tabResults = dataspace ? (resultsByContext[sqlResultContextKey(orgKey, dataspace)] ?? {}) : {};
+    return { projectId, resultsByContext, tabResults };
+  });
+
+  zcc.rpc.method('sql.session.setTab', (args) => {
+    const p = asRecord(args);
+    const entry = sanitizeSqlTabExecutionState(p.entry);
+    if (!entry) {
+      throw new Error('Invalid entry: expected a SqlTabExecutionState with a valid SQL result.');
+    }
+    const saved = sessionStore.setTabResult({
+      projectId: requireString(p, 'projectId'),
+      orgKey: optionalString(p, 'orgKey') ?? null,
+      dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      tabId: requireString(p, 'tabId'),
+      entry
+    });
+    return { saved };
+  });
+
+  zcc.rpc.method('sql.session.clearTab', (args) => {
+    const p = asRecord(args);
+    const hasContext = Object.prototype.hasOwnProperty.call(p, 'orgKey') || Object.prototype.hasOwnProperty.call(p, 'dataspace');
+    const cleared = sessionStore.clearTabResult({
+      projectId: requireString(p, 'projectId'),
+      ...(hasContext
+        ? {
+            orgKey: optionalString(p, 'orgKey') ?? null,
+            dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE
+          }
+        : {}),
+      tabId: requireString(p, 'tabId')
+    });
+    return { cleared };
+  });
+
+  zcc.rpc.method('sql.session.clearProject', (args) => {
+    const p = asRecord(args);
+    sessionStore.clearProject(optionalString(p, 'projectId'));
+    return { cleared: true };
+  });
+}
+
+function registerWorkbenchRpcHandlers(
+  zcc: ZccPluginApi,
+  store: WorkbenchStore,
+  sessionStore: SqlResultsSessionStore
+): void {
   zcc.rpc.method('workbench.saveTab', (args) => {
     const p = asRecord(args);
     return store.saveTab({
@@ -234,7 +293,10 @@ function registerWorkbenchRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore):
 
   zcc.rpc.method('workbench.deleteTab', (args) => {
     const p = asRecord(args);
-    store.deleteTab(requireString(p, 'projectId'), requireString(p, 'tabId'));
+    const projectId = requireString(p, 'projectId');
+    const tabId = requireString(p, 'tabId');
+    store.deleteTab(projectId, tabId);
+    sessionStore.deleteTabAcrossProject(projectId, tabId);
     return { deleted: true };
   });
 
@@ -349,10 +411,12 @@ function registerGraphRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit, store
 export function registerRpcHandlers(
   zcc: ZccPluginApi,
   toolkit: D360Toolkit,
-  store: WorkbenchStore
+  store: WorkbenchStore,
+  sessionStore: SqlResultsSessionStore = toolkit.getSqlResultsSession()
 ): void {
   registerOrgRpcHandlers(zcc, toolkit);
   registerSqlRpcHandlers(zcc, toolkit);
-  registerWorkbenchRpcHandlers(zcc, store);
+  registerSqlSessionRpcHandlers(zcc, sessionStore);
+  registerWorkbenchRpcHandlers(zcc, store, sessionStore);
   registerGraphRpcHandlers(zcc, toolkit, store);
 }
