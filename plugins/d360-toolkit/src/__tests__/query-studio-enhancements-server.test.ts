@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildPreviewSql } from '../shared/d360-utils.ts';
+import { UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE } from '../shared/types.ts';
 import { applyTabOrder } from '../app/ui-utils.ts';
 import { D360Toolkit } from '../server/d360-toolkit.ts';
 import type { SfTransport } from '../server/sf-transport.ts';
@@ -264,5 +265,145 @@ describe('D360 Query Studio Enhancements (server & store)', () => {
     const mutated = [...capturedMigrations];
     mutated[26] = `${mutated[26]} /* modified */`;
     expect(() => db.migrate(mutated)).toThrow(/migration 26 does not match the recorded statement/);
+  });
+
+  it('preserves createdAt when updating an existing saved query via WorkbenchStore.saveQuery', () => {
+    const db = createMemoryPluginDb();
+    let clock = 5000;
+    const store = new WorkbenchStore(db, () => clock);
+
+    const created = store.saveQuery({
+      projectId: 'proj-1',
+      dataspace: 'default',
+      title: 'Top Individuals',
+      sql: 'SELECT * FROM ssot__Individual__dlm LIMIT 10'
+    });
+    expect(created.createdAt).toBe(5000);
+    expect(created.updatedAt).toBe(5000);
+
+    clock = 8500;
+    const updated = store.saveQuery({
+      id: created.id,
+      projectId: 'proj-1',
+      dataspace: 'default',
+      title: 'Top Individuals',
+      sql: 'SELECT COUNT(*) FROM ssot__Individual__dlm'
+    });
+    expect(updated.id).toBe(created.id);
+    expect(updated.sql).toBe('SELECT COUNT(*) FROM ssot__Individual__dlm');
+    expect(updated.createdAt).toBe(5000);
+    expect(updated.updatedAt).toBe(8500);
+
+    const listed = store.listSavedQueries('proj-1');
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.sql).toBe('SELECT COUNT(*) FROM ssot__Individual__dlm');
+    expect(listed[0]?.createdAt).toBe(5000);
+    expect(listed[0]?.updatedAt).toBe(8500);
+  });
+
+  it('supports configurable UI SQL page sizes up to UI_SQL_MAX_PAGE_SIZE (1000) and clamps oversized requests', async () => {
+    const db = createMemoryPluginDb();
+    const store = new WorkbenchStore(db);
+    const seenSubmitRowLimits: number[] = [];
+    const seenRowPaths: string[] = [];
+
+    const transport: SfTransport = {
+      async listOrgs() { return []; },
+      async loginOrg() { return []; },
+      async logoutOrg() { return []; },
+      detectProjectDefaultOrg() { return null; },
+      getCliStatus() { return { available: true, command: 'sf', resolvedPath: '/usr/bin/sf' }; },
+      clearSessionCache() {},
+      async request<T = unknown>(_orgKey: string, req: { method: string; path: string; body?: unknown }) {
+        if (req.method === 'POST' && req.path.includes('/ssot/query-sql')) {
+          const body = req.body as { rowLimit?: number } | undefined;
+          seenSubmitRowLimits.push(Number(body?.rowLimit ?? -1));
+          return {
+            status: 200,
+            latencyMs: 5,
+            byteLength: 100,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-page-size',
+              status: { completionStatus: 'Finished', queryId: 'q-page-size', rowCount: 1500 },
+              metadata: [{ name: 'id', type: 'TEXT' }],
+              data: [['1']]
+            } as T
+          };
+        }
+        if (req.method === 'GET' && req.path.includes('/ssot/query-sql/q-page-size/rows')) {
+          seenRowPaths.push(req.path);
+          return {
+            status: 200,
+            latencyMs: 5,
+            byteLength: 100,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-page-size',
+              status: { completionStatus: 'Finished', queryId: 'q-page-size', rowCount: 1500 },
+              metadata: [{ name: 'id', type: 'TEXT' }],
+              data: [['1']]
+            } as T
+          };
+        }
+        return { status: 200, latencyMs: 1, byteLength: 2, transportMode: 'native-fetch' as const, data: [] as T };
+      }
+    };
+
+    const toolkit = new D360Toolkit({ transport, store });
+
+    await toolkit.submitSql({ orgKey: 'd360-prod', dataspace: 'default', sql: 'SELECT 1', pageSize: 500 });
+    await toolkit.submitSql({ orgKey: 'd360-prod', dataspace: 'default', sql: 'SELECT 1', pageSize: 5000 });
+    await toolkit.submitSql({ orgKey: 'd360-prod', dataspace: 'default', sql: 'SELECT 1' });
+    expect(seenSubmitRowLimits).toEqual([500, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE]);
+
+    await toolkit.getSqlRows('d360-prod', 'q-page-size', { offset: 0, limit: 1000, dataspace: 'default' });
+    await toolkit.getSqlRows('d360-prod', 'q-page-size', { offset: 1000, limit: 9999, dataspace: 'default' });
+    await toolkit.getSqlRows('d360-prod', 'q-page-size', { offset: 0, dataspace: 'default' });
+    expect(seenRowPaths[0]).toContain('rowLimit=1000');
+    expect(seenRowPaths[1]).toContain('offset=1000');
+    expect(seenRowPaths[1]).toContain(`rowLimit=${UI_SQL_MAX_PAGE_SIZE}`);
+    expect(seenRowPaths[2]).toContain(`rowLimit=${UI_SQL_PAGE_SIZE}`);
+
+    const inlineRows25 = Array.from({ length: 25 }, (_, i) => [String(i + 1)]);
+    const statusTransport = {
+      ...transport,
+      async request<T>(orgKey: string, req: { method: string; path: string }) {
+        if (req.path.includes('/ssot/query-sql/q-inline-25?')) {
+          return {
+            status: 200,
+            latencyMs: 1,
+            byteLength: 2,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-inline-25',
+              status: { completionStatus: 'Finished', queryId: 'q-inline-25' },
+              metadata: [{ name: 'id', type: 'TEXT' }],
+              data: inlineRows25
+            } as T
+          };
+        }
+        return transport.request<T>(orgKey, req as never);
+      }
+    };
+    const statusToolkit = new D360Toolkit({ transport: statusTransport, store });
+    const statusWithDefault = await statusToolkit.getSqlStatus('d360-prod', 'q-inline-25', 'default');
+    expect(statusWithDefault.hasMore).toBe(false);
+    const statusWith25 = await (async () => {
+      const altToolkit = new D360Toolkit({
+        transport: {
+          ...statusTransport,
+          async request<T>(orgKey: string, req: { method: string; path: string }) {
+            if (req.path.includes('/ssot/query-sql/q-inline-25-custom?')) {
+              return statusTransport.request<T>(orgKey, { ...req, path: req.path.replace('q-inline-25-custom', 'q-inline-25') });
+            }
+            return statusTransport.request<T>(orgKey, req as never);
+          }
+        },
+        store
+      });
+      return altToolkit.getSqlStatus('d360-prod', 'q-inline-25-custom', 'default', 25);
+    })();
+    expect(statusWith25.hasMore).toBe(true);
   });
 });

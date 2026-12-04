@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCountSql,
   buildDataGraphQueryPath,
   buildStarterSql,
   extractDataGraphRecords,
@@ -23,6 +24,20 @@ describe('d360-utils', () => {
         'FROM emea_Order__dlm'
       );
       expect(buildStarterSql('retail')).toContain('Data Space: retail');
+    });
+  });
+
+  describe('buildCountSql', () => {
+    it('builds a COUNT(*) query for standard identifiers and safely quotes special names', () => {
+      expect(buildCountSql('ssot__Individual__dlm')).toBe('SELECT COUNT(*)\nFROM ssot__Individual__dlm');
+      expect(buildCountSql('Web_Events__dll')).toBe('SELECT COUNT(*)\nFROM Web_Events__dll');
+      expect(buildCountSql('My Object; DROP TABLE x')).toBe('SELECT COUNT(*)\nFROM "My Object; DROP TABLE x"');
+      expect(buildCountSql('Obj"Quote')).toBe('SELECT COUNT(*)\nFROM "Obj""Quote"');
+    });
+
+    it('rejects empty or newline-containing object names', () => {
+      expect(() => buildCountSql('   ')).toThrow(/non-empty single-line SQL identifier/i);
+      expect(() => buildCountSql('obj\nname')).toThrow(/non-empty single-line SQL identifier/i);
     });
   });
 

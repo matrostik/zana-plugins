@@ -101,6 +101,14 @@ export function buildPreviewSql(objectName: string, limit = 50): string {
 }
 
 /**
+ * Build a SELECT COUNT(*) query for a Data 360 object (DMO, DLO, or CI).
+ */
+export function buildCountSql(objectName: string): string {
+  const safeIdentifier = formatSafeSqlIdentifier(objectName);
+  return `SELECT COUNT(*)\nFROM ${safeIdentifier}`;
+}
+
+/**
  * Strip leading SQL line/block comments so read-only validation inspects the real verb.
  */
 export function stripLeadingSqlComments(sql: string): string {

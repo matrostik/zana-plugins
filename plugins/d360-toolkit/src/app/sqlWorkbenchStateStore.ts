@@ -14,6 +14,7 @@ export interface SqlWorkbenchViewState {
   activeTabId: string;
   draftByTab: Record<string, string>;
   tabResults: Record<string, SqlTabExecutionState>;
+  linkedSavedQueryByTab?: Record<string, string>;
   drawer: 'none' | 'saved' | 'history';
   showAllSpaces: boolean;
 }
@@ -31,6 +32,7 @@ export function createDefaultSqlWorkbenchViewState(): SqlWorkbenchViewState {
     activeTabId: '',
     draftByTab: {},
     tabResults: {},
+    linkedSavedQueryByTab: {},
     drawer: 'none',
     showAllSpaces: false
   };

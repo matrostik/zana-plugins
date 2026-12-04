@@ -690,7 +690,6 @@ describe('Query Studio enhancements', () => {
     const baseProps = {
       projectId: 'proj-1',
       dataspace: 'default',
-      dataspaceLabel: 'Default',
       apiVersion: 'v65.0',
       catalog: SAMPLE_CATALOG,
       catalogLoading: false,
@@ -1182,7 +1181,6 @@ describe('Query Studio enhancements', () => {
     const baseProps = {
       projectId: 'proj-1',
       dataspace: 'default',
-      dataspaceLabel: 'Default',
       apiVersion: 'v65.0',
       catalog: SAMPLE_CATALOG,
       catalogLoading: false,

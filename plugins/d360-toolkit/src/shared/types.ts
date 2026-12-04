@@ -9,6 +9,8 @@ export const API_VERSIONS_CACHE_TTL_MS = 60 * 60 * 1000;
 
 export const RT_PAYLOAD_LIMIT_BYTES = 200 * 1024;
 export const UI_SQL_PAGE_SIZE = 200;
+export const UI_SQL_MAX_PAGE_SIZE = 1000;
+export const UI_SQL_PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500, 1000] as const;
 export const UI_SQL_EXPORT_MAX_ROWS = 10_000;
 export const AGENT_SQL_DEFAULT_ROWS = 50;
 export const AGENT_SQL_MAX_ROWS = 200;
@@ -174,10 +176,14 @@ export interface SqlTabExecutionState {
   running: boolean;
   /** True while `sql.submit` is still in flight and `result.queryId` belongs to a prior run. */
   submitting?: boolean;
+  /** True while a `sql.rows` page navigation or page-size change request is in flight. */
+  paging?: boolean;
   /** Org key that submitted this query, used to ensure resumed polls never target a different org. */
   orgKey?: string;
   /** Data Space that submitted this query. */
   dataspace?: string;
+  /** Page size (rowLimit) used to fetch the currently displayed result page. */
+  pageSize?: number;
 }
 
 /**

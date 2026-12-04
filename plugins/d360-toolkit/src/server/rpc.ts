@@ -190,7 +190,8 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.getSqlStatus(
       requireString(p, 'orgKey'),
       requireString(p, 'queryId'),
-      optionalString(p, 'dataspace')
+      optionalString(p, 'dataspace'),
+      typeof p.pageSize === 'number' ? p.pageSize : undefined
     );
   });
 
