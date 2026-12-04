@@ -450,6 +450,12 @@ describe('Query Studio improvements', () => {
 
     fireEvent.change(editor, { target: { value: 'SELECT event_id__c FROM Web_Events__dll LIMIT 25' } });
     fireEvent.click(screen.getByRole('button', { name: 'Update Events Audit' }));
+    expect(savedQueryCalls).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel update Events Audit' }));
+    expect(savedQueryCalls).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Update Events Audit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm update Events Audit' }));
 
     await waitFor(() => {
       expect(savedQueryCalls).toHaveLength(2);
@@ -496,6 +502,7 @@ describe('Query Studio improvements', () => {
     fireEvent.change(editor, { target: { value: 'SELECT COUNT(*) FROM ssot__Individual__dlm' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Update Events Audit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm update Events Audit' }));
     await waitFor(() => {
       expect(savedQueryCalls).toHaveLength(1);
     });
@@ -728,5 +735,197 @@ describe('Query Studio improvements', () => {
 
     fireEvent.change(pageSizeSelect, { target: { value: '100' } });
     expect(sqlRowsCalls).toHaveLength(0);
+    expect(pageSizeSelect.value).toBe('100');
+  });
+
+  it('tracks concurrent saved-query updates independently by query ID without overwriting pending state', async () => {
+    const pendingSq1 = createDeferred<SavedQueryRecord>();
+    const pendingSq2 = createDeferred<SavedQueryRecord>();
+    setupDefaultRpc((method, args) => {
+      if (method === 'workbench.saveQuery') {
+        savedQueryCalls.push({ ...(args ?? {}) });
+        return args?.id === 'sq-1' ? pendingSq1.promise : pendingSq2.promise;
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByLabelText('SQL Editor');
+
+    fireEvent.click(screen.getByRole('button', { name: /★ Saved/i }));
+    const sq1Card = (await screen.findByText('Individual Sample')).closest('.d360-dg-card') as HTMLElement;
+    fireEvent.click(sq1Card);
+    fireEvent.change(screen.getByLabelText('SQL Editor'), { target: { value: 'SELECT 99' } });
+
+    // Start update on linked sq-1 (immediate 1-click), then confirm update on sq-2 concurrently.
+    fireEvent.click(screen.getByRole('button', { name: 'Update Individual Sample' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Update Events Audit' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm update Events Audit' }));
+
+    await waitFor(() => expect(savedQueryCalls).toHaveLength(2));
+    expect((screen.getByRole('button', { name: 'Update Individual Sample' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Update Events Audit' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Resolve sq-2 first; sq-1 must remain disabled until sq-1 also settles.
+    const next2 = saveQueryInState(workbenchState, savedQueryCalls[1]);
+    workbenchState = next2.state;
+    pendingSq2.resolve(next2.record);
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Update Events Audit' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect((screen.getByRole('button', { name: 'Update Individual Sample' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const next1 = saveQueryInState(workbenchState, savedQueryCalls[0]);
+    workbenchState = next1.state;
+    pendingSq1.resolve(next1.record);
+    await waitFor(() => {
+      expect((screen.getByRole('button', { name: 'Update Individual Sample' }) as HTMLButtonElement).disabled).toBe(false);
+    });
+  });
+
+  it('uses historical 200-row fallback for restored results without pageSize even when global preference is 500', async () => {
+    memoryStorage.setItem(SQL_PAGE_SIZE_STORAGE_KEY, '500');
+    saveSqlWorkbenchState(sqlWorkbenchStateKey('proj-1', 'd360-prod', 'default'), {
+      activeTabId: 'tab-1',
+      draftByTab: {},
+      tabResults: {
+        'tab-1': {
+          result: buildSqlResult({ queryId: 'q-legacy', totalRowCount: 600, hasMore: true }),
+          pageOffset: 0,
+          running: false
+        }
+      },
+      linkedSavedQueryByTab: {},
+      drawer: 'none',
+      showAllSpaces: false
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByLabelText('SQL Editor');
+
+    const pageSizeSelect = screen.getByLabelText('Rows per page') as HTMLSelectElement;
+    expect(pageSizeSelect.value).toBe('200');
+
+    fireEvent.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(1));
+    expect(sqlRowsCalls[0]).toMatchObject({ queryId: 'q-legacy', offset: 200, limit: 200 });
+  });
+
+  it('handles oversized and undersized inline rows returned on async poll FINISHED without skipping or duplicating rows', async () => {
+    const rows200 = Array.from({ length: 200 }, (_, i) => [`r-${i + 1}`]);
+    let pollScenario: 'oversized' | 'undersized' = 'oversized';
+    setupDefaultRpc((method, args) => {
+      if (method === 'sql.submit') {
+        sqlSubmitCalls.push({ ...(args ?? {}) });
+        return buildSqlResult({
+          queryId: pollScenario === 'oversized' ? 'q-poll-25' : 'q-poll-500',
+          status: 'RUNNING',
+          columns: [],
+          rows: [],
+          returnedRowCount: 0,
+          totalRowCount: null,
+          hasMore: false
+        });
+      }
+      if (method === 'sql.status') {
+        return buildSqlResult({
+          queryId: String(args?.queryId ?? 'q-poll'),
+          status: 'FINISHED',
+          rows: rows200,
+          returnedRowCount: 200,
+          totalRowCount: 600,
+          hasMore: true
+        });
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByLabelText('SQL Editor');
+    const pageSizeSelect = screen.getByLabelText('Rows per page') as HTMLSelectElement;
+
+    // Scenario 1: pageSize 25, status returns 200 inline rows -> slice to 25 and Next steps to offset 25.
+    fireEvent.change(pageSizeSelect, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/600\s*rows \(showing 1–25\)/));
+    expect(sqlRowsCalls).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole('button', { name: /Next/i }));
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(1));
+    expect(sqlRowsCalls[0]).toMatchObject({ queryId: 'q-poll-25', offset: 25, limit: 25 });
+
+    // Scenario 2: pageSize 500, status returns 200 inline rows out of 600 -> fetch sql.rows with limit 500.
+    pollScenario = 'undersized';
+    fireEvent.change(pageSizeSelect, { target: { value: '500' } });
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(2));
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(3));
+    expect(sqlRowsCalls[2]).toMatchObject({ queryId: 'q-poll-500', offset: 0, limit: 500 });
+  });
+
+  it('reports onSwitchDataspace rejection via onError and preserves cross-space starter tab creation during catalog updates', async () => {
+    const saveStarterDeferred = createDeferred<SqlTabRecord>();
+    const onError = vi.fn();
+    const onSwitchDataspace = vi.fn<() => Promise<boolean | void>>(async () => {
+      throw new Error('Space switch RPC failed');
+    });
+    const onWorkbenchChanged = vi.fn();
+    const rpc = vi.fn(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'workbench.saveTab') return saveStarterDeferred.promise;
+      void args;
+      return null;
+    });
+
+    const props = {
+      projectId: 'proj-1',
+      orgKey: 'd360-prod',
+      dataspace: 'default',
+      apiVersion: 'v65.0',
+      catalog: SAMPLE_CATALOG,
+      catalogLoading: true,
+      showUnmappedDmos: false,
+      onToggleUnmappedDmos: vi.fn(),
+      onRefreshCatalog: vi.fn(),
+      tabs: workbenchState.tabs,
+      savedQueries: workbenchState.savedQueries,
+      history: [],
+      rpcCall: rpc as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>,
+      onWorkbenchChanged,
+      onSwitchDataspace,
+      onError
+    };
+
+    const { rerender } = render(<SqlWorkbenchView {...props} />);
+
+    // Clicking Retail Orders while onSwitchDataspace rejects should report through onError (no unhandled rejection).
+    fireEvent.click(screen.getByRole('button', { name: /★ Saved/i }));
+    fireEvent.click(screen.getByLabelText(/All spaces/i));
+    fireEvent.click((await screen.findByText('Retail Orders')).closest('.d360-dg-card') as HTMLElement);
+    await waitFor(() => expect(onError).toHaveBeenCalledWith('Space switch RPC failed'));
+
+    // Now allow switch to retail (which has zero persisted tabs).
+    onSwitchDataspace.mockResolvedValueOnce(true);
+    fireEvent.click((await screen.findByText('Retail Orders')).closest('.d360-dg-card') as HTMLElement);
+    await waitFor(() => expect(onSwitchDataspace).toHaveBeenCalledTimes(2));
+
+    rerender(<SqlWorkbenchView {...props} dataspace="retail" />);
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith('workbench.saveTab', expect.objectContaining({ dataspace: 'retail' })));
+
+    // Concurrent catalog refresh lands while saveTab is still in flight.
+    rerender(<SqlWorkbenchView {...props} dataspace="retail" catalogLoading={false} catalog={{ ...SAMPLE_CATALOG, cachedAt: 2000 }} />);
+
+    const createdStarter: SqlTabRecord = {
+      id: 'ret-starter-1',
+      projectId: 'proj-1',
+      dataspace: 'retail',
+      title: 'Query 1.sql',
+      sql: 'SELECT * FROM ret_Order__dlm LIMIT 5',
+      position: 0,
+      updatedAt: 2000
+    };
+    saveStarterDeferred.resolve(createdStarter);
+
+    await waitFor(() => expect(onWorkbenchChanged).toHaveBeenCalled());
+    expect(screen.getByTestId('d360-linked-saved-query').textContent).toContain('Retail Orders');
   });
 });

@@ -226,7 +226,24 @@ async function fetchFinishedQueryResult(
   statusResult: SqlExecutionResult,
   pageSize: number
 ): Promise<SqlExecutionResult> {
-  if (statusResult.status === 'FINISHED' && statusResult.rows.length === 0 && (statusResult.totalRowCount ?? 1) > 0) {
+  if (statusResult.status !== 'FINISHED') return statusResult;
+  const rows = statusResult.rows;
+  if (rows.length > pageSize) {
+    const sliced = rows.slice(0, pageSize);
+    return {
+      ...statusResult,
+      rows: sliced,
+      returnedRowCount: sliced.length,
+      hasMore: statusResult.totalRowCount !== null ? sliced.length < statusResult.totalRowCount : true
+    };
+  }
+  const hasUnfetchedRows =
+    rows.length === 0
+      ? (statusResult.totalRowCount ?? 1) > 0
+      : (statusResult.totalRowCount !== null && rows.length < statusResult.totalRowCount) ||
+        statusResult.hasMore ||
+        (statusResult.totalRowCount === null && rows.length >= UI_SQL_PAGE_SIZE && pageSize > UI_SQL_PAGE_SIZE);
+  if (hasUnfetchedRows) {
     return rpcCall<SqlExecutionResult>('sql.rows', {
       orgKey: targetOrg,
       queryId,
@@ -438,40 +455,47 @@ async function executePollStatusStep(params: {
     committedRef, rpcCall, isRunCurrent, updateTabResult, schedulePoll, pollTimers, onWorkbenchChanged, onError
   } = params;
   try {
-    const st = await rpcCall<SqlExecutionResult>('sql.status', { orgKey: targetOrg, queryId, dataspace: ds });
-    if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
     const prev = committedRef.current.state.tabResults[tabId];
+    const fetchLimit = prev?.pageSize ?? (prev?.result ? UI_SQL_PAGE_SIZE : pageSize);
+    const st = await rpcCall<SqlExecutionResult>('sql.status', {
+      orgKey: targetOrg,
+      queryId,
+      dataspace: ds,
+      pageSize: fetchLimit
+    });
+    if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
+    const latestPrev = committedRef.current.state.tabResults[tabId];
     if (st.status === 'PENDING' || st.status === 'RUNNING') {
-      const mergedResult = mergeSqlExecutionResult(prev?.result, st);
+      const mergedResult = mergeSqlExecutionResult(latestPrev?.result, st);
       const nextEntry: SqlTabExecutionState = {
         result: mergedResult,
-        pageOffset: prev?.pageOffset ?? 0,
+        pageOffset: latestPrev?.pageOffset ?? 0,
         running: true,
         orgKey: targetOrg,
         dataspace: ds,
-        pageSize: prev?.pageSize ?? pageSize
+        pageSize: latestPrev?.pageSize ?? fetchLimit
       };
       updateTabResult(tabId, () => nextEntry);
       if (
-        prev?.result?.status !== mergedResult.status ||
-        (prev?.result?.columns.length ?? 0) !== mergedResult.columns.length
+        latestPrev?.result?.status !== mergedResult.status ||
+        (latestPrev?.result?.columns.length ?? 0) !== mergedResult.columns.length
       ) {
         persistTabResultToServer(rpcCall, projectId, targetOrg, contextDataspace, tabId, nextEntry);
       }
       schedulePoll(tabId, targetOrg, queryId, ds, expectedStateKey, runSeq);
       return;
     }
-    const fetchLimit = prev?.pageSize ?? pageSize;
-    const finalResult = await fetchFinishedQueryResult(rpcCall, targetOrg, queryId, ds, st, fetchLimit);
+    const effectiveLimit = latestPrev?.pageSize ?? fetchLimit;
+    const finalResult = await fetchFinishedQueryResult(rpcCall, targetOrg, queryId, ds, st, effectiveLimit);
     if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
-    const latestPrev = committedRef.current.state.tabResults[tabId];
+    const postFetchPrev = committedRef.current.state.tabResults[tabId];
     const finalEntry: SqlTabExecutionState = {
-      result: mergeSqlExecutionResult(latestPrev?.result, finalResult),
-      pageOffset: finalResult !== st ? 0 : (latestPrev?.pageOffset ?? 0),
+      result: mergeSqlExecutionResult(postFetchPrev?.result, finalResult),
+      pageOffset: finalResult !== st ? 0 : (postFetchPrev?.pageOffset ?? 0),
       running: false,
       orgKey: targetOrg,
       dataspace: ds,
-      pageSize: finalResult !== st ? fetchLimit : (latestPrev?.pageSize ?? fetchLimit)
+      pageSize: effectiveLimit
     };
     updateTabResult(tabId, () => finalEntry);
     persistTabResultToServer(rpcCall, projectId, targetOrg, contextDataspace, tabId, finalEntry);
@@ -802,8 +826,7 @@ function useSqlCancelAction(params: UseSqlQueryExecutionParams, engine: PollingE
 
 function useSqlPageAction(
   params: UseSqlQueryExecutionParams,
-  engine: PollingEngine,
-  pageSizeRef: MutableRefObject<number>
+  engine: PollingEngine
 ) {
   const { projectId, orgKey, dataspace, workbenchStateKey, closingTabs, committedRef, rpcCall, updateTabResult, onError } = params;
 
@@ -820,7 +843,7 @@ function useSqlPageAction(
       const pinnedDataspace = result.dataspace || dataspace;
       const expectedQueryId = result.queryId;
       const expectedStateKey = workbenchStateKey;
-      const limit = limitOverride ?? currentExec?.pageSize ?? pageSizeRef.current;
+      const limit = limitOverride ?? currentExec?.pageSize ?? UI_SQL_PAGE_SIZE;
       const pageSeq = engine.nextRunSeq(targetTabId);
       onError(null);
       try {
@@ -846,7 +869,7 @@ function useSqlPageAction(
         onError(err instanceof Error ? err.message : String(err));
       }
     },
-    [projectId, orgKey, dataspace, workbenchStateKey, closingTabs, engine, pageSizeRef, onError, rpcCall, committedRef, updateTabResult]
+    [projectId, orgKey, dataspace, workbenchStateKey, closingTabs, engine, onError, rpcCall, committedRef, updateTabResult]
   );
 }
 
@@ -893,7 +916,7 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
 
   const runSql = useSqlRunAction(params, engine, pageSizeRef);
   const cancelSql = useSqlCancelAction(params, engine);
-  const fetchPage = useSqlPageAction(params, engine, pageSizeRef);
+  const fetchPage = useSqlPageAction(params, engine);
   const cleanupDeletedTab = useSqlDeleteCleanupAction(params, engine);
 
   const clearTabResult = useCallback(

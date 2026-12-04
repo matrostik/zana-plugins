@@ -39,6 +39,7 @@ function cloneExecutionState(entry: SqlTabExecutionState): SqlTabExecutionState 
     pageOffset: entry.pageOffset,
     running: entry.running,
     submitting: false,
+    paging: false,
     ...(entry.orgKey ? { orgKey: entry.orgKey } : {}),
     ...(entry.dataspace ? { dataspace: entry.dataspace } : {}),
     ...(entry.pageSize ? { pageSize: entry.pageSize } : {})
@@ -117,6 +118,7 @@ export function sanitizeSqlTabExecutionState(raw: unknown): SqlTabExecutionState
     pageOffset,
     running,
     submitting: false,
+    paging: false,
     ...(orgKey ? { orgKey } : {}),
     ...(dataspace ? { dataspace } : {}),
     ...(pageSize ? { pageSize } : {})

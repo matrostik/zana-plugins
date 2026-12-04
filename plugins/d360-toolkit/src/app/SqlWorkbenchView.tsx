@@ -3,6 +3,7 @@ import { buildCountSql, buildPreviewSql, buildStarterSql, isSystemD360Object } f
 import {
   DEFAULT_DATASPACE,
   SCHEMA_GROUP_PAGE_SIZE,
+  UI_SQL_PAGE_SIZE,
   UI_SQL_PAGE_SIZE_OPTIONS,
   type CatalogLoadProgress,
   type D360ObjectKind,
@@ -38,6 +39,7 @@ import {
   MIN_SIDEBAR_WIDTH,
   MIN_SPLIT_PANE_PX
 } from './ui-utils.ts';
+import { useCrossSpaceQueryLoad } from './useCrossSpaceQueryLoad.ts';
 import { useLinkedSavedQuery } from './useLinkedSavedQuery.ts';
 import { useSqlPageSize } from './useSqlPageSize.ts';
 
@@ -188,8 +190,16 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const pendingReorderBySpace = useRef(new Map<string, Promise<void>>()).current;
   const closingTabs = useRef(new Set<string>()).current;
   const ensuringSpaces = useRef(new Set<string>()).current;
-  const pendingSqlLoadRef = useRef<{ dataspace: string; sql: string; savedQueryId?: string } | null>(null);
   const stopAllPollsRef = useRef<() => void>(() => {});
+  const currentSpaceKeyRef = useRef(spaceKey);
+  currentSpaceKeyRef.current = spaceKey;
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const flushPendingSaves = useCallback(() => {
     const entries = Array.from(saveTimers.values());
@@ -242,7 +252,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     setSaveTitle,
     linkedSavedQuery,
     hasLinkedSavedChanges,
-    updatingSavedQueryId,
+    updatingSavedQueryIds,
     justUpdatedSavedQueryId,
     setLinkedSavedQueryForTab,
     handleSaveCurrentQuery,
@@ -350,77 +360,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     });
   }, [spaceTabs, spaceKey]);
 
-  // Ensure each visited Data Space has at least one persisted SQL tab with a space-aware starter query.
-  useEffect(() => {
-    if (spaceTabs.length > 0) {
-      ensuringSpaces.delete(spaceKey);
-      setLocalStarterTabs((prev) => {
-        if (!prev[dataspace]) return prev;
-        const next = { ...prev };
-        delete next[dataspace];
-        return next;
-      });
-      return;
-    }
-    if (!orgKey || (tabs.length === 0 && !catalog)) return;
-    if (ensuringSpaces.has(spaceKey)) return;
-    ensuringSpaces.add(spaceKey);
 
-    const pendingForSpace = pendingSqlLoadRef.current?.dataspace === dataspace ? pendingSqlLoadRef.current : null;
-    const starterSql =
-      pendingForSpace?.sql ??
-      buildStarterSql(dataspace, {
-        prefix: effectiveDataspacePrefix,
-        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
-      });
-    const pendingSavedQueryId = pendingForSpace?.savedQueryId;
-    if (pendingForSpace) {
-      pendingSqlLoadRef.current = null;
-    }
-
-    let cancelled = false;
-    void rpcCall<SqlTabRecord>('workbench.saveTab', {
-      projectId,
-      title: 'Query 1.sql',
-      sql: starterSql,
-      dataspace
-    })
-      .then((created) => {
-        if (cancelled) return;
-        setLocalStarterTabs((prev) => ({ ...prev, [dataspace]: created }));
-        setActiveTabId(created.id);
-        if (pendingSavedQueryId) {
-          setLinkedSavedQueryForTab(created.id, pendingSavedQueryId);
-        }
-        onWorkbenchChanged();
-      })
-      .catch((err) => {
-        ensuringSpaces.delete(spaceKey);
-        if (!cancelled) {
-          onError(err instanceof Error ? err.message : String(err));
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    projectId,
-    orgKey,
-    dataspace,
-    spaceKey,
-    effectiveDataspacePrefix,
-    visibleCatalog,
-    catalog,
-    tabs.length,
-    spaceTabs.length,
-    rpcCall,
-    setActiveTabId,
-    setLinkedSavedQueryForTab,
-    onWorkbenchChanged,
-    onError,
-    ensuringSpaces
-  ]);
 
   // Only reset activeTabId once restored state has synced and the stored activeTabId no longer exists.
   useEffect(() => {
@@ -436,7 +376,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const submitting = Boolean(activeTabExec?.submitting);
   const result = activeTabExec?.result ?? null;
   const pageOffset = activeTabExec?.pageOffset ?? 0;
-  const resultPageSize = activeTabExec?.pageSize ?? pageSize;
+  const canPaginateResult = Boolean(result && result.queryId && result.queryId !== 'sync' && result.status === 'FINISHED');
+  const resultPageSize = activeTabExec?.pageSize ?? UI_SQL_PAGE_SIZE;
+  const displayedPageSize = canPaginateResult ? resultPageSize : pageSize;
 
   const runningTabIds = useMemo(() => {
     const ids = new Set<string>();
@@ -556,42 +498,85 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     return task;
   };
 
-  // Apply deferred SQL load after a cross-space Saved Query / History switch finishes landing on the target space.
-  useEffect(() => {
-    if (!isSynced) return;
-    const pending = pendingSqlLoadRef.current;
-    if (!pending || pending.dataspace !== dataspace || !activeTab) return;
-    pendingSqlLoadRef.current = null;
-    handleSqlChange(pending.sql);
-    setLinkedSavedQueryForTab(activeTab.id, pending.savedQueryId ?? null);
-  }, [isSynced, dataspace, activeTab]);
+  const { consumePendingLoadForSpace, loadQueryFromDrawer: handleLoadQueryFromDrawer } = useCrossSpaceQueryLoad({
+    dataspace,
+    isSynced,
+    activeTab,
+    onApplySql: handleSqlChange,
+    onSetLinkedSavedQuery: setLinkedSavedQueryForTab,
+    onSwitchDataspace,
+    onError
+  });
 
-  const handleLoadQueryFromDrawer = async (
-    sql: string,
-    itemDataspace: string,
-    label: string,
-    savedQueryId?: string
-  ) => {
-    const targetDs = itemDataspace || DEFAULT_DATASPACE;
-    if (targetDs !== dataspace) {
-      const pending = { dataspace: targetDs, sql, savedQueryId };
-      pendingSqlLoadRef.current = pending;
-      try {
-        const switched = await onSwitchDataspace(targetDs, `Switched Data Space to "${targetDs}" to load ${label}.`);
-        if (switched === false && pendingSqlLoadRef.current === pending) {
-          pendingSqlLoadRef.current = null;
-        }
-      } catch (err) {
-        if (pendingSqlLoadRef.current === pending) {
-          pendingSqlLoadRef.current = null;
-        }
-        throw err;
-      }
+  // Ensure each visited Data Space has at least one persisted SQL tab with a space-aware starter query.
+  useEffect(() => {
+    if (spaceTabs.length > 0) {
+      ensuringSpaces.delete(spaceKey);
+      setLocalStarterTabs((prev) => {
+        if (!prev[dataspace]) return prev;
+        const next = { ...prev };
+        delete next[dataspace];
+        return next;
+      });
       return;
     }
-    handleSqlChange(sql);
-    setLinkedSavedQueryForTab(activeTab?.id, savedQueryId ?? null);
-  };
+    if (!isSynced || !orgKey || (tabs.length === 0 && !catalog)) return;
+    if (ensuringSpaces.has(spaceKey)) return;
+    ensuringSpaces.add(spaceKey);
+
+    const targetSpaceKey = spaceKey;
+    const targetDataspace = dataspace;
+    const pendingForSpace = consumePendingLoadForSpace(targetDataspace);
+    const starterSql =
+      pendingForSpace?.sql ??
+      buildStarterSql(targetDataspace, {
+        prefix: effectiveDataspacePrefix,
+        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
+      });
+    const pendingSavedQueryId = pendingForSpace?.savedQueryId;
+
+    void rpcCall<SqlTabRecord>('workbench.saveTab', {
+      projectId,
+      title: 'Query 1.sql',
+      sql: starterSql,
+      dataspace: targetDataspace
+    })
+      .then((created) => {
+        if (!isMountedRef.current) return;
+        if (currentSpaceKeyRef.current === targetSpaceKey) {
+          setLocalStarterTabs((prev) => ({ ...prev, [targetDataspace]: created }));
+          setActiveTabId(created.id);
+          if (pendingSavedQueryId) {
+            setLinkedSavedQueryForTab(created.id, pendingSavedQueryId);
+          }
+        }
+        onWorkbenchChanged();
+      })
+      .catch((err) => {
+        ensuringSpaces.delete(targetSpaceKey);
+        if (isMountedRef.current && currentSpaceKeyRef.current === targetSpaceKey) {
+          onError(err instanceof Error ? err.message : String(err));
+        }
+      });
+  }, [
+    projectId,
+    orgKey,
+    dataspace,
+    spaceKey,
+    isSynced,
+    effectiveDataspacePrefix,
+    visibleCatalog,
+    catalog,
+    tabs.length,
+    spaceTabs.length,
+    consumePendingLoadForSpace,
+    rpcCall,
+    setActiveTabId,
+    setLinkedSavedQueryForTab,
+    onWorkbenchChanged,
+    onError,
+    ensuringSpaces
+  ]);
 
   const insertToken = (text: string) => {
     setInsertRequest((prev) => ({ seq: (prev?.seq ?? 0) + 1, text }));
@@ -628,15 +613,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handlePageSizeChange = (rawSize: number) => {
     const nextSize = setPageSize(rawSize);
-    if (
-      result &&
-      result.status === 'FINISHED' &&
-      result.queryId &&
-      result.queryId !== 'sync' &&
-      !running &&
-      !submitting &&
-      resultPageSize !== nextSize
-    ) {
+    if (canPaginateResult && !running && !submitting && resultPageSize !== nextSize) {
       void queryExec.fetchPage(activeTab?.id, result, 0, nextSize);
     }
   };
@@ -848,7 +825,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               canSaveSql={Boolean(currentSql.trim())}
               linkedSavedQuery={linkedSavedQuery}
               hasLinkedSavedChanges={hasLinkedSavedChanges}
-              updatingSavedQuery={Boolean(linkedSavedQuery && updatingSavedQueryId === linkedSavedQuery.id)}
+              updatingSavedQuery={Boolean(linkedSavedQuery && updatingSavedQueryIds.has(linkedSavedQuery.id))}
               justUpdatedSavedQuery={Boolean(linkedSavedQuery && justUpdatedSavedQueryId === linkedSavedQuery.id)}
               onRun={() => void handleRunSql()}
               onCancel={() => void handleCancelSql()}
@@ -898,7 +875,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             <SqlResultsBar
               result={result}
               pageOffset={pageOffset}
-              pageSize={result ? resultPageSize : pageSize}
+              pageSize={displayedPageSize}
               running={running}
               submitting={submitting}
               exporting={exporting}
@@ -940,9 +917,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
             saveTitle={saveTitle}
             setSaveTitle={setSaveTitle}
             canSaveCurrentSql={Boolean(currentSql.trim())}
+            activeTabId={activeTab?.id ?? ''}
             linkedSavedQueryId={linkedSavedQuery?.id ?? null}
             hasLinkedSavedChanges={hasLinkedSavedChanges}
-            updatingSavedQueryId={updatingSavedQueryId}
+            updatingSavedQueryIds={updatingSavedQueryIds}
             justUpdatedSavedQueryId={justUpdatedSavedQueryId}
             onClose={() => setDrawer('none')}
             handleSaveCurrentQuery={handleSaveCurrentQuery}
@@ -1593,6 +1571,7 @@ function SqlQueryDrawer({
   drawer,
   width,
   activeDataspace,
+  activeTabId,
   showAllSpaces,
   onToggleAllSpaces,
   savedQueries,
@@ -1604,7 +1583,7 @@ function SqlQueryDrawer({
   canSaveCurrentSql,
   linkedSavedQueryId,
   hasLinkedSavedChanges,
-  updatingSavedQueryId,
+  updatingSavedQueryIds,
   justUpdatedSavedQueryId,
   onClose,
   handleSaveCurrentQuery,
@@ -1615,6 +1594,7 @@ function SqlQueryDrawer({
   drawer: 'saved' | 'history';
   width: number;
   activeDataspace: string;
+  activeTabId: string;
   showAllSpaces: boolean;
   onToggleAllSpaces: (next: boolean) => void;
   savedQueries: SavedQueryRecord[];
@@ -1626,7 +1606,7 @@ function SqlQueryDrawer({
   canSaveCurrentSql: boolean;
   linkedSavedQueryId: string | null;
   hasLinkedSavedChanges: boolean;
-  updatingSavedQueryId: string | null;
+  updatingSavedQueryIds: ReadonlySet<string>;
   justUpdatedSavedQueryId: string | null;
   onClose: () => void;
   handleSaveCurrentQuery: () => Promise<void>;
@@ -1635,6 +1615,11 @@ function SqlQueryDrawer({
   onDeleteSavedQuery: (id: string) => Promise<void>;
 }) {
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmingUpdateId, setConfirmingUpdateId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setConfirmingUpdateId(null);
+  }, [drawer, activeDataspace, activeTabId, linkedSavedQueryId]);
 
   const handleCopySql = async (id: string, sql: string) => {
     await copyTextToClipboard(sql);
@@ -1702,8 +1687,9 @@ function SqlQueryDrawer({
               const sqSpace = sq.dataspace || DEFAULT_DATASPACE;
               const isOtherSpace = sqSpace !== activeDataspace;
               const isLinked = sq.id === linkedSavedQueryId && !isOtherSpace;
-              const isUpdating = updatingSavedQueryId === sq.id;
+              const isUpdating = updatingSavedQueryIds.has(sq.id);
               const isJustUpdated = justUpdatedSavedQueryId === sq.id;
+              const isConfirmingUpdate = confirmingUpdateId === sq.id && !isLinked;
               return (
                 <div
                   key={sq.id}
@@ -1716,23 +1702,59 @@ function SqlQueryDrawer({
                       {sq.title}
                     </strong>
                     <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center', flexShrink: 0 }}>
-                      <button
-                        type="button"
-                        className={`d360-btn d360-btn-sm${isLinked && hasLinkedSavedChanges ? ' d360-btn-primary' : ''}`}
-                        aria-label={`Update ${sq.title}`}
-                        title={
-                          isOtherSpace
-                            ? `Switch to "${sqSpace}" to update this saved query`
-                            : 'Save current editor SQL into this saved query'
-                        }
-                        disabled={!canSaveCurrentSql || isOtherSpace || isUpdating}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void onUpdateSavedQuery(sq);
-                        }}
-                      >
-                        {isUpdating ? 'Saving…' : isJustUpdated ? 'Updated' : 'Update'}
-                      </button>
+                      {isConfirmingUpdate ? (
+                        <>
+                          <button
+                            type="button"
+                            className="d360-btn d360-btn-primary d360-btn-sm"
+                            aria-label={`Confirm update ${sq.title}`}
+                            title={`Overwrite "${sq.title}" with current editor SQL`}
+                            disabled={!canSaveCurrentSql || isOtherSpace || isUpdating}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmingUpdateId(null);
+                              void onUpdateSavedQuery(sq);
+                            }}
+                          >
+                            Confirm
+                          </button>
+                          <button
+                            type="button"
+                            className="d360-btn d360-btn-sm"
+                            aria-label={`Cancel update ${sq.title}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmingUpdateId(null);
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`d360-btn d360-btn-sm${isLinked && hasLinkedSavedChanges ? ' d360-btn-primary' : ''}`}
+                          aria-label={`Update ${sq.title}`}
+                          title={
+                            isOtherSpace
+                              ? `Switch to "${sqSpace}" to update this saved query`
+                              : isLinked
+                                ? 'Save current editor SQL into this saved query'
+                                : `Overwrite "${sq.title}" with current editor SQL (requires confirmation)`
+                          }
+                          disabled={!canSaveCurrentSql || isOtherSpace || isUpdating}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isLinked) {
+                              void onUpdateSavedQuery(sq);
+                            } else {
+                              setConfirmingUpdateId(sq.id);
+                            }
+                          }}
+                        >
+                          {isUpdating ? 'Saving…' : isJustUpdated ? 'Updated' : 'Update'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="d360-btn d360-btn-sm"

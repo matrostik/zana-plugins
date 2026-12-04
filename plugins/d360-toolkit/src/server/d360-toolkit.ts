@@ -55,7 +55,12 @@ import { paginateSsotPages } from './ssot-pagination.ts';
 import { SqlResultsSessionStore } from './sql-results-session-store.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
-const MAX_SQL_COLUMNS_CACHE_ENTRIES = 50;
+const MAX_SQL_QUERY_META_CACHE_ENTRIES = 50;
+
+interface CachedSqlQueryMeta {
+  columns?: SqlColumnInfo[];
+  totalRowCount?: number;
+}
 
 export type LoggerLike = Pick<ZccPluginApi['log'], 'debug' | 'info' | 'warn' | 'error'>;
 
@@ -536,7 +541,8 @@ function parseSqlResponse(
   latencyMs: number,
   dataspace: string,
   dataspacePrefix: string | undefined,
-  transportMode: TransportMode
+  transportMode: TransportMode,
+  options: { isRowsEndpoint?: boolean } = {}
 ): SqlExecutionResult {
   const rec = (raw ?? {}) as Record<string, unknown>;
   const statusObj = (rec.status && typeof rec.status === 'object' ? rec.status : {}) as Record<string, unknown>;
@@ -545,9 +551,27 @@ function parseSqlResponse(
   const status = parseSqlStatusState(rawCompletion);
   const columns = normalizeSqlColumns(rec.metadata ?? rec.columns);
   const rows = normalizeSqlRows(rec.data ?? rec.rows, columns);
-  const totalRaw = statusObj.rowCount ?? rec.totalRowCount ?? rec.rowCount;
-  const totalRowCount = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? totalRaw : null;
   const returnedRowCount = rows.length;
+  const isRowsEndpoint = Boolean(options.isRowsEndpoint);
+  // On `/rows`, top-level `rec.rowCount` may report the batch size rather than total rows;
+  // prefer explicit `status.rowCount` / `rec.totalRowCount`, and only accept `rec.rowCount` if it
+  // exceeds the rows observed so far. Cached totals from submit/status are reconciled next.
+  const explicitTotalRaw = isRowsEndpoint
+    ? (statusObj.rowCount ?? rec.totalRowCount)
+    : (statusObj.rowCount ?? rec.totalRowCount ?? rec.rowCount);
+  let totalRowCount: number | null =
+    typeof explicitTotalRaw === 'number' && Number.isFinite(explicitTotalRaw) && explicitTotalRaw >= 0
+      ? Math.floor(explicitTotalRaw)
+      : null;
+  if (
+    totalRowCount === null &&
+    isRowsEndpoint &&
+    typeof rec.rowCount === 'number' &&
+    Number.isFinite(rec.rowCount) &&
+    rec.rowCount > offset + returnedRowCount
+  ) {
+    totalRowCount = Math.floor(rec.rowCount);
+  }
   const hasMore =
     totalRowCount !== null
       ? offset + returnedRowCount < totalRowCount
@@ -919,8 +943,8 @@ export class D360Toolkit {
   private readonly apiVersionsInFlight = new Map<string, Promise<string[]>>();
   /** Monotonic generation per org key; prevents stale in-flight lookups from repopulating or overwriting cache. */
   private readonly apiVersionsGeneration = new Map<string, number>();
-  /** Preserves SQL column metadata across follow-up status/rows calls that omit `metadata` (e.g. 0-row queries). */
-  private readonly sqlColumnsCache = new Map<string, SqlColumnInfo[]>();
+  /** Preserves SQL column metadata and authoritative totalRowCount across follow-up status/rows calls. */
+  private readonly sqlQueryMetaCache = new Map<string, CachedSqlQueryMeta>();
 
   constructor(deps: D360ToolkitDeps) {
     this.transport = deps.transport;
@@ -1919,7 +1943,7 @@ export class D360Toolkit {
         path: `/services/data/${version}/ssot/query-sql?dataspace=${encodeURIComponent(ds)}`,
         body: { sql: validation.normalizedSql, rowLimit: pageSize }
       });
-      result = this.applySqlColumnsCache(
+      result = this.applySqlQueryMetaCache(
         params.orgKey,
         ds,
         parseSqlResponse(
@@ -1931,7 +1955,9 @@ export class D360Toolkit {
           ds,
           dsPrefix,
           res.transportMode
-        )
+        ),
+        pageSize,
+        false
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1965,47 +1991,99 @@ export class D360Toolkit {
     return result;
   }
 
-  private applySqlColumnsCache(orgKey: string, ds: string, result: SqlExecutionResult): SqlExecutionResult {
-    if (!result.queryId || result.queryId === 'sync') return result;
-    const key = `${orgKey}::${ds}::${result.queryId}`;
-    if (result.columns.length > 0) {
-      if (this.sqlColumnsCache.has(key)) this.sqlColumnsCache.delete(key);
-      this.sqlColumnsCache.set(key, result.columns);
-      while (this.sqlColumnsCache.size > MAX_SQL_COLUMNS_CACHE_ENTRIES) {
-        const oldest = this.sqlColumnsCache.keys().next().value;
+  private applySqlQueryMetaCache(
+    orgKey: string,
+    ds: string,
+    result: SqlExecutionResult,
+    pageSize: number,
+    isRowsEndpoint: boolean
+  ): SqlExecutionResult {
+    const canCache = Boolean(result.queryId && result.queryId !== 'sync');
+    const key = canCache ? `${orgKey}::${ds}::${result.queryId}` : '';
+    const cached = canCache ? this.sqlQueryMetaCache.get(key) : undefined;
+
+    const columns =
+      result.columns.length > 0 ? result.columns : cached?.columns?.length ? cached.columns : result.columns;
+
+    let totalRowCount = result.totalRowCount;
+    if (
+      totalRowCount === null &&
+      cached?.totalRowCount !== undefined &&
+      cached.totalRowCount >= result.offset + result.returnedRowCount
+    ) {
+      totalRowCount = cached.totalRowCount;
+    }
+    if (
+      totalRowCount === null &&
+      result.status === 'FINISHED' &&
+      result.returnedRowCount < pageSize &&
+      (isRowsEndpoint || (result.returnedRowCount > 0 && result.returnedRowCount < UI_SQL_PAGE_SIZE))
+    ) {
+      totalRowCount = result.offset + result.returnedRowCount;
+    }
+
+    if (canCache && (columns.length > 0 || totalRowCount !== null)) {
+      const nextMeta: CachedSqlQueryMeta = {
+        ...(columns.length > 0 ? { columns } : cached?.columns ? { columns: cached.columns } : {}),
+        ...(totalRowCount !== null
+          ? { totalRowCount }
+          : cached?.totalRowCount !== undefined
+            ? { totalRowCount: cached.totalRowCount }
+            : {})
+      };
+      if (this.sqlQueryMetaCache.has(key)) this.sqlQueryMetaCache.delete(key);
+      this.sqlQueryMetaCache.set(key, nextMeta);
+      while (this.sqlQueryMetaCache.size > MAX_SQL_QUERY_META_CACHE_ENTRIES) {
+        const oldest = this.sqlQueryMetaCache.keys().next().value;
         if (oldest === undefined) break;
-        this.sqlColumnsCache.delete(oldest);
+        this.sqlQueryMetaCache.delete(oldest);
       }
+    }
+
+    const hasMore =
+      totalRowCount !== null
+        ? result.offset + result.returnedRowCount < totalRowCount
+        : result.returnedRowCount >= pageSize;
+
+    if (
+      columns === result.columns &&
+      totalRowCount === result.totalRowCount &&
+      hasMore === result.hasMore
+    ) {
       return result;
     }
-    const cached = this.sqlColumnsCache.get(key);
-    if (cached && cached.length > 0) {
-      return { ...result, columns: cached };
-    }
-    return result;
+    return { ...result, columns, totalRowCount, hasMore };
   }
 
-  async getSqlStatus(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<SqlExecutionResult> {
+  async getSqlStatus(
+    orgKey: string,
+    queryId: string,
+    dataspace = DEFAULT_DATASPACE,
+    pageSize?: number
+  ): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const dsPrefix = this.findCachedDataspaceInfo(orgKey, ds)?.prefix;
+    const effectivePageSize = clampPositiveInt(pageSize, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
     const res = await this.transport.request(orgKey, {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
     });
-    const result = this.applySqlColumnsCache(
+    const result = this.applySqlQueryMetaCache(
       orgKey,
       ds,
       parseSqlResponse(
         res.data,
         queryId,
         0,
-        UI_SQL_PAGE_SIZE,
+        effectivePageSize,
         res.latencyMs,
         ds,
         dsPrefix,
         res.transportMode
-      )
+      ),
+      effectivePageSize,
+      false
     );
     if (result.status !== 'PENDING' && result.status !== 'RUNNING') {
       this.store.finishQueryHistory(orgKey, ds, queryId, result);
@@ -2029,10 +2107,14 @@ export class D360Toolkit {
       method: 'GET',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}`
     });
-    return this.applySqlColumnsCache(
+    return this.applySqlQueryMetaCache(
       orgKey,
       ds,
-      parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, dsPrefix, res.transportMode)
+      parseSqlResponse(res.data, queryId, offset, limit, res.latencyMs, ds, dsPrefix, res.transportMode, {
+        isRowsEndpoint: true
+      }),
+      limit,
+      true
     );
   }
 
@@ -2082,10 +2164,19 @@ export class D360Toolkit {
     while ((result.status === 'PENDING' || result.status === 'RUNNING') && attempts < SQL_POLL_MAX_ATTEMPTS) {
       attempts++;
       await this.sleep(SQL_POLL_INTERVAL_MS);
-      result = await this.getSqlStatus(params.orgKey, result.queryId, ds);
+      result = await this.getSqlStatus(params.orgKey, result.queryId, ds, limit);
     }
 
-    if (result.status === 'FINISHED' && result.rows.length === 0 && (result.totalRowCount ?? 1) > 0 && result.queryId !== 'sync') {
+    const needsMoreInlineRows =
+      result.status === 'FINISHED' &&
+      result.queryId !== 'sync' &&
+      result.rows.length < limit &&
+      (result.rows.length === 0
+        ? (result.totalRowCount ?? 1) > 0
+        : (result.totalRowCount !== null && result.rows.length < result.totalRowCount) ||
+          result.hasMore ||
+          (result.totalRowCount === null && result.rows.length >= UI_SQL_PAGE_SIZE && limit > UI_SQL_PAGE_SIZE));
+    if (needsMoreInlineRows) {
       result = await this.getSqlRows(params.orgKey, result.queryId, { offset: 0, limit, dataspace: ds });
     }
 

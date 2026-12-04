@@ -365,5 +365,45 @@ describe('D360 Query Studio Enhancements (server & store)', () => {
     expect(seenRowPaths[1]).toContain(`rowLimit=${UI_SQL_MAX_PAGE_SIZE}`);
     expect(seenRowPaths[2]).toContain(`rowLimit=${UI_SQL_PAGE_SIZE}`);
 
+    const inlineRows25 = Array.from({ length: 25 }, (_, i) => [String(i + 1)]);
+    const statusTransport = {
+      ...transport,
+      async request<T>(orgKey: string, req: { method: string; path: string }) {
+        if (req.path.includes('/ssot/query-sql/q-inline-25?')) {
+          return {
+            status: 200,
+            latencyMs: 1,
+            byteLength: 2,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-inline-25',
+              status: { completionStatus: 'Finished', queryId: 'q-inline-25' },
+              metadata: [{ name: 'id', type: 'TEXT' }],
+              data: inlineRows25
+            } as T
+          };
+        }
+        return transport.request<T>(orgKey, req as never);
+      }
+    };
+    const statusToolkit = new D360Toolkit({ transport: statusTransport, store });
+    const statusWithDefault = await statusToolkit.getSqlStatus('d360-prod', 'q-inline-25', 'default');
+    expect(statusWithDefault.hasMore).toBe(false);
+    const statusWith25 = await (async () => {
+      const altToolkit = new D360Toolkit({
+        transport: {
+          ...statusTransport,
+          async request<T>(orgKey: string, req: { method: string; path: string }) {
+            if (req.path.includes('/ssot/query-sql/q-inline-25-custom?')) {
+              return statusTransport.request<T>(orgKey, { ...req, path: req.path.replace('q-inline-25-custom', 'q-inline-25') });
+            }
+            return statusTransport.request<T>(orgKey, req as never);
+          }
+        },
+        store
+      });
+      return altToolkit.getSqlStatus('d360-prod', 'q-inline-25-custom', 'default', 25);
+    })();
+    expect(statusWith25.hasMore).toBe(true);
   });
 });

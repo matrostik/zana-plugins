@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import type { SavedQueryRecord, SqlTabRecord } from '../shared/types.ts';
-import type { SqlWorkbenchViewState } from './sqlWorkbenchStateStore.ts';
 import type { CommittedWorkbenchSession } from './useSqlQueryController.ts';
+import { useTabSavedQueryLinks, type UpdateSessionFn } from './useTabSavedQueryLinks.ts';
 
 const SAVED_FEEDBACK_MS = 1600;
 
 type RpcCallFn = <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
-type UpdateSessionFn = (
-  updater: Partial<SqlWorkbenchViewState> | ((prev: SqlWorkbenchViewState) => SqlWorkbenchViewState)
-) => void;
 
 export interface UseLinkedSavedQueryParams {
   projectId: string;
@@ -27,17 +24,52 @@ export interface UseLinkedSavedQueryParams {
   onError: (msg: string | null) => void;
 }
 
-interface TabLinkOrigin {
-  stateKey: string;
-  tabId: string | undefined;
-  linkedId: string | null;
-  linkEpoch: number;
-  sql: string;
+function useTransientIdFlag(durationMs: number): [string | null, (id: string) => void] {
+  const [flaggedId, setFlaggedId] = useState<string | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const flashId = useCallback(
+    (id: string) => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+      setFlaggedId(id);
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        setFlaggedId((prev) => (prev === id ? null : prev));
+      }, durationMs);
+    },
+    [durationMs]
+  );
+
+  return [flaggedId, flashId];
+}
+
+function useUpdatingIdSet() {
+  const [updatingSavedQueryIds, setUpdatingSavedQueryIds] = useState<ReadonlySet<string>>(() => new Set());
+  const updatingIdsRef = useRef(new Set<string>());
+
+  const beginUpdate = useCallback((id: string): boolean => {
+    if (updatingIdsRef.current.has(id)) return false;
+    updatingIdsRef.current.add(id);
+    setUpdatingSavedQueryIds(new Set(updatingIdsRef.current));
+    return true;
+  }, []);
+
+  const finishUpdate = useCallback((id: string) => {
+    if (!updatingIdsRef.current.delete(id)) return;
+    setUpdatingSavedQueryIds(new Set(updatingIdsRef.current));
+  }, []);
+
+  return { updatingSavedQueryIds, beginUpdate, finishUpdate };
 }
 
 /**
- * Manages per-tab saved-query linking, epoch-guarded async relinking,
- * and save/update/delete handlers for Query Studio.
+ * Manages per-tab saved-query linking and save/update/delete RPC actions for Query Studio.
  */
 export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
   const {
@@ -58,60 +90,23 @@ export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
   } = params;
 
   const [saveTitle, setSaveTitle] = useState('');
-  const [updatingSavedQueryId, setUpdatingSavedQueryId] = useState<string | null>(null);
-  const [justUpdatedSavedQueryId, setJustUpdatedSavedQueryId] = useState<string | null>(null);
-  const savedFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tabLinkEpochRef = useRef(new Map<string, number>());
+  const { updatingSavedQueryIds, beginUpdate, finishUpdate } = useUpdatingIdSet();
+  const [justUpdatedSavedQueryId, flashSavedFeedback] = useTransientIdFlag(SAVED_FEEDBACK_MS);
 
-  useEffect(() => {
-    return () => {
-      if (savedFeedbackTimerRef.current) clearTimeout(savedFeedbackTimerRef.current);
-    };
-  }, []);
-
-  const bumpTabLinkEpoch = useCallback((tabId: string) => {
-    tabLinkEpochRef.current.set(tabId, (tabLinkEpochRef.current.get(tabId) ?? 0) + 1);
-  }, []);
-
-  const setLinkedSavedQueryForTab = useCallback(
-    (tabId: string | undefined, savedQueryId: string | null) => {
-      if (!tabId) return;
-      bumpTabLinkEpoch(tabId);
-      updateSession((prev) => {
-        const current = prev.linkedSavedQueryByTab ?? {};
-        if (savedQueryId === null) {
-          if (!(tabId in current)) return prev;
-          const next = { ...current };
-          delete next[tabId];
-          return { ...prev, linkedSavedQueryByTab: next };
-        }
-        if (current[tabId] === savedQueryId) return prev;
-        return { ...prev, linkedSavedQueryByTab: { ...current, [tabId]: savedQueryId } };
-      });
-    },
-    [bumpTabLinkEpoch, updateSession]
-  );
-
-  const unlinkSavedQueryIdEverywhere = useCallback(
-    (savedQueryId: string) => {
-      updateSession((prev) => {
-        const current = prev.linkedSavedQueryByTab;
-        if (!current) return prev;
-        let changed = false;
-        const next: Record<string, string> = {};
-        for (const [tabId, linkedId] of Object.entries(current)) {
-          if (linkedId === savedQueryId) {
-            bumpTabLinkEpoch(tabId);
-            changed = true;
-          } else {
-            next[tabId] = linkedId;
-          }
-        }
-        return changed ? { ...prev, linkedSavedQueryByTab: next } : prev;
-      });
-    },
-    [bumpTabLinkEpoch, updateSession]
-  );
+  const {
+    setLinkedSavedQueryForTab,
+    unlinkSavedQueryIdEverywhere,
+    captureTabLinkOrigin,
+    canApplyCapturedTabLink
+  } = useTabSavedQueryLinks({
+    workbenchStateKey,
+    activeTabId: activeTab?.id,
+    currentSql,
+    committedRef,
+    effectiveTabsRef,
+    closingTabs,
+    updateSession
+  });
 
   const linkedSavedQueryId = activeTab ? linkedSavedQueryByTab[activeTab.id] : undefined;
   const linkedSavedQuery = useMemo(
@@ -120,54 +115,16 @@ export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
   );
   const hasLinkedSavedChanges = Boolean(linkedSavedQuery && currentSql !== linkedSavedQuery.sql);
 
-  const flashSavedFeedback = (savedId: string) => {
-    if (savedFeedbackTimerRef.current) clearTimeout(savedFeedbackTimerRef.current);
-    setJustUpdatedSavedQueryId(savedId);
-    savedFeedbackTimerRef.current = setTimeout(() => {
-      savedFeedbackTimerRef.current = null;
-      setJustUpdatedSavedQueryId((prev) => (prev === savedId ? null : prev));
-    }, SAVED_FEEDBACK_MS);
-  };
-
-  const captureTabLinkOrigin = (): TabLinkOrigin => {
-    const tabId = activeTab?.id;
-    return {
-      stateKey: workbenchStateKey,
-      tabId,
-      linkedId: tabId ? (committedRef.current.state.linkedSavedQueryByTab?.[tabId] ?? null) : null,
-      linkEpoch: tabId ? (tabLinkEpochRef.current.get(tabId) ?? 0) : 0,
-      sql: currentSql
-    };
-  };
-
-  const canApplyCapturedTabLink = (origin: TabLinkOrigin): boolean => {
-    const { stateKey, tabId, linkedId, linkEpoch, sql } = origin;
-    if (!tabId || closingTabs.has(tabId)) return false;
-    if (committedRef.current.ownerKey !== stateKey) return false;
-    if ((tabLinkEpochRef.current.get(tabId) ?? 0) !== linkEpoch) return false;
-    if ((committedRef.current.state.linkedSavedQueryByTab?.[tabId] ?? null) !== linkedId) return false;
-    const latestSql =
-      committedRef.current.state.draftByTab[tabId] ??
-      effectiveTabsRef.current.find((t) => t.id === tabId)?.sql ??
-      '';
-    return latestSql === sql;
-  };
-
   const handleSaveCurrentQuery = async () => {
     if (!currentSql.trim()) return;
     const origin = captureTabLinkOrigin();
     const title = saveTitle.trim() || activeTab?.title || 'Saved Query';
     try {
       const created = await rpcCall<SavedQueryRecord | undefined>('workbench.saveQuery', {
-        projectId,
-        title,
-        sql: origin.sql,
-        dataspace
+        projectId, title, sql: origin.sql, dataspace
       });
       setSaveTitle('');
-      if (created?.id && canApplyCapturedTabLink(origin)) {
-        setLinkedSavedQueryForTab(origin.tabId, created.id);
-      }
+      if (created?.id && canApplyCapturedTabLink(origin)) setLinkedSavedQueryForTab(origin.tabId, created.id);
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -175,18 +132,13 @@ export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
   };
 
   const handleUpdateSavedQuery = async (target: SavedQueryRecord) => {
-    if (!currentSql.trim()) return;
+    if (!currentSql.trim() || !beginUpdate(target.id)) return;
     const origin = captureTabLinkOrigin();
     const targetDataspace = target.dataspace.trim() || dataspace;
-    setUpdatingSavedQueryId(target.id);
     onError(null);
     try {
       await rpcCall<SavedQueryRecord>('workbench.saveQuery', {
-        id: target.id,
-        projectId,
-        title: target.title,
-        sql: origin.sql,
-        dataspace: targetDataspace
+        id: target.id, projectId, title: target.title, sql: origin.sql, dataspace: targetDataspace
       });
       if (targetDataspace === dataspace && canApplyCapturedTabLink(origin)) {
         setLinkedSavedQueryForTab(origin.tabId, target.id);
@@ -196,7 +148,7 @@ export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
     } finally {
-      setUpdatingSavedQueryId((prev) => (prev === target.id ? null : prev));
+      finishUpdate(target.id);
     }
   };
 
@@ -215,7 +167,7 @@ export function useLinkedSavedQuery(params: UseLinkedSavedQueryParams) {
     setSaveTitle,
     linkedSavedQuery,
     hasLinkedSavedChanges,
-    updatingSavedQueryId,
+    updatingSavedQueryIds,
     justUpdatedSavedQueryId,
     setLinkedSavedQueryForTab,
     handleSaveCurrentQuery,
