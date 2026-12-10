@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { EditorView } from '@codemirror/view';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GraphPayloadViewer } from '../app/GraphPayloadViewer.tsx';
@@ -8,6 +9,7 @@ import {
   MAX_SEARCH_HIGHLIGHTS,
   renderRawJsonWithSearch
 } from '../app/payload-search.tsx';
+import { SqlEditor } from '../app/SqlEditor.tsx';
 import { SqlResultsTable } from '../app/SqlResultsTable.tsx';
 import {
   RT_PAYLOAD_LIMIT_BYTES,
@@ -396,19 +398,20 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     expect(screen.getByText('Fetched 1 record')).toBeTruthy();
   });
 
-  it('offers right-click Copy (with success/failure feedback) and Copy Cell Value in SqlResultsTable', async () => {
+  it('shows only a single Copy item on right-click in SqlResultsTable and copies selection or cell value', async () => {
     render(<SqlResultsTable result={makeSqlResult()} />);
     const emailCellText = screen.getByText('alice@example.com');
     const emailCell = emailCellText.closest('td') as HTMLTableCellElement;
 
-    // 1. With highlighted text -> Copy + Copy Cell Value (success feedback)
+    // 1. With highlighted text -> single "Copy" menuitem copying selected text only
     mockWindowSelection('alice', emailCellText.firstChild);
     fireEvent.contextMenu(emailCell, { clientX: 80, clientY: 90 });
     expect(screen.getByRole('menu', { name: 'SQL result cell actions' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Copy' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Copy Cell Value' })).toBeTruthy();
+    const itemsWithSel = screen.getAllByRole('menuitem');
+    expect(itemsWithSel).toHaveLength(1);
+    expect(itemsWithSel[0].textContent).toBe('Copy');
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
+    fireEvent.click(itemsWithSel[0]);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('alice'));
     expect(screen.getByTestId('d360-sql-copy-feedback').textContent).toBe('Copied selection');
 
@@ -422,11 +425,104 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
     await waitFor(() => expect(screen.getByTestId('d360-sql-copy-feedback').textContent).toBe('Copy failed'));
 
-    // 3. Without selection -> Copy Cell Value only
+    // 3. Without selection -> still single "Copy" menuitem copying the clicked cell value
     mockWindowSelection('', null);
     fireEvent.contextMenu(emailCell, { clientX: 80, clientY: 90 });
-    expect(screen.queryByRole('menuitem', { name: 'Copy' })).toBeNull();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Cell Value' }));
+    const itemsNoSel = screen.getAllByRole('menuitem');
+    expect(itemsNoSel).toHaveLength(1);
+    expect(itemsNoSel[0].textContent).toBe('Copy');
+    fireEvent.click(itemsNoSel[0]);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('alice@example.com'));
+    expect(screen.getByTestId('d360-sql-copy-feedback').textContent).toBe('Copied cell value');
+  });
+
+  it('highlights SQL result matches and scrolls to the active instance in SqlResultsTable', async () => {
+    const scrollIntoViewMock = vi.fn();
+    const originalDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scrollIntoViewMock
+    });
+    try {
+      const onSummary = vi.fn();
+      const { container, rerender } = render(
+        <SqlResultsTable
+          result={makeSqlResult()}
+          searchQuery="EXAMPLE"
+          activeMatchIndex={0}
+          onMatchSummaryChange={onSummary}
+        />
+      );
+
+      const marks = container.querySelectorAll<HTMLElement>('mark.d360-search-mark');
+      expect(marks).toHaveLength(2);
+      expect(marks[0].classList.contains('d360-search-mark-active')).toBe(true);
+      expect(marks[1].classList.contains('d360-search-mark-active')).toBe(false);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'center', inline: 'center' });
+      await waitFor(() => expect(onSummary).toHaveBeenCalledWith({ totalMatches: 2, truncated: false }));
+
+      scrollIntoViewMock.mockClear();
+      rerender(
+        <SqlResultsTable
+          result={makeSqlResult()}
+          searchQuery="EXAMPLE"
+          activeMatchIndex={1}
+          onMatchSummaryChange={onSummary}
+        />
+      );
+      const updatedMarks = container.querySelectorAll<HTMLElement>('mark.d360-search-mark');
+      expect(updatedMarks[0].classList.contains('d360-search-mark-active')).toBe(false);
+      expect(updatedMarks[1].classList.contains('d360-search-mark-active')).toBe(true);
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'center', inline: 'center' });
+    } finally {
+      if (originalDesc) {
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', originalDesc);
+      } else {
+        delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+      }
+    }
+  });
+
+  it('shows only a single Copy item on right-click in SqlEditor and copies selection or full query', async () => {
+    const sqlText = 'SELECT Id__c FROM ssot__Individual__dlm LIMIT 10';
+    const { rerender } = render(
+      <SqlEditor value={sqlText} onChange={vi.fn()} onRun={vi.fn()} catalog={null} />
+    );
+    const editorHost = screen.getByTestId('d360-sql-editor');
+
+    // 1. Without selection -> single "Copy" item copies full SQL query
+    fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60 });
+    expect(screen.getByRole('menu', { name: 'SQL editor actions' })).toBeTruthy();
+    const items = screen.getAllByRole('menuitem');
+    expect(items).toHaveLength(1);
+    expect(items[0].textContent).toBe('Copy');
+
+    fireEvent.click(items[0]);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(sqlText));
+    expect(screen.getByTestId('d360-sql-editor-copy-feedback').textContent).toBe('Copied query');
+
+    // 2. With active CodeMirror selection -> single "Copy" item copies only selected text
+    const cmDom = editorHost.querySelector('.cm-editor') as HTMLElement;
+    const cmView = EditorView.findFromDOM(cmDom);
+    expect(cmView).toBeTruthy();
+    cmView!.dispatch({ selection: { anchor: 7, head: 12 } }); // "Id__c"
+
+    fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60 });
+    const selItems = screen.getAllByRole('menuitem');
+    expect(selItems).toHaveLength(1);
+    expect(selItems[0].textContent).toBe('Copy');
+    fireEvent.click(selItems[0]);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Id__c'));
+    expect(screen.getByTestId('d360-sql-editor-copy-feedback').textContent).toBe('Copied selection');
+
+    // 3. Shift+right-click falls through to the browser native context menu
+    fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60, shiftKey: true });
+    expect(screen.queryByRole('menu', { name: 'SQL editor actions' })).toBeNull();
+
+    // 4. Empty editor -> right-click does not open menu
+    rerender(<SqlEditor value="" onChange={vi.fn()} onRun={vi.fn()} catalog={null} />);
+    fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60 });
+    expect(screen.queryByRole('menu', { name: 'SQL editor actions' })).toBeNull();
   });
 });

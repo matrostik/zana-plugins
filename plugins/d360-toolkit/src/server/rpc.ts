@@ -171,6 +171,15 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       requireString(p, 'objectName')
     );
   });
+
+  zcc.rpc.method('catalog.relationships', async (args) => {
+    const p = asRecord(args);
+    return toolkit.getObjectRelationships(
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      requireString(p, 'objectName')
+    );
+  });
 }
 
 function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {

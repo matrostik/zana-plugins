@@ -3,6 +3,8 @@ import type { SqlSessionResultsByContext, SqlTabExecutionState } from '../shared
 
 export type { SqlTabExecutionState };
 
+export type SqlWorkbenchDrawerMode = 'none' | 'saved' | 'history' | 'join';
+
 /**
  * In-memory session snapshot of Query Studio UI state per `(projectId, orgKey, dataspace)`.
  * Survives switching between Query Studio / Data Graphs / Org & Tools as well as leaving
@@ -15,7 +17,7 @@ export interface SqlWorkbenchViewState {
   draftByTab: Record<string, string>;
   tabResults: Record<string, SqlTabExecutionState>;
   linkedSavedQueryByTab?: Record<string, string>;
-  drawer: 'none' | 'saved' | 'history';
+  drawer: SqlWorkbenchDrawerMode;
   showAllSpaces: boolean;
 }
 

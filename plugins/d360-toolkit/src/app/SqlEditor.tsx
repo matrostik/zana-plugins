@@ -1,4 +1,11 @@
-import { useEffect, useRef, type MutableRefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type MutableRefObject
+} from 'react';
 import { acceptCompletion, autocompletion, type CompletionSource } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { StandardSQL, sql } from '@codemirror/lang-sql';
@@ -15,6 +22,7 @@ import {
 } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 import type { SchemaCatalog } from '../shared/types.ts';
+import { ContextMenu, isContextMenuKey, type ContextMenuItem } from './ContextMenu.tsx';
 import { createD360SqlCompletionSource, type DescribeObjectFn } from './sql-autocomplete.ts';
 import {
   editorCacheKey,
@@ -22,7 +30,9 @@ import {
   saveCachedEditorState,
   type CachedEditorTabState
 } from './sqlWorkbenchStateStore.ts';
-import { D360_OBJECT_DRAG_MIME } from './ui-utils.ts';
+import { copyTextToClipboard, D360_OBJECT_DRAG_MIME } from './ui-utils.ts';
+
+const COPY_FEEDBACK_MS = 1400;
 
 export interface SqlEditorProps {
   /** Optional workbench scope key; when set, per-tab CodeMirror undo/cursor state survives unmounts. */
@@ -321,6 +331,17 @@ function applyInsertRequest(view: EditorView | null, insertRequest?: { seq: numb
   view.focus();
 }
 
+function getCodeMirrorSelectedText(view: EditorView | null): string {
+  if (!view) return '';
+  const segments: string[] = [];
+  for (const range of view.state.selection.ranges) {
+    if (!range.empty) {
+      segments.push(view.state.sliceDoc(range.from, range.to));
+    }
+  }
+  return segments.join('\n');
+}
+
 /**
  * Manages CodeMirror 6 view lifecycle, per-tab/context EditorState caching,
  * dynamic callback compartment rebinding, and identifier insertion.
@@ -334,10 +355,14 @@ function useCachedSqlEditor({
   catalog,
   onDescribeObject,
   insertRequest
-}: SqlEditorProps): MutableRefObject<HTMLDivElement | null> {
-  const hostRef = useRef<HTMLDivElement | null>(null);
+}: SqlEditorProps): {
+  mountRef: MutableRefObject<HTMLDivElement | null>;
+  viewRef: MutableRefObject<EditorView | null>;
+} {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const viewRef = useRef<EditorView | null>(null);
   const refs: EditorSessionRefs = {
-    viewRef: useRef<EditorView | null>(null),
+    viewRef,
     localStore: useRef(new Map<string, CachedEditorTabState>()).current,
     activeKeyRef: useRef(editorCacheKey(contextKey, tabId)),
     activePersistentRef: useRef(Boolean(contextKey)),
@@ -366,8 +391,8 @@ function useCachedSqlEditor({
     createDynamicSqlExtensions({ completionSource: completionSourceRef.current!, onRunRef, onChangeRef });
 
   useEffect(() => {
-    if (!hostRef.current) return;
-    return mountEditorView(hostRef.current, refs, value, getDynamicExtensions());
+    if (!mountRef.current) return;
+    return mountEditorView(mountRef.current, refs, value, getDynamicExtensions());
   }, []);
 
   useEffect(() => {
@@ -378,15 +403,154 @@ function useCachedSqlEditor({
     applyInsertRequest(refs.viewRef.current, insertRequest);
   }, [insertRequest]);
 
-  return hostRef;
+  return { mountRef, viewRef };
+}
+
+function resolveEditorCopyPayload(
+  view: EditorView | null,
+  fallbackValue: string
+): { text: string; feedbackLabel: string } | null {
+  const selectedText = getCodeMirrorSelectedText(view);
+  if (selectedText) return { text: selectedText, feedbackLabel: 'Copied selection' };
+  const fullQuery = view ? view.state.doc.toString() : fallbackValue;
+  if (!fullQuery) return null;
+  return { text: fullQuery, feedbackLabel: 'Copied query' };
+}
+
+function useSqlEditorCopyMenu(params: {
+  viewRef: MutableRefObject<EditorView | null>;
+  hostRef: MutableRefObject<HTMLDivElement | null>;
+  value: string;
+  contextKey?: string;
+  tabId?: string;
+}) {
+  const { viewRef, hostRef, value, contextKey, tabId } = params;
+  const contextMenuSeqRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ message: string; isError: boolean } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+    openSeq: number;
+  } | null>(null);
+
+  useEffect(() => {
+    setContextMenu(null);
+  }, [contextKey, tabId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const showCopyFeedback = (message: string, isError: boolean) => {
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    setCopyFeedback({ message, isError });
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopyFeedback(null);
+    }, COPY_FEEDBACK_MS);
+  };
+
+  const openMenuWithPayload = (
+    x: number,
+    y: number,
+    payload: { text: string; feedbackLabel: string }
+  ) => {
+    const items: ContextMenuItem[] = [
+      {
+        id: 'copy',
+        label: 'Copy',
+        onSelect: () => {
+          void copyTextToClipboard(payload.text).then((ok) => {
+            showCopyFeedback(ok ? payload.feedbackLabel : 'Copy failed', !ok);
+          });
+        }
+      }
+    ];
+    contextMenuSeqRef.current += 1;
+    setContextMenu({ x, y, items, openSeq: contextMenuSeqRef.current });
+  };
+
+  const handleContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+    // Allow Shift+right-click to fall through to the browser's native menu (Cut/Paste/Inspect).
+    if (e.shiftKey) return;
+    const payload = resolveEditorCopyPayload(viewRef.current, value);
+    if (!payload) return;
+    e.preventDefault();
+    openMenuWithPayload(e.clientX, e.clientY, payload);
+  };
+
+  const handleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!isContextMenuKey(e)) return;
+    const view = viewRef.current;
+    const payload = resolveEditorCopyPayload(view, value);
+    if (!payload) return;
+    e.preventDefault();
+    const head = view?.state.selection.main.head ?? 0;
+    const caretCoords = view?.coordsAtPos(head);
+    const hostRect = hostRef.current?.getBoundingClientRect();
+    const x = caretCoords?.left ?? (hostRect ? hostRect.left + 24 : 24);
+    const y = caretCoords?.bottom ?? (hostRect ? hostRect.top + 24 : 24);
+    openMenuWithPayload(x, y, payload);
+  };
+
+  return {
+    copyFeedback,
+    contextMenu,
+    closeContextMenu: () => setContextMenu(null),
+    handleContextMenu,
+    handleKeyDown
+  };
 }
 
 /**
  * Deep UI module wrapping CodeMirror 6 with Data 360 SQL syntax highlighting,
- * context-aware object/field autocomplete, per-tab isolated undo history (persisted
- * across unmounts when `contextKey` is provided), and Ctrl/Cmd+Enter run shortcut.
+ * context-aware object/field/join autocomplete, right-click Copy (selection or full query),
+ * per-tab isolated undo history, and Ctrl/Cmd+Enter run shortcut.
  */
 export function SqlEditor(props: SqlEditorProps) {
-  const hostRef = useCachedSqlEditor(props);
-  return <div className="d360-cm-host" ref={hostRef} data-testid="d360-sql-editor" />;
+  const { mountRef, viewRef } = useCachedSqlEditor(props);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const { copyFeedback, contextMenu, closeContextMenu, handleContextMenu, handleKeyDown } = useSqlEditorCopyMenu({
+    viewRef,
+    hostRef,
+    value: props.value,
+    contextKey: props.contextKey,
+    tabId: props.tabId
+  });
+
+  return (
+    <div
+      className="d360-cm-host"
+      ref={hostRef}
+      data-testid="d360-sql-editor"
+      onContextMenu={handleContextMenu}
+      onKeyDown={handleKeyDown}
+    >
+      <div className="d360-cm-mount" ref={mountRef} />
+      {copyFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="d360-sql-editor-copy-feedback"
+          className={`d360-copy-toast d360-editor-copy-toast${copyFeedback.isError ? ' d360-copy-toast-error' : ''}`}
+        >
+          {copyFeedback.message}
+        </div>
+      )}
+      {contextMenu && (
+        <ContextMenu
+          key={contextMenu.openSeq}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          ariaLabel="SQL editor actions"
+          onClose={closeContextMenu}
+        />
+      )}
+    </div>
+  );
 }

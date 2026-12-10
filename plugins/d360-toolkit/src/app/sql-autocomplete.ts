@@ -1,5 +1,11 @@
 import type { Completion, CompletionContext, CompletionResult, CompletionSource } from '@codemirror/autocomplete';
 import type { D360FieldInfo, D360ObjectSummary, SchemaCatalog } from '../shared/types.ts';
+import {
+  buildRelationshipGraph,
+  findBestJoinEdge,
+  resolveKeyQualifierPair,
+  type JoinGraphEdge
+} from './sql-join-helper.ts';
 
 export type DescribeObjectFn = (objectName: string) => Promise<D360ObjectSummary | null | void>;
 
@@ -11,6 +17,17 @@ export interface QueryTableRef {
 export interface ParsedQueryTables {
   refs: QueryTableRef[];
   byQualifier: Map<string, D360ObjectSummary>;
+}
+
+const RELATIONSHIP_GRAPH_CACHE = new WeakMap<readonly D360ObjectSummary[], Map<string, JoinGraphEdge[]>>();
+
+function getCachedRelationshipGraph(objects: readonly D360ObjectSummary[]): Map<string, JoinGraphEdge[]> {
+  let cached = RELATIONSHIP_GRAPH_CACHE.get(objects);
+  if (!cached) {
+    cached = buildRelationshipGraph(objects);
+    RELATIONSHIP_GRAPH_CACHE.set(objects, cached);
+  }
+  return cached;
 }
 
 const RESERVED_ALIAS_KEYWORDS = new Set([
@@ -74,6 +91,7 @@ const SQL_KEYWORD_COMPLETIONS: Completion[] = [
   'IN',
   'IS NULL',
   'IS NOT NULL',
+  'IS NOT DISTINCT FROM',
   'LIKE',
   'BETWEEN',
   'GROUP BY',
@@ -308,6 +326,18 @@ export function extractQueryTableRefs(sql: string, catalog: SchemaCatalog | null
   return { refs, byQualifier };
 }
 
+function isJoinObjectContext(maskedBeforeCursor: string): boolean {
+  return /\b(?:(?:INNER|LEFT|RIGHT|FULL|CROSS|NATURAL)\s+)?(?:OUTER\s+)?JOIN\s+(?:"[^"]*"|[A-Za-z0-9_$]*)$/i.test(
+    maskedBeforeCursor
+  );
+}
+
+function isJoinOnClauseContext(maskedBeforeCursor: string): boolean {
+  return /\bJOIN\s+(?:"[^"]+"|[A-Za-z_][\w$]*)(?:\s+(?:AS\s+)?(?:"[^"]+"|[A-Za-z_][\w$]*))?\s+ON\s+(?:[A-Za-z0-9_$.]*)$/i.test(
+    maskedBeforeCursor
+  );
+}
+
 function isObjectClauseContext(maskedBeforeCursor: string): boolean {
   // Directly after FROM / JOIN / INTO (with optional partial identifier being typed)
   if (
@@ -367,9 +397,14 @@ function buildFieldCompletion(
   };
 }
 
-function buildObjectCompletion(obj: D360ObjectSummary, baseBoost: number): Completion {
+function buildObjectCompletion(
+  obj: D360ObjectSummary,
+  baseBoost: number,
+  relationHint?: string
+): Completion {
   const detailParts = [obj.kind.toUpperCase()];
-  if (obj.fields.length > 0) detailParts.push(`${obj.fields.length}f`);
+  if (relationHint) detailParts.push(relationHint);
+  else if (obj.fields.length > 0) detailParts.push(`${obj.fields.length}f`);
   if (!obj.mapped) detailParts.push('unmapped');
   return {
     label: obj.name,
@@ -380,6 +415,67 @@ function buildObjectCompletion(obj: D360ObjectSummary, baseBoost: number): Compl
   };
 }
 
+function buildJoinOnCompletions(
+  refsBeforeCursor: readonly QueryTableRef[],
+  catalog: SchemaCatalog | null
+): Completion[] {
+  if (!catalog || refsBeforeCursor.length < 2) return [];
+  const rightRef = refsBeforeCursor[refsBeforeCursor.length - 1];
+  const leftRefs = refsBeforeCursor.slice(0, -1);
+  const graph = getCachedRelationshipGraph(catalog.objects);
+  const completions: Completion[] = [];
+  const seenLabels = new Set<string>();
+
+  for (const leftRef of leftRefs) {
+    const directEdges = (graph.get(leftRef.object.name.toLowerCase()) ?? []).filter(
+      (e) => e.toObject.toLowerCase() === rightRef.object.name.toLowerCase()
+    );
+    const candidates: JoinGraphEdge[] = directEdges.length > 0 ? directEdges : [];
+    if (candidates.length === 0) {
+      const fallback = findBestJoinEdge(leftRef.object, rightRef.object, graph);
+      if (fallback) candidates.push(fallback);
+    }
+
+    const leftQualifier = leftRef.alias ?? leftRef.object.name;
+    const rightQualifier = rightRef.alias ?? rightRef.object.name;
+
+    for (const edge of candidates) {
+      const baseCond = `${leftQualifier}.${edge.fromField} = ${rightQualifier}.${edge.toField}`;
+      const kqPair = resolveKeyQualifierPair(leftRef.object, edge.fromField, rightRef.object, edge.toField);
+      const sourceLabel = edge.source === 'relationship' ? 'D360 relationship' : 'PK/FK match';
+
+      if (kqPair.leftKeyQualifier && kqPair.rightKeyQualifier) {
+        const kqCond = `${baseCond}\n  AND ${leftQualifier}.${kqPair.leftKeyQualifier} IS NOT DISTINCT FROM ${rightQualifier}.${kqPair.rightKeyQualifier}`;
+        if (!seenLabels.has(kqCond)) {
+          seenLabels.add(kqCond);
+          completions.push({
+            label: `${baseCond} (+ KQ_)`,
+            apply: kqCond,
+            type: 'interface',
+            detail: `${sourceLabel} · null-safe KQ_`,
+            info: kqCond,
+            boost: edge.source === 'relationship' ? 95 : 85
+          });
+        }
+      }
+
+      if (!seenLabels.has(baseCond)) {
+        seenLabels.add(baseCond);
+        completions.push({
+          label: baseCond,
+          apply: baseCond,
+          type: 'interface',
+          detail: sourceLabel,
+          info: edge.cardinality ? `${edge.fromObject} -> ${edge.toObject} (${edge.cardinality})` : undefined,
+          boost: edge.source === 'relationship' ? 90 : 80
+        });
+      }
+    }
+  }
+
+  return completions;
+}
+
 export interface D360CompletionSourceOptions {
   getCatalog: () => SchemaCatalog | null;
   describeObject?: DescribeObjectFn;
@@ -388,7 +484,8 @@ export interface D360CompletionSourceOptions {
 /**
  * Context-aware Data 360 SQL autocomplete source:
  * - Resolves `alias.` and `ObjectName.` dot-qualified field completions (case-insensitive)
- * - Suggests objects (DMOs, DLOs, CIs) after FROM / JOIN
+ * - Suggests objects (DMOs, DLOs, CIs) after FROM / JOIN, boosting related objects after JOIN
+ * - Suggests relationship-aware join conditions (with null-safe KQ_ pairs) after JOIN ... ON
  * - Suggests fields of referenced FROM/JOIN objects in SELECT / WHERE / ON / GROUP BY / ORDER BY
  * - Lazily triggers `describeObject` when a referenced object's fields haven't loaded yet
  * - Falls back to catalog object & field discovery even before a FROM clause is written
@@ -476,9 +573,26 @@ export function createD360SqlCompletionSource({
           ? { from: fromPos, options: SQL_KEYWORD_COMPLETIONS, validFor: /^[A-Za-z0-9_$]*$/ }
           : null;
       }
+
+      const relatedByTarget = new Map<string, string>();
+      if (isJoinObjectContext(maskedBefore) && parsedTables.refs.length > 0) {
+        const graph = getCachedRelationshipGraph(catalog.objects);
+        for (const ref of parsedTables.refs) {
+          for (const edge of graph.get(ref.object.name.toLowerCase()) ?? []) {
+            const targetKey = edge.toObject.toLowerCase();
+            if (!relatedByTarget.has(targetKey)) {
+              relatedByTarget.set(targetKey, `related via ${edge.toField}`);
+            }
+          }
+        }
+      }
+
       return {
         from: fromPos,
-        options: catalog.objects.map((obj) => buildObjectCompletion(obj, 40)),
+        options: catalog.objects.map((obj) => {
+          const hint = relatedByTarget.get(obj.name.toLowerCase());
+          return buildObjectCompletion(obj, hint ? 70 : 40, hint);
+        }),
         validFor: /^[A-Za-z0-9_$]*$/
       };
     }
@@ -501,6 +615,17 @@ export function createD360SqlCompletionSource({
         } else {
           hydratedRefs.push(ref);
         }
+      }
+
+      // 3a. Relationship-aware JOIN ... ON condition completions
+      if (isJoinOnClauseContext(maskedBefore)) {
+        const refsBefore = extractQueryTableRefs(beforeCursor, catalog).refs;
+        const hydratedByName = new Map(hydratedRefs.map((r) => [r.object.name.toLowerCase(), r.object]));
+        const hydratedBefore = refsBefore.map((r) => ({
+          ...r,
+          object: hydratedByName.get(r.object.name.toLowerCase()) ?? r.object
+        }));
+        options.push(...buildJoinOnCompletions(hydratedBefore, catalog));
       }
 
       const multiTable = hydratedRefs.length > 1;

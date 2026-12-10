@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { buildCountSql, buildPreviewSql, buildStarterSql, isSystemD360Object } from '../shared/d360-utils.ts';
 import {
   DEFAULT_DATASPACE,
@@ -14,16 +14,19 @@ import {
   type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
+import type { SearchMatchSummary } from './payload-search.tsx';
 import { ResizeHandle } from './ResizeHandle.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { SqlEditor } from './SqlEditor.tsx';
+import { SqlJoinBuilderDrawer } from './SqlJoinBuilderDrawer.tsx';
 import { SqlResultsTable } from './SqlResultsTable.tsx';
 import { SqlTabStrip } from './SqlTabStrip.tsx';
 import {
   deleteCachedEditorState,
   editorCacheKey,
   sqlWorkbenchStateKey,
-  type SqlTabExecutionState
+  type SqlTabExecutionState,
+  type SqlWorkbenchDrawerMode
 } from './sqlWorkbenchStateStore.ts';
 import { isPaginatableSqlResult, useSqlQueryExecution, useSqlWorkbenchSession } from './useSqlQueryController.ts';
 import {
@@ -42,6 +45,7 @@ import {
 import { useCrossSpaceQueryLoad } from './useCrossSpaceQueryLoad.ts';
 import { useLinkedSavedQuery } from './useLinkedSavedQuery.ts';
 import { useSqlPageSize } from './useSqlPageSize.ts';
+import { useSqlResultsSearch } from './useSqlResultsSearch.ts';
 
 export interface SqlWorkbenchViewProps {
   projectId: string;
@@ -81,8 +85,9 @@ export interface SqlWorkbenchViewProps {
 
 const FALLBACK_SPLIT_HEIGHT_PX = 500;
 const DEFAULT_DRAWER_WIDTH = 300;
+const DEFAULT_JOIN_DRAWER_WIDTH = 400;
 const MIN_DRAWER_WIDTH = 220;
-const MAX_DRAWER_WIDTH = 520;
+const MAX_DRAWER_WIDTH = 640;
 const SKELETON_ROW_WIDTHS = ['78%', '64%', '86%', '70%', '58%', '82%'] as const;
 
 function triggerTextDownload(filename: string, content: string, mime: string): void {
@@ -128,6 +133,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [localEditorHeightPct, setLocalEditorHeightPct] = useState(DEFAULT_EDITOR_HEIGHT_PCT);
   const [pageSize, setPageSize] = useSqlPageSize(props.pageSize, props.onPageSizeChange);
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
+  const [joinDrawerWidth, setJoinDrawerWidth] = useState(DEFAULT_JOIN_DRAWER_WIDTH);
+  const [pendingJoinTarget, setPendingJoinTarget] = useState<{ seq: number; objectName: string } | null>(null);
 
   const showSystemObjects = props.showSystemObjects ?? localShowSystemObjects;
   const setShowSystemObjects = props.onToggleSystemObjects ?? setLocalShowSystemObjects;
@@ -276,7 +283,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   });
 
   const setDrawer = useCallback(
-    (nextDrawer: 'none' | 'saved' | 'history') => {
+    (nextDrawer: SqlWorkbenchDrawerMode) => {
       updateSession((prev) => (prev.drawer === nextDrawer ? prev : { ...prev, drawer: nextDrawer }));
     },
     [updateSession]
@@ -380,6 +387,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const pageOffset = activeTabExec?.pageOffset ?? 0;
   const resultPageSize = activeTabExec?.pageSize ?? UI_SQL_PAGE_SIZE;
   const displayedPageSize = canPaginateResult ? resultPageSize : pageSize;
+
+  const resultsSearchCtrl = useSqlResultsSearch({ activeTabId: activeTab?.id, result });
 
   const runningTabIds = useMemo(() => {
     const ids = new Set<string>();
@@ -590,8 +599,33 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     setSidebarWidth((prev) => clampNumber(prev + deltaPx, MIN_SIDEBAR_WIDTH, upperBound));
   };
 
+  const activeDrawerWidth = drawer === 'join' ? joinDrawerWidth : drawerWidth;
+
   const handleDrawerDelta = (deltaPx: number) => {
-    setDrawerWidth((prev) => clampNumber(prev - deltaPx, MIN_DRAWER_WIDTH, MAX_DRAWER_WIDTH));
+    if (drawer === 'join') {
+      setJoinDrawerWidth((prev) => clampNumber(prev - deltaPx, MIN_DRAWER_WIDTH, MAX_DRAWER_WIDTH));
+    } else {
+      setDrawerWidth((prev) => clampNumber(prev - deltaPx, MIN_DRAWER_WIDTH, MAX_DRAWER_WIDTH));
+    }
+  };
+
+  const closeDrawer = () => {
+    setPendingJoinTarget(null);
+    setDrawer('none');
+  };
+
+  const toggleDrawer = (target: Exclude<SqlWorkbenchDrawerMode, 'none'>) => {
+    if (drawer === target) {
+      closeDrawer();
+    } else {
+      if (drawer === 'join') setPendingJoinTarget(null);
+      setDrawer(target);
+    }
+  };
+
+  const handleJoinObjectFromSchema = (objectName: string) => {
+    setDrawer('join');
+    setPendingJoinTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, objectName }));
   };
 
   const handleEditorDelta = (deltaPx: number) => {
@@ -766,6 +800,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         sidebarWidth={sidebarWidth}
         insertToken={insertToken}
         onGenerateSql={handleReplaceWithGeneratedSql}
+        onJoinObject={handleJoinObjectFromSchema}
         onObjectDragStart={(name) => setDraggingObjectName(name)}
         onObjectDragEnd={() => {
           editorDragDepthRef.current = 0;
@@ -800,7 +835,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           onRenameTab={(tab, nextTitle) => void handleRenameTab(tab, nextTitle)}
           onCloseTab={(id) => void handleCloseTab(id)}
           onReorderTabs={(nextIds) => void handleReorderTabs(nextIds)}
-          onToggleDrawer={(target) => setDrawer(drawer === target ? 'none' : target)}
+          onToggleDrawer={toggleDrawer}
         />
 
         <div className="d360-split-vertical" ref={splitContainerRef}>
@@ -828,6 +863,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               justUpdatedSavedQuery={Boolean(linkedSavedQuery && justUpdatedSavedQueryId === linkedSavedQuery.id)}
               onRun={() => void handleRunSql()}
               onCancel={() => void handleCancelSql()}
+              joinDrawerOpen={drawer === 'join'}
+              onToggleJoinDrawer={() => toggleDrawer('join')}
               onClearQuery={handleClearQuery}
               onSaveLinkedUpdates={() => {
                 if (linkedSavedQuery) void handleUpdateSavedQuery(linkedSavedQuery);
@@ -870,7 +907,11 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           />
 
           {/* Paginated Results */}
-          <div className="d360-results-pane" data-testid="d360-results-pane">
+          <div
+            className="d360-results-pane"
+            data-testid="d360-results-pane"
+            onKeyDown={resultsSearchCtrl.handleResultsPaneKeyDown}
+          >
             <SqlResultsBar
               result={result}
               canPaginate={canPaginateResult}
@@ -880,6 +921,15 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               submitting={submitting}
               paging={paging}
               exporting={exporting}
+              resultsSearch={resultsSearchCtrl.query}
+              searchActive={resultsSearchCtrl.searchActive}
+              activeMatchIndex={resultsSearchCtrl.activeMatchIndex}
+              matchSummary={resultsSearchCtrl.matchSummary}
+              searchInputRef={resultsSearchCtrl.inputRef}
+              onSearchChange={resultsSearchCtrl.setQuery}
+              onSearchKeyDown={resultsSearchCtrl.handleSearchKeyDown}
+              onPrevMatch={resultsSearchCtrl.stepPrev}
+              onNextMatch={resultsSearchCtrl.stepNext}
               onPageSizeChange={handlePageSizeChange}
               onPrevPage={() => void handlePage(Math.max(0, pageOffset - resultPageSize))}
               onNextPage={() => void handlePage(pageOffset + resultPageSize)}
@@ -887,7 +937,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               onClearResults={handleClearResults}
             />
 
-            <SqlResultsTable result={result} />
+            <SqlResultsTable
+              result={result}
+              searchQuery={resultsSearchCtrl.debouncedQuery}
+              activeMatchIndex={resultsSearchCtrl.activeMatchIndex}
+              onMatchSummaryChange={resultsSearchCtrl.setMatchSummary}
+            />
           </div>
         </div>
       </div>
@@ -896,39 +951,59 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         <>
           <ResizeHandle
             orientation="vertical"
-            ariaLabel="Resize Saved and History drawer width"
-            valueNow={drawerWidth}
+            ariaLabel={drawer === 'join' ? 'Resize Join Builder drawer width' : 'Resize Saved and History drawer width'}
+            valueNow={activeDrawerWidth}
             valueMin={MIN_DRAWER_WIDTH}
             valueMax={MAX_DRAWER_WIDTH}
             step={16}
             onDelta={handleDrawerDelta}
             onStep={(delta) => handleDrawerDelta(delta)}
-            onReset={() => setDrawerWidth(DEFAULT_DRAWER_WIDTH)}
+            onReset={() =>
+              drawer === 'join' ? setJoinDrawerWidth(DEFAULT_JOIN_DRAWER_WIDTH) : setDrawerWidth(DEFAULT_DRAWER_WIDTH)
+            }
           />
-          <SqlQueryDrawer
-            drawer={drawer}
-            width={drawerWidth}
-            activeDataspace={dataspace}
-            showAllSpaces={showAllSpaces}
-            onToggleAllSpaces={setShowAllSpaces}
-            savedQueries={showAllSpaces ? savedQueries : spaceSavedQueries}
-            totalSavedCount={savedQueries.length}
-            history={showAllSpaces ? history : spaceHistory}
-            totalHistoryCount={history.length}
-            saveTitle={saveTitle}
-            setSaveTitle={setSaveTitle}
-            canSaveCurrentSql={Boolean(currentSql.trim())}
-            activeTabId={activeTab?.id ?? ''}
-            linkedSavedQueryId={linkedSavedQuery?.id ?? null}
-            hasLinkedSavedChanges={hasLinkedSavedChanges}
-            updatingSavedQueryIds={updatingSavedQueryIds}
-            justUpdatedSavedQueryId={justUpdatedSavedQueryId}
-            onClose={() => setDrawer('none')}
-            handleSaveCurrentQuery={handleSaveCurrentQuery}
-            onUpdateSavedQuery={handleUpdateSavedQuery}
-            onLoadQuery={handleLoadQueryFromDrawer}
-            onDeleteSavedQuery={handleDeleteSavedQuery}
-          />
+          {drawer === 'join' ? (
+            <SqlJoinBuilderDrawer
+              key={activeTab?.id ?? 'default'}
+              width={joinDrawerWidth}
+              orgKey={orgKey}
+              dataspace={dataspace}
+              catalog={visibleCatalog}
+              currentSql={currentSql}
+              pendingTarget={pendingJoinTarget}
+              onConsumePendingTarget={() => setPendingJoinTarget(null)}
+              rpcCall={rpcCall}
+              onDescribeObject={onDescribeObject}
+              onInsertJoins={handleSqlChange}
+              onReplaceQuery={handleReplaceWithGeneratedSql}
+              onClose={closeDrawer}
+            />
+          ) : (
+            <SqlQueryDrawer
+              drawer={drawer}
+              width={drawerWidth}
+              activeDataspace={dataspace}
+              showAllSpaces={showAllSpaces}
+              onToggleAllSpaces={setShowAllSpaces}
+              savedQueries={showAllSpaces ? savedQueries : spaceSavedQueries}
+              totalSavedCount={savedQueries.length}
+              history={showAllSpaces ? history : spaceHistory}
+              totalHistoryCount={history.length}
+              saveTitle={saveTitle}
+              setSaveTitle={setSaveTitle}
+              canSaveCurrentSql={Boolean(currentSql.trim())}
+              activeTabId={activeTab?.id ?? ''}
+              linkedSavedQueryId={linkedSavedQuery?.id ?? null}
+              hasLinkedSavedChanges={hasLinkedSavedChanges}
+              updatingSavedQueryIds={updatingSavedQueryIds}
+              justUpdatedSavedQueryId={justUpdatedSavedQueryId}
+              onClose={() => setDrawer('none')}
+              handleSaveCurrentQuery={handleSaveCurrentQuery}
+              onUpdateSavedQuery={handleUpdateSavedQuery}
+              onLoadQuery={handleLoadQueryFromDrawer}
+              onDeleteSavedQuery={handleDeleteSavedQuery}
+            />
+          )}
         </>
       )}
     </div>
@@ -997,6 +1072,8 @@ interface SqlEditorToolbarProps {
   hasLinkedSavedChanges: boolean;
   updatingSavedQuery: boolean;
   justUpdatedSavedQuery: boolean;
+  joinDrawerOpen: boolean;
+  onToggleJoinDrawer: () => void;
   onRun: () => void;
   onCancel: () => void;
   onClearQuery: () => void;
@@ -1034,6 +1111,14 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
           title="Clear SQL query in this tab"
         >
           Clear Query
+        </button>
+        <button
+          type="button"
+          className={`d360-btn${props.joinDrawerOpen ? ' d360-btn-primary' : ''}`}
+          onClick={props.onToggleJoinDrawer}
+          title="Build multi-table Data 360 SQL JOIN clauses"
+        >
+          + Join Table
         </button>
         {linkedSavedQuery && (
           <LinkedSavedQueryBar
@@ -1113,6 +1198,15 @@ interface SqlResultsBarProps {
   submitting: boolean;
   paging: boolean;
   exporting: boolean;
+  resultsSearch: string;
+  searchActive: boolean;
+  activeMatchIndex: number;
+  matchSummary: SearchMatchSummary;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  onSearchChange: (value: string) => void;
+  onSearchKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => void;
+  onPrevMatch: () => void;
+  onNextMatch: () => void;
   onPageSizeChange: (nextSize: number) => void;
   onPrevPage: () => void;
   onNextPage: () => void;
@@ -1120,9 +1214,79 @@ interface SqlResultsBarProps {
   onClearResults: () => void;
 }
 
+function SqlResultsSearchControls({
+  resultsSearch,
+  searchActive,
+  activeMatchIndex,
+  matchSummary,
+  searchInputRef,
+  onSearchChange,
+  onSearchKeyDown,
+  onPrevMatch,
+  onNextMatch
+}: Pick<
+  SqlResultsBarProps,
+  | 'resultsSearch'
+  | 'searchActive'
+  | 'activeMatchIndex'
+  | 'matchSummary'
+  | 'searchInputRef'
+  | 'onSearchChange'
+  | 'onSearchKeyDown'
+  | 'onPrevMatch'
+  | 'onNextMatch'
+>) {
+  const countLabel =
+    matchSummary.totalMatches === 0
+      ? '0 / 0'
+      : `${activeMatchIndex + 1} / ${matchSummary.totalMatches}${matchSummary.truncated ? '+' : ''}`;
+  return (
+    <div className="d360-search-nav" data-testid="d360-results-search">
+      <SearchInput
+        value={resultsSearch}
+        onChange={onSearchChange}
+        onKeyDown={onSearchKeyDown}
+        inputRef={searchInputRef}
+        placeholder="Search results..."
+        ariaLabel="Search query results"
+        clearAriaLabel="Clear results search"
+        style={{ width: 168 }}
+      />
+      {searchActive && (
+        <div className="d360-search-nav-controls" data-testid="d360-results-search-nav">
+          <span className="d360-search-count" aria-live="polite" data-testid="d360-results-search-count">
+            {countLabel}
+          </span>
+          <button
+            type="button"
+            className="d360-pill d360-search-nav-btn"
+            disabled={matchSummary.totalMatches === 0}
+            aria-label="Previous match"
+            title="Previous match (Shift+Enter)"
+            onClick={onPrevMatch}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="d360-pill d360-search-nav-btn"
+            disabled={matchSummary.totalMatches === 0}
+            aria-label="Next match"
+            title="Next match (Enter)"
+            onClick={onNextMatch}
+          >
+            ↓
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SqlResultsBar(props: SqlResultsBarProps) {
   const { result, canPaginate, pageOffset, pageSize, running, submitting, paging, exporting } = props;
   const exportDisabled = !result || exporting || result.status !== 'FINISHED';
+  const hasSearchableTable = Boolean(result && !result.error && result.columns.length > 0);
   return (
     <div className="d360-results-bar">
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1142,6 +1306,19 @@ function SqlResultsBar(props: SqlResultsBarProps) {
         )}
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        {hasSearchableTable && (
+          <SqlResultsSearchControls
+            resultsSearch={props.resultsSearch}
+            searchActive={props.searchActive}
+            activeMatchIndex={props.activeMatchIndex}
+            matchSummary={props.matchSummary}
+            searchInputRef={props.searchInputRef}
+            onSearchChange={props.onSearchChange}
+            onSearchKeyDown={props.onSearchKeyDown}
+            onPrevMatch={props.onPrevMatch}
+            onNextMatch={props.onNextMatch}
+          />
+        )}
         <SqlResultsPagination
           canPaginate={canPaginate}
           hasMore={Boolean(result?.hasMore)}
@@ -1273,6 +1450,7 @@ function SchemaExplorer({
   sidebarWidth,
   insertToken,
   onGenerateSql,
+  onJoinObject,
   onObjectDragStart,
   onObjectDragEnd
 }: {
@@ -1297,6 +1475,7 @@ function SchemaExplorer({
   sidebarWidth: number;
   insertToken: (text: string) => void;
   onGenerateSql: (sql: string) => void;
+  onJoinObject: (objectName: string) => void;
   onObjectDragStart: (objectName: string) => void;
   onObjectDragEnd: () => void;
 }) {
@@ -1556,6 +1735,14 @@ function SchemaExplorer({
                               onClick={() => onGenerateSql(buildCountSql(obj.name))}
                             >
                               Count
+                            </button>
+                            <button
+                              type="button"
+                              className="d360-btn d360-btn-sm"
+                              title={`Open Join Builder with ${obj.name}`}
+                              onClick={() => onJoinObject(obj.name)}
+                            >
+                              + Join
                             </button>
                           </div>
                           {obj.fields.length === 0 && describingObj === obj.name ? (
