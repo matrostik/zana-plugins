@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties } from 'react';
+import { useRef, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
 
 export interface SearchInputProps {
   value: string;
@@ -7,6 +7,8 @@ export interface SearchInputProps {
   ariaLabel?: string;
   clearAriaLabel?: string;
   style?: CSSProperties;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  onKeyDown?: (e: KeyboardEvent<HTMLInputElement>) => void;
 }
 
 /**
@@ -18,9 +20,12 @@ export function SearchInput({
   placeholder,
   ariaLabel,
   clearAriaLabel = 'Clear search',
-  style
+  style,
+  inputRef: externalInputRef,
+  onKeyDown
 }: SearchInputProps) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const internalRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = externalInputRef ?? internalRef;
 
   const handleClear = () => {
     onChange('');
@@ -40,7 +45,9 @@ export function SearchInput({
           if (e.key === 'Escape' && value) {
             e.preventDefault();
             handleClear();
+            return;
           }
+          onKeyDown?.(e);
         }}
       />
       {value.length > 0 && (

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import type { SqlExecutionResult } from '../shared/types.ts';
+import { ContextMenu, getSelectedTextInContainer, type ContextMenuItem } from './ContextMenu.tsx';
 import { ErrorAlert } from './ErrorAlert.tsx';
 import { useDragDelta } from './ResizeHandle.tsx';
 import { clampNumber, copyTextToClipboard } from './ui-utils.ts';
@@ -143,7 +144,8 @@ function SqlResultCell({
   isCopied,
   onSelect,
   onCopy,
-  onKeyDown
+  onKeyDown,
+  onContextMenu
 }: {
   rowIdx: number;
   colIdx: number;
@@ -155,6 +157,7 @@ function SqlResultCell({
   onSelect: () => void;
   onCopy: (copyValue: string) => void;
   onKeyDown: (e: KeyboardEvent<HTMLTableCellElement>, copyValue: string) => void;
+  onContextMenu: (e: ReactMouseEvent<HTMLTableCellElement>, copyValue: string) => void;
 }) {
   const isNull = cell === null || cell === undefined;
   const displayText = formatCellText(cell);
@@ -169,6 +172,7 @@ function SqlResultCell({
       onClick={onSelect}
       onFocus={onSelect}
       onKeyDown={(e) => onKeyDown(e, copyValue)}
+      onContextMenu={(e) => onContextMenu(e, copyValue)}
     >
       <div className="d360-cell-content">
         <span className={`d360-cell-text${isNull ? ' d360-cell-null' : ''}`}>{displayText}</span>
@@ -209,12 +213,22 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
   const [colWidths, setColWidths] = useState<Record<string, number>>({});
   const [selectedCoord, setSelectedCoord] = useState<CellCoord | null>(null);
   const [copiedCellKey, setCopiedCellKey] = useState<string | null>(null);
+  const [copyFeedback, setCopyFeedback] = useState<{ message: string; isError: boolean } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: ContextMenuItem[];
+    openSeq: number;
+  } | null>(null);
+  const contextMenuSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
 
   useEffect(() => {
     setSelectedCoord(null);
     setCopiedCellKey(null);
+    setCopyFeedback(null);
+    setContextMenu(null);
   }, [result]);
 
   useEffect(() => {
@@ -271,15 +285,29 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     setColWidths((prev) => ({ ...prev, [colKey]: fitted }));
   };
 
-  const handleCopyCell = async (cellKey: string, copyValue: string) => {
+  const showCopyFeedback = (message: string, isError: boolean, cellKey: string | null = null) => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-    const ok = await copyTextToClipboard(copyValue);
-    if (!ok) return;
     setCopiedCellKey(cellKey);
+    setCopyFeedback({ message, isError });
     copyTimerRef.current = setTimeout(() => {
       copyTimerRef.current = null;
       setCopiedCellKey((prev) => (prev === cellKey ? null : prev));
+      setCopyFeedback(null);
     }, COPY_FEEDBACK_MS);
+  };
+
+  const handleCopyCell = async (cellKey: string, copyValue: string) => {
+    const ok = await copyTextToClipboard(copyValue);
+    if (!ok) {
+      showCopyFeedback('Copy failed', true, null);
+      return;
+    }
+    showCopyFeedback('Copied cell value', false, cellKey);
+  };
+
+  const handleCopySelection = async (selectedText: string) => {
+    const ok = await copyTextToClipboard(selectedText);
+    showCopyFeedback(ok ? 'Copied selection' : 'Copy failed', !ok, null);
   };
 
   const moveFocusTo = (nextRow: number, nextCol: number) => {
@@ -326,6 +354,33 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
       e.preventDefault();
       moveFocusTo(rowIdx, columns.length - 1);
     }
+  };
+
+  const handleCellContextMenu = (
+    e: ReactMouseEvent<HTMLTableCellElement>,
+    rowIdx: number,
+    colIdx: number,
+    cellKey: string,
+    copyValue: string
+  ) => {
+    e.preventDefault();
+    setSelectedCoord({ rowIdx, colIdx });
+    const selectedText = getSelectedTextInContainer(tableRef.current);
+    const items: ContextMenuItem[] = [];
+    if (selectedText) {
+      items.push({
+        id: 'copy-selection',
+        label: 'Copy',
+        onSelect: () => void handleCopySelection(selectedText)
+      });
+    }
+    items.push({
+      id: 'copy-cell',
+      label: 'Copy Cell Value',
+      onSelect: () => void handleCopyCell(cellKey, copyValue)
+    });
+    contextMenuSeqRef.current += 1;
+    setContextMenu({ x: e.clientX, y: e.clientY, items, openSeq: contextMenuSeqRef.current });
   };
 
   const tabStopCoord = selectedCoord ?? { rowIdx: 0, colIdx: 0 };
@@ -399,6 +454,9 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
                       onSelect={() => setSelectedCoord({ rowIdx, colIdx })}
                       onCopy={(copyValue) => void handleCopyCell(cellKey, copyValue)}
                       onKeyDown={(e, copyValue) => handleCellKeyDown(e, rowIdx, colIdx, cellKey, copyValue)}
+                      onContextMenu={(e, copyValue) =>
+                        handleCellContextMenu(e, rowIdx, colIdx, cellKey, copyValue)
+                      }
                     />
                   );
                 })}
@@ -409,6 +467,26 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
       )}
       {!result?.error && result && columns.length > 0 && rows.length === 0 && result.status === 'FINISHED' && (
         <div className="d360-empty-rows">Query returned 0 rows.</div>
+      )}
+      {copyFeedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="d360-sql-copy-feedback"
+          className={`d360-copy-toast${copyFeedback.isError ? ' d360-copy-toast-error' : ''}`}
+        >
+          {copyFeedback.message}
+        </div>
+      )}
+      {contextMenu && (
+        <ContextMenu
+          key={contextMenu.openSeq}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenu.items}
+          ariaLabel="SQL result cell actions"
+          onClose={() => setContextMenu(null)}
+        />
       )}
     </div>
   );
