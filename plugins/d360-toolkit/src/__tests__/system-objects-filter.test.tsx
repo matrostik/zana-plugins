@@ -138,10 +138,10 @@ describe('System objects visibility setting in Schema Explorer & Project Org set
     const sidebar = within(screen.getByTestId('d360-schema-sidebar'));
 
     // Business DMO is visible; system objects are hidden by default
-    expect(sidebar.getByText(/ssot__Individual__dlm/)).toBeTruthy();
-    expect(sidebar.queryByText(/Dg_Unified_Profile_FRAGMENT__dlm/)).toBeNull();
-    expect(sidebar.queryByText(/ssotIndividualIr1_FRAGMENT15__dlm/)).toBeNull();
-    expect(sidebar.queryByText(/Profile_DG_VALUE__dlm/)).toBeNull();
+    expect(sidebar.getByText(/▸ Individual/)).toBeTruthy();
+    expect(sidebar.queryByText(/▸ DG Fragment/)).toBeNull();
+    expect(sidebar.queryByText(/▸ Individual Fragment 15/)).toBeNull();
+    expect(sidebar.queryByText(/▸ Profile DG Value/)).toBeNull();
     expect(sidebar.getByText('Show system objects (3 hidden)')).toBeTruthy();
     expect(sidebar.getByText('1 obj')).toBeTruthy();
 
@@ -150,9 +150,9 @@ describe('System objects visibility setting in Schema Explorer & Project Org set
     expect(sysCheckbox.checked).toBe(false);
     fireEvent.click(sysCheckbox);
 
-    await waitFor(() => expect(sidebar.getByText(/Dg_Unified_Profile_FRAGMENT__dlm/)).toBeTruthy());
-    expect(sidebar.getByText(/ssotIndividualIr1_FRAGMENT15__dlm/)).toBeTruthy();
-    expect(sidebar.getByText(/Profile_DG_VALUE__dlm/)).toBeTruthy();
+    await waitFor(() => expect(sidebar.getByText(/▸ DG Fragment/)).toBeTruthy());
+    expect(sidebar.getByText(/▸ Individual Fragment 15/)).toBeTruthy();
+    expect(sidebar.getByText(/▸ Profile DG Value/)).toBeTruthy();
     expect(sidebar.getByText('4 obj')).toBeTruthy();
     expect(sidebar.getAllByText('sys')).toHaveLength(3);
   });

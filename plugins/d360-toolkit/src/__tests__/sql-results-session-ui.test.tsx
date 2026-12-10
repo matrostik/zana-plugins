@@ -278,7 +278,7 @@ describe('Query Studio server-memory session persistence', () => {
     });
 
     const first = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Run Tab 1 and advance to page 2.
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
@@ -323,7 +323,7 @@ describe('Query Studio server-memory session persistence', () => {
     });
 
     const mainWindow = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     expect(await screen.findByText('original-docked-row')).toBeTruthy();
 
@@ -360,7 +360,7 @@ describe('Query Studio server-memory session persistence', () => {
     });
 
     const { rerender } = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Run a query in proj-1.
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
@@ -405,7 +405,7 @@ describe('Query Studio server-memory session persistence', () => {
     });
 
     const first = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     await waitFor(() => expect(screen.getByLabelText('Query running in Query 1.sql')).toBeTruthy());
@@ -430,7 +430,7 @@ describe('Query Studio server-memory session persistence', () => {
 
     // Part A: Explicit Clear removes result from server memory so reload stays cleared.
     const first = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     expect(await screen.findByText('ephemeral-row')).toBeTruthy();
 
@@ -443,7 +443,7 @@ describe('Query Studio server-memory session persistence', () => {
     resetSqlWorkbenchStateStore();
 
     const second = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     expect(screen.queryByText('ephemeral-row')).toBeNull();
 
     // Part B: Re-run, then simulate app close (clearAll + empty frontend stores) -> fresh start.
@@ -459,7 +459,7 @@ describe('Query Studio server-memory session persistence', () => {
     serverSession.clearAll();
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     expect(screen.queryByText('ephemeral-row')).toBeNull();
   });
 
@@ -477,7 +477,7 @@ describe('Query Studio server-memory session persistence', () => {
     });
 
     const { rerender } = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
 

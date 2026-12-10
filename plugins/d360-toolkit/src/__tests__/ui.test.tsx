@@ -371,14 +371,14 @@ describe('D360 Toolkit frontend', () => {
     render(<D360ProjectTab />);
 
     await waitFor(() => expect(screen.getByText(/Production Org Active/i)).toBeTruthy());
-    await waitFor(() => expect(screen.getByText(/▸ ssot__Individual__dlm/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/▸ Individual/)).toBeTruthy());
 
     // Schema search & filter pills & refresh & unmapped toggle
     fireEvent.click(screen.getByRole('button', { name: 'DLOs' }));
-    expect(screen.getByText(/▸ Web_Events__dll/)).toBeTruthy();
+    expect(screen.getByText(/▸ Web Events/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
     fireEvent.change(screen.getByPlaceholderText(/Filter DLOs/i), { target: { value: 'Individual' } });
-    fireEvent.click(screen.getByText(/▸ ssot__Individual__dlm/));
+    fireEvent.click(screen.getByText(/▸ Individual/));
     fireEvent.click(screen.getByRole('button', { name: '+ Insert Name' }));
     fireEvent.click(screen.getByRole('button', { name: 'Preview 50' }));
     fireEvent.click(screen.getByText('ssot__Id__c'));
@@ -487,7 +487,7 @@ describe('D360 Toolkit frontend', () => {
   it('exercises Project Org & Tools view, lazy Default Data Space loading, detached placeholder, and missing projectId guard', async () => {
     render(<D360ProjectTab />);
     await waitFor(() => expect(screen.getByLabelText('Org')).toBeTruthy());
-    await waitFor(() => expect(screen.getByText(/▸ ssot__Individual__dlm/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/▸ Individual/)).toBeTruthy());
 
     // Switch Org in top context bar
     fireEvent.change(screen.getByLabelText('Org'), { target: { value: 'd360-uat' } });
@@ -617,7 +617,7 @@ describe('D360 Toolkit frontend', () => {
     await waitFor(() =>
       expect(mockRpcCall).toHaveBeenCalledWith("orgs.bindProject", { projectId: "proj-1", orgKey: "d360-uat" })
     );
-    await waitFor(() => expect(screen.getByText(/▸ UAT_Only__dlm/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/▸ UAT Only/)).toBeTruthy());
 
     // Now resolve slow d360-prod responses; they must NOT overwrite d360-uat catalog
     await act(async () => {
@@ -628,7 +628,7 @@ describe('D360 Toolkit frontend', () => {
       resolveSlowGraphs([]);
     });
     expect(screen.queryByText(/Stale_Prod__dlm/)).toBeNull();
-    expect(screen.getByText(/▸ UAT_Only__dlm/)).toBeTruthy();
+    expect(screen.getByText(/▸ UAT Only/)).toBeTruthy();
 
     // Toggling unmapped DMOs only reloads catalog.get (does not re-fetch dataspaces.list or graphs.list)
     const dsCallsBefore = mockRpcCall.mock.calls.filter(([m]) => m === "dataspaces.list").length;

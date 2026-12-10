@@ -1113,10 +1113,18 @@
   padding: 5px 8px;
   border-radius: var(--d360-radius-sm);
   cursor: pointer;
-  font-family: var(--d360-mono);
-  font-size: 11.5px;
+  font-family: var(--d360-sans);
+  font-size: 12px;
+  font-weight: 500;
   color: var(--d360-text);
   transition: background-color 120ms var(--d360-ease);
+}
+
+.d360-schema-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .d360-schema-row:hover {
@@ -1136,9 +1144,71 @@
 }
 
 .d360-fields {
-  padding: 2px 0 6px 12px;
+  padding: 4px 0 6px 12px;
   border-left: 1px solid var(--d360-border);
   margin-left: 12px;
+}
+
+.d360-schema-api-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 3px 6px;
+  border-radius: var(--d360-radius-sm);
+  background: var(--d360-bg-elevated);
+  border: 1px solid var(--d360-border);
+  min-width: 0;
+}
+
+.d360-schema-api-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--d360-text-muted);
+  flex-shrink: 0;
+}
+
+.d360-schema-api-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--d360-mono);
+  font-size: 11px;
+  color: var(--d360-text-sec);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.d360-schema-api-copy {
+  appearance: none;
+  border: 1px solid var(--d360-border);
+  background: var(--d360-bg-panel);
+  color: var(--d360-text-sec);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-family: var(--d360-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 120ms var(--d360-ease), color 120ms var(--d360-ease), border-color 120ms var(--d360-ease);
+}
+
+.d360-schema-api-copy:hover {
+  background: var(--d360-bg-hover);
+  color: var(--d360-text);
+  border-color: var(--d360-border-strong);
+}
+
+.d360-schema-api-copy.copied {
+  color: var(--d360-rt);
+  border-color: var(--d360-rt-border);
+  background: var(--d360-rt-soft);
 }
 
 .d360-field-row {

@@ -406,4 +406,101 @@ describe('D360 Query Studio Enhancements (server & store)', () => {
     })();
     expect(statusWith25.hasMore).toBe(true);
   });
+
+  it('preserves authoritative totalRowCount across getSqlRows page-size changes and ignores batch-only rowCount on /rows', async () => {
+    const db = createMemoryPluginDb();
+    const store = new WorkbenchStore(db);
+    const allRows50 = Array.from({ length: 50 }, (_, i) => [`row-${i + 1}`]);
+
+    const transport: SfTransport = {
+      async listOrgs() { return []; },
+      async loginOrg() { return []; },
+      async logoutOrg() { return []; },
+      detectProjectDefaultOrg() { return null; },
+      getCliStatus() { return { available: true, command: 'sf', resolvedPath: '/usr/bin/sf' }; },
+      clearSessionCache() {},
+      async request<T = unknown>(_orgKey: string, req: { method: string; path: string }) {
+        if (req.method === 'POST' && req.path.includes('/ssot/query-sql')) {
+          return {
+            status: 200,
+            latencyMs: 6,
+            byteLength: 200,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-exact-50',
+              status: { completionStatus: 'Finished', queryId: 'q-exact-50', rowCount: 50 },
+              metadata: [{ name: 'id', type: 'VARCHAR' }],
+              data: allRows50.slice(0, 25)
+            } as T
+          };
+        }
+        if (req.method === 'GET' && req.path.includes('/ssot/query-sql/q-exact-50/rows')) {
+          const url = new URL(`https://example.test${req.path}`);
+          const offset = Number(url.searchParams.get('offset') ?? '0');
+          const rowLimit = Number(url.searchParams.get('rowLimit') ?? '200');
+          const slice = allRows50.slice(offset, offset + rowLimit);
+          return {
+            status: 200,
+            latencyMs: 5,
+            byteLength: 150,
+            transportMode: 'native-fetch' as const,
+            // Simulate /rows returning only batch-level rowCount (no status.rowCount) and no metadata
+            data: {
+              queryId: 'q-exact-50',
+              rowCount: slice.length,
+              data: slice
+            } as T
+          };
+        }
+        if (req.method === 'GET' && req.path.includes('/ssot/query-sql/q-unknown-total/rows')) {
+          const url = new URL(`https://example.test${req.path}`);
+          const offset = Number(url.searchParams.get('offset') ?? '0');
+          const rowLimit = Number(url.searchParams.get('rowLimit') ?? '200');
+          const slice = allRows50.slice(offset, Math.min(35, offset + rowLimit));
+          return {
+            status: 200,
+            latencyMs: 5,
+            byteLength: 120,
+            transportMode: 'native-fetch' as const,
+            data: {
+              queryId: 'q-unknown-total',
+              data: slice
+            } as T
+          };
+        }
+        return { status: 200, latencyMs: 1, byteLength: 2, transportMode: 'native-fetch' as const, data: [] as T };
+      }
+    };
+
+    const toolkit = new D360Toolkit({ transport, store });
+    const first = await toolkit.submitSql({
+      orgKey: 'd360-prod',
+      dataspace: 'default',
+      sql: 'SELECT id FROM Some_Dmo__dlm LIMIT 50',
+      pageSize: 25
+    });
+    expect(first.totalRowCount).toBe(50);
+    expect(first.returnedRowCount).toBe(25);
+    expect(first.hasMore).toBe(true);
+
+    // Switching page size 25 -> 50 returns 50 rows with batch rowCount=50 and no status.rowCount:
+    // cached totalRowCount=50 must yield hasMore=false and keep cached columns.
+    const page50 = await toolkit.getSqlRows('d360-prod', 'q-exact-50', { offset: 0, limit: 50, dataspace: 'default' });
+    expect(page50.totalRowCount).toBe(50);
+    expect(page50.returnedRowCount).toBe(50);
+    expect(page50.hasMore).toBe(false);
+    expect(page50.columns.map((c) => c.name)).toEqual(['id']);
+
+    // Switching back 50 -> 25 returns 25 rows with batch rowCount=25:
+    // must NOT mistake batch rowCount=25 for totalRowCount=25; cached total=50 keeps hasMore=true.
+    const page25 = await toolkit.getSqlRows('d360-prod', 'q-exact-50', { offset: 0, limit: 25, dataspace: 'default' });
+    expect(page25.totalRowCount).toBe(50);
+    expect(page25.returnedRowCount).toBe(25);
+    expect(page25.hasMore).toBe(true);
+
+    // Unknown-total query returning a short page (35 < 50) infers totalRowCount=35 and hasMore=false.
+    const inferred = await toolkit.getSqlRows('d360-prod', 'q-unknown-total', { offset: 0, limit: 50, dataspace: 'default' });
+    expect(inferred.totalRowCount).toBe(35);
+    expect(inferred.hasMore).toBe(false);
+  });
 });

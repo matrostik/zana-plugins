@@ -23,25 +23,35 @@ vi.mock('@zana-ai/zcc-plugin-sdk/app', () => ({
   useZccContext: () => mockContext
 }));
 
+const insertRequests: Array<{ seq: number; text: string }> = [];
+
 vi.mock('../app/SqlEditor.tsx', () => ({
   SqlEditor: ({
     value,
     onChange,
-    onRun
+    onRun,
+    insertRequest
   }: {
     value: string;
     onChange: (v: string) => void;
     onRun: () => void;
-  }) => (
-    <textarea
-      aria-label="SQL Editor"
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      onKeyDown={(e) => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') onRun();
-      }}
-    />
-  )
+    insertRequest?: { seq: number; text: string } | null;
+  }) => {
+    const lastSeqRef = { current: insertRequests.length > 0 ? insertRequests[insertRequests.length - 1].seq : 0 };
+    if (insertRequest && insertRequest.seq !== lastSeqRef.current) {
+      insertRequests.push(insertRequest);
+    }
+    return (
+      <textarea
+        aria-label="SQL Editor"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') onRun();
+        }}
+      />
+    );
+  }
 }));
 
 import { D360ProjectTab } from '../app/D360ProjectTab.tsx';
@@ -286,6 +296,7 @@ describe('Query Studio improvements', () => {
     savedQueryCalls = [];
     sqlSubmitCalls = [];
     sqlRowsCalls = [];
+  insertRequests.length = 0;
 
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
       const custom = overrides ? await overrides(method, args) : undefined;
@@ -368,7 +379,7 @@ describe('Query Studio improvements', () => {
   it('adds a Count button when expanding an object in Schema Explorer that populates a COUNT(*) query', async () => {
     render(<D360ProjectTab />);
 
-    const objRow = await screen.findByText(/▸ ssot__Individual__dlm/);
+    const objRow = await screen.findByText(/▸ Individual/);
     fireEvent.click(objRow);
 
     const countBtn = await screen.findByRole('button', { name: 'Count' });
@@ -400,7 +411,7 @@ describe('Query Studio improvements', () => {
   it('removes redundant Space labels from Query Studio while keeping the Space selector in the header', async () => {
     render(<D360ProjectTab />);
 
-    await screen.findByText(/▸ ssot__Individual__dlm/);
+    await screen.findByText(/▸ Individual/);
 
     expect(screen.getByLabelText('Space')).toBeTruthy();
     expect(screen.queryByText(/Space:\s*default/i)).toBeNull();
@@ -927,5 +938,293 @@ describe('Query Studio improvements', () => {
 
     await waitFor(() => expect(onWorkbenchChanged).toHaveBeenCalled());
     expect(screen.getByTestId('d360-linked-saved-query').textContent).toContain('Retail Orders');
+  });
+
+  it('does not insert object name on double-click in Schema Explorer while keeping + Insert Name working', async () => {
+    render(<D360ProjectTab />);
+    const row = (await screen.findByText(/▸ Individual/)).closest('.d360-schema-row') as HTMLElement;
+    const editor = screen.getByLabelText('SQL Editor') as HTMLTextAreaElement;
+    const initialSql = editor.value;
+
+    // Double-clicking toggles expand/collapse and never mutates the SQL editor.
+    fireEvent.click(row);
+    fireEvent.click(row);
+    fireEvent.doubleClick(row);
+    expect(editor.value).toBe(initialSql);
+    expect(insertRequests).toHaveLength(0);
+    expect(row.getAttribute('title')).toContain('ssot__Individual__dlm');
+    expect(row.getAttribute('title')).not.toMatch(/double-click/i);
+
+    // Expanding and clicking "+ Insert Name" explicitly inserts the API name.
+    fireEvent.click(row);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Insert Name' }));
+    expect(insertRequests).toEqual([{ seq: 1, text: 'ssot__Individual__dlm' }]);
+  });
+
+  it('shows sorted object labels in Schema Explorer and reveals selectable API name + Copy on expand', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    const customCatalog: SchemaCatalog = {
+      orgKey: 'd360-prod',
+      dataspace: 'default',
+      cachedAt: 1000,
+      includesUnmappedDmos: false,
+      objects: [
+        {
+          name: 'z_Bravo_B__dlm',
+          displayName: 'Bravo',
+          kind: 'dmo',
+          mapped: true,
+          fields: [{ name: 'ssot__Id__c', displayName: 'Party Identification', type: 'TEXT', isPrimaryKey: true }]
+        },
+        {
+          name: 'a_Bravo_A__dlm',
+          displayName: 'bravo',
+          kind: 'dmo',
+          mapped: true,
+          fields: []
+        },
+        {
+          name: 'ssot__Account__dlm',
+          displayName: 'Account',
+          kind: 'dmo',
+          mapped: true,
+          fields: []
+        },
+        {
+          name: 'Fallback_Only__dlm',
+          displayName: '   ',
+          kind: 'dmo',
+          mapped: true,
+          fields: []
+        }
+      ]
+    };
+
+    render(
+      <SqlWorkbenchView
+        projectId="proj-1"
+        orgKey="d360-prod"
+        dataspace="default"
+        apiVersion="v65.0"
+        catalog={customCatalog}
+        catalogLoading={false}
+        showUnmappedDmos={false}
+        onToggleUnmappedDmos={vi.fn()}
+        onRefreshCatalog={vi.fn()}
+        tabs={workbenchState.tabs}
+        savedQueries={[]}
+        history={[]}
+        rpcCall={vi.fn().mockResolvedValue({}) as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>}
+        onWorkbenchChanged={vi.fn()}
+        onSwitchDataspace={vi.fn().mockResolvedValue(undefined)}
+        onError={vi.fn()}
+      />
+    );
+
+    const sidebar = screen.getByTestId('d360-schema-sidebar');
+    const rows = Array.from(sidebar.querySelectorAll('.d360-schema-row')) as HTMLElement[];
+    // Sorted alphabetically by label (case-insensitive, API name tie-breaker), blank label falls back to API name.
+    expect(rows.map((r) => r.dataset.objectName)).toEqual([
+      'ssot__Account__dlm',
+      'a_Bravo_A__dlm',
+      'z_Bravo_B__dlm',
+      'Fallback_Only__dlm'
+    ]);
+    expect(rows[0].textContent).toContain('▸ Account');
+    expect(rows[0].textContent).not.toContain('ssot__Account__dlm');
+    expect(rows[0].getAttribute('title')).toContain('ssot__Account__dlm');
+    expect(rows[3].textContent).toContain('▸ Fallback_Only__dlm');
+
+    // API name bar is hidden until expanded.
+    expect(within(sidebar).queryByTestId('d360-schema-api-name')).toBeNull();
+
+    // Expanding shows the monospace API name bar and Copy button, while fields remain API names with label tooltip.
+    fireEvent.click(rows[2]);
+    const apiBar = within(sidebar).getByTestId('d360-schema-api-name');
+    expect(apiBar.textContent).toContain('z_Bravo_B__dlm');
+    const copyBtn = within(apiBar).getByRole('button', { name: 'Copy API name z_Bravo_B__dlm' });
+    fireEvent.click(copyBtn);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('z_Bravo_B__dlm'));
+    await waitFor(() => expect(copyBtn.textContent).toBe('✓'));
+
+    const fieldRow = within(sidebar).getByText('ssot__Id__c').closest('.d360-field-row') as HTMLElement;
+    expect(fieldRow.getAttribute('title')).toContain('Party Identification');
+
+    // Search still matches by API name even when label is displayed.
+    const searchInput = within(sidebar).getByLabelText('Filter schema objects');
+    fireEvent.change(searchInput, { target: { value: 'ssot__Account__dlm' } });
+    const filteredRows = Array.from(sidebar.querySelectorAll('.d360-schema-row')) as HTMLElement[];
+    expect(filteredRows.map((r) => r.dataset.objectName)).toEqual(['ssot__Account__dlm']);
+  });
+
+  it('updates Prev/Next accurately across page-size changes, disables controls while paging, and skips redundant fetches when all rows are already loaded', async () => {
+    const allRows50 = Array.from({ length: 50 }, (_, i) => [`row-${i + 1}`]);
+    let holdNextRowsFetch: ReturnType<typeof createDeferred<SqlExecutionResult>> | null = null;
+
+    setupDefaultRpc((method, args) => {
+      if (method === 'sql.submit') {
+        sqlSubmitCalls.push({ ...(args ?? {}) });
+        const limit = Number(args?.pageSize ?? 200);
+        const slice = allRows50.slice(0, limit);
+        return buildSqlResult({
+          queryId: 'q-exact-50',
+          rows: slice,
+          returnedRowCount: slice.length,
+          totalRowCount: 50,
+          hasMore: slice.length < 50
+        });
+      }
+      if (method === 'sql.rows') {
+        sqlRowsCalls.push({ ...(args ?? {}) });
+        if (holdNextRowsFetch) {
+          const pending = holdNextRowsFetch;
+          holdNextRowsFetch = null;
+          return pending.promise;
+        }
+        const offset = Number(args?.offset ?? 0);
+        const limit = Number(args?.limit ?? 200);
+        const slice = allRows50.slice(offset, offset + limit);
+        // Simulate server /rows omitting totalRowCount; client mergeSqlExecutionResult must preserve 50.
+        return buildSqlResult({
+          queryId: String(args?.queryId ?? 'q-exact-50'),
+          rows: slice,
+          returnedRowCount: slice.length,
+          totalRowCount: null,
+          hasMore: slice.length >= limit
+        });
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByLabelText('SQL Editor');
+
+    const pageSizeSelect = screen.getByLabelText('Rows per page') as HTMLSelectElement;
+    const prevBtn = () => screen.getByRole('button', { name: /Prev/i }) as HTMLButtonElement;
+    const nextBtn = () => screen.getByRole('button', { name: /Next/i }) as HTMLButtonElement;
+
+    // Start at 25 / page on a 50-row query -> Page 1: Prev disabled, Next enabled.
+    fireEvent.change(pageSizeSelect, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/50\s*rows \(showing 1–25\)/));
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(false);
+
+    // Go to Page 2 (offset=25): Prev enabled, Next disabled (25 + 25 === 50).
+    fireEvent.click(nextBtn());
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/50\s*rows \(showing 26–50\)/));
+    expect(prevBtn().disabled).toBe(false);
+    expect(nextBtn().disabled).toBe(true);
+
+    // Switch page size 25 -> 50 while holding sql.rows in flight: controls must disable while paging.
+    const deferred50 = createDeferred<SqlExecutionResult>();
+    holdNextRowsFetch = deferred50;
+    fireEvent.change(pageSizeSelect, { target: { value: '50' } });
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(2));
+    expect(sqlRowsCalls[1]).toMatchObject({ queryId: 'q-exact-50', offset: 0, limit: 50 });
+    expect(pageSizeSelect.disabled).toBe(true);
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(true);
+
+    // Resolve with all 50 rows (and omitted totalRowCount + stale hasMore=true):
+    // merged result preserves totalRowCount=50 -> hasMore becomes false, both Prev & Next stay disabled.
+    deferred50.resolve(
+      buildSqlResult({
+        queryId: 'q-exact-50',
+        rows: allRows50,
+        returnedRowCount: 50,
+        totalRowCount: null,
+        hasMore: true
+      })
+    );
+    await waitFor(() => expect(pageSizeSelect.disabled).toBe(false));
+    expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/50\s*rows \(showing 1–50\)/);
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(true);
+
+    // Increasing page size 50 -> 200 when all 50 rows are already loaded on page 1 skips redundant sql.rows.
+    fireEvent.change(pageSizeSelect, { target: { value: '200' } });
+    expect(pageSizeSelect.value).toBe('200');
+    expect(sqlRowsCalls).toHaveLength(2);
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(true);
+
+    // Decreasing page size 200 -> 25 re-fetches offset=0, limit=25 and re-enables Next.
+    fireEvent.change(pageSizeSelect, { target: { value: '25' } });
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(3));
+    expect(sqlRowsCalls[2]).toMatchObject({ queryId: 'q-exact-50', offset: 0, limit: 25 });
+    await waitFor(() => expect(nextBtn().disabled).toBe(false));
+    expect(prevBtn().disabled).toBe(true);
+  });
+
+  it('keeps current page when unknown-total Next returns 0 rows and disables Prev/Next for sync or non-FINISHED results', async () => {
+    const rows25 = Array.from({ length: 25 }, (_, i) => [`u-${i + 1}`]);
+    let mode: 'unknown-total' | 'sync' = 'unknown-total';
+
+    setupDefaultRpc((method, args) => {
+      if (method === 'sql.submit') {
+        sqlSubmitCalls.push({ ...(args ?? {}) });
+        if (mode === 'sync') {
+          return buildSqlResult({
+            queryId: 'sync',
+            rows: rows25.slice(0, 10),
+            returnedRowCount: 10,
+            totalRowCount: 10,
+            hasMore: true
+          });
+        }
+        return buildSqlResult({
+          queryId: 'q-unknown-25',
+          rows: rows25,
+          returnedRowCount: 25,
+          totalRowCount: null,
+          hasMore: true
+        });
+      }
+      if (method === 'sql.rows') {
+        sqlRowsCalls.push({ ...(args ?? {}) });
+        return buildSqlResult({
+          queryId: 'q-unknown-25',
+          rows: [],
+          returnedRowCount: 0,
+          totalRowCount: null,
+          hasMore: false
+        });
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    await screen.findByLabelText('SQL Editor');
+    const pageSizeSelect = screen.getByLabelText('Rows per page') as HTMLSelectElement;
+    const prevBtn = () => screen.getByRole('button', { name: /Prev/i }) as HTMLButtonElement;
+    const nextBtn = () => screen.getByRole('button', { name: /Next/i }) as HTMLButtonElement;
+
+    fireEvent.change(pageSizeSelect, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/25\s*rows \(showing 1–25\)/));
+    expect(nextBtn().disabled).toBe(false);
+
+    // Stepping past end (0 rows returned) must keep page 1 visible and disable Next.
+    fireEvent.click(nextBtn());
+    await waitFor(() => expect(sqlRowsCalls).toHaveLength(1));
+    await waitFor(() => expect(nextBtn().disabled).toBe(true));
+    expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/25\s*rows \(showing 1–25\)/);
+    expect(screen.getByText('u-1')).toBeTruthy();
+
+    // Sync queryId cannot paginate: Prev and Next are both disabled and changing page size does not call sql.rows.
+    mode = 'sync';
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/10\s*rows \(showing 1–10\)/));
+    expect(prevBtn().disabled).toBe(true);
+    expect(nextBtn().disabled).toBe(true);
+    fireEvent.change(pageSizeSelect, { target: { value: '50' } });
+    expect(pageSizeSelect.value).toBe('50');
+    expect(sqlRowsCalls).toHaveLength(1);
   });
 });
