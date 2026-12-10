@@ -516,7 +516,11 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Id__c'));
     expect(screen.getByTestId('d360-sql-editor-copy-feedback').textContent).toBe('Copied selection');
 
-    // 3. Empty editor -> right-click does not open menu
+    // 3. Shift+right-click falls through to the browser native context menu
+    fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60, shiftKey: true });
+    expect(screen.queryByRole('menu', { name: 'SQL editor actions' })).toBeNull();
+
+    // 4. Empty editor -> right-click does not open menu
     rerender(<SqlEditor value="" onChange={vi.fn()} onRun={vi.fn()} catalog={null} />);
     fireEvent.contextMenu(editorHost, { clientX: 60, clientY: 60 });
     expect(screen.queryByRole('menu', { name: 'SQL editor actions' })).toBeNull();

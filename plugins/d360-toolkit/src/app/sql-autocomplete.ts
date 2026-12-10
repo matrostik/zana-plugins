@@ -19,6 +19,17 @@ export interface ParsedQueryTables {
   byQualifier: Map<string, D360ObjectSummary>;
 }
 
+const RELATIONSHIP_GRAPH_CACHE = new WeakMap<readonly D360ObjectSummary[], Map<string, JoinGraphEdge[]>>();
+
+function getCachedRelationshipGraph(objects: readonly D360ObjectSummary[]): Map<string, JoinGraphEdge[]> {
+  let cached = RELATIONSHIP_GRAPH_CACHE.get(objects);
+  if (!cached) {
+    cached = buildRelationshipGraph(objects);
+    RELATIONSHIP_GRAPH_CACHE.set(objects, cached);
+  }
+  return cached;
+}
+
 const RESERVED_ALIAS_KEYWORDS = new Set([
   'SELECT',
   'FROM',
@@ -411,7 +422,7 @@ function buildJoinOnCompletions(
   if (!catalog || refsBeforeCursor.length < 2) return [];
   const rightRef = refsBeforeCursor[refsBeforeCursor.length - 1];
   const leftRefs = refsBeforeCursor.slice(0, -1);
-  const graph = buildRelationshipGraph(catalog.objects);
+  const graph = getCachedRelationshipGraph(catalog.objects);
   const completions: Completion[] = [];
   const seenLabels = new Set<string>();
 
@@ -565,7 +576,7 @@ export function createD360SqlCompletionSource({
 
       const relatedByTarget = new Map<string, string>();
       if (isJoinObjectContext(maskedBefore) && parsedTables.refs.length > 0) {
-        const graph = buildRelationshipGraph(catalog.objects);
+        const graph = getCachedRelationshipGraph(catalog.objects);
         for (const ref of parsedTables.refs) {
           for (const edge of graph.get(ref.object.name.toLowerCase()) ?? []) {
             const targetKey = edge.toObject.toLowerCase();

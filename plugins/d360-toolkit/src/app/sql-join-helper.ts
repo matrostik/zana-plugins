@@ -64,6 +64,27 @@ export interface SuggestedJoinTarget {
   source: 'relationship' | 'heuristic';
 }
 
+export interface KeyQualifierPair {
+  leftKeyQualifier?: string;
+  rightKeyQualifier?: string;
+}
+
+const DEFAULT_SUGGESTION_LIMIT = 14;
+const MIN_GRAPH_SUGGESTIONS_BEFORE_HEURISTIC = 6;
+const SCORE_DIRECT_RELATIONSHIP = 100;
+const SCORE_UNIFIED_BRIDGE = 75;
+const SCORE_GENERIC_BRIDGE = 55;
+const SCORE_HEURISTIC_FALLBACK = 30;
+const SCORE_BONUS_MAPPED_DIRECT = 5;
+const SCORE_BONUS_MAPPED_BRIDGE = 4;
+const SCORE_BONUS_MAPPED_HEURISTIC = 3;
+const SCORE_BONUS_FORWARD_EDGE = 2;
+const SCORE_PATH_UNIFIED_BRIDGE = 10;
+const SCORE_PATH_MAPPED_BRIDGE = 3;
+const SCORE_PATH_FORWARD_EDGE = 1;
+const SCORE_SHARED_PK_BONUS = 4;
+const SCORE_SHARED_FK_BONUS = 2;
+
 const RESERVED_SHORT_ALIASES = new Set([
   'as',
   'at',
@@ -104,11 +125,30 @@ const GENERIC_AUDIT_FIELDS = new Set([
   'ssot__internalorganizationid__c'
 ]);
 
+const GENERIC_PRIMARY_KEY_NAMES = new Set(['id', 'ssot__id__c', 'id__c']);
+
+const POST_JOIN_CLAUSE_KEYWORDS = new Set([
+  'WHERE',
+  'GROUP',
+  'HAVING',
+  'QUALIFY',
+  'WINDOW',
+  'ORDER',
+  'LIMIT',
+  'OFFSET',
+  'FETCH',
+  'UNION',
+  'INTERSECT',
+  'EXCEPT',
+  ';'
+]);
+
+const JOIN_CLAUSE_KEYWORDS_RE = /^(?:INNER|LEFT|RIGHT|FULL|OUTER|CROSS|NATURAL|JOIN|ON|USING)$/i;
+
 function stripD360Affixes(objectName: string): string {
   let clean = objectName.trim();
   clean = clean.replace(/__(?:dlm|dll|cio|c)$/i, '');
   clean = clean.replace(/^ssot__/i, '');
-  // Strip custom dataspace prefix like "mkt_" if a meaningful suffix remains
   const underscoreIdx = clean.indexOf('_');
   if (underscoreIdx > 0 && underscoreIdx <= 6 && clean.length - underscoreIdx > 4) {
     const after = clean.slice(underscoreIdx + 1);
@@ -125,11 +165,8 @@ function splitPascalWords(stem: string): string[] {
   const words: string[] = [];
   for (const part of normalized.split(/\s+/)) {
     const camelParts = part.match(/[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|$)|\d+/g);
-    if (camelParts) {
-      words.push(...camelParts);
-    } else if (part) {
-      words.push(part);
-    }
+    if (camelParts) words.push(...camelParts);
+    else if (part) words.push(part);
   }
   return words;
 }
@@ -191,29 +228,59 @@ function resolveFieldKeyQualifier(obj: D360ObjectSummary | undefined, fieldName:
   if (field?.keyQualifier?.trim()) {
     return field.keyQualifier.trim();
   }
-  // Fallback: check if a matching `KQ_<FieldStem>` column exists on this object.
   const bareName = fieldName.replace(/^ssot__/i, '');
   const kqCandidates = [`KQ_${fieldName}`, `KQ_${bareName}`].map((c) => c.toLowerCase());
-  const matched = obj.fields.find((f) => kqCandidates.includes(f.name.toLowerCase()));
-  return matched?.name;
+  return obj.fields.find((f) => kqCandidates.includes(f.name.toLowerCase()))?.name;
 }
 
 /**
- * Resolves the paired `KQ_` key qualifier columns for a join condition.
+ * Resolves paired `KQ_` key qualifier columns for a join condition.
  * Returns both qualifiers only when both joined objects expose a key qualifier for their
- * respective join fields (e.g. non-unified DMOs), avoiding invalid `KQ_` references on
- * Unified DMOs that do not define `KQ_` columns.
+ * respective join fields, avoiding invalid `KQ_` references on Unified DMOs.
  */
 export function resolveKeyQualifierPair(
   leftObj: D360ObjectSummary | undefined,
   leftFieldName: string,
   rightObj: D360ObjectSummary | undefined,
   rightFieldName: string
-): { leftKeyQualifier?: string; rightKeyQualifier?: string } {
+): KeyQualifierPair {
   const leftKq = resolveFieldKeyQualifier(leftObj, leftFieldName);
   const rightKq = resolveFieldKeyQualifier(rightObj, rightFieldName);
   if (!leftKq || !rightKq) return {};
   return { leftKeyQualifier: leftKq, rightKeyQualifier: rightKq };
+}
+
+/**
+ * Preserves the user's explicit `includeKeyQualifier` choice when a step already had a valid
+ * `KQ_` pair, defaults to `true` when a new valid pair becomes available, and disables when unavailable.
+ */
+export function resolveIncludeKeyQualifier(
+  prev: Pick<JoinStep, 'includeKeyQualifier' | 'leftKeyQualifier' | 'rightKeyQualifier'>,
+  nextKq: KeyQualifierPair
+): boolean {
+  if (!nextKq.leftKeyQualifier || !nextKq.rightKeyQualifier) return false;
+  return prev.leftKeyQualifier && prev.rightKeyQualifier ? prev.includeKeyQualifier : true;
+}
+
+function invertCardinality(cardinality: string | undefined): string | undefined {
+  if (!cardinality) return undefined;
+  const upper = cardinality.toUpperCase();
+  if (upper === 'NTOONE' || upper === 'MANYTOONE') return 'ONETOMANY';
+  if (upper === 'ONETOMANY') return 'NTOONE';
+  return upper;
+}
+
+export function reverseGraphEdge(edge: JoinGraphEdge): JoinGraphEdge {
+  return {
+    fromObject: edge.toObject,
+    fromField: edge.toField,
+    toObject: edge.fromObject,
+    toField: edge.fromField,
+    cardinality: invertCardinality(edge.cardinality),
+    relationshipName: edge.relationshipName,
+    source: edge.source,
+    reversed: !edge.reversed
+  };
 }
 
 /**
@@ -230,18 +297,13 @@ export function buildRelationshipGraph(
   const addEdge = (edge: JoinGraphEdge) => {
     const fromKey = edge.fromObject.toLowerCase();
     const toKey = edge.toObject.toLowerCase();
-    if (fromKey === toKey && edge.fromField.toLowerCase() === edge.toField.toLowerCase()) {
-      return;
-    }
+    if (fromKey === toKey && edge.fromField.toLowerCase() === edge.toField.toLowerCase()) return;
     const dedupeKey = `${fromKey}.${edge.fromField.toLowerCase()}->${toKey}.${edge.toField.toLowerCase()}`;
     if (seenDirected.has(dedupeKey)) return;
     seenDirected.add(dedupeKey);
     const list = graph.get(fromKey);
-    if (list) {
-      list.push(edge);
-    } else {
-      graph.set(fromKey, [edge]);
-    }
+    if (list) list.push(edge);
+    else graph.set(fromKey, [edge]);
   };
 
   const ingest = (rel: D360RelationshipInfo) => {
@@ -252,7 +314,7 @@ export function buildRelationshipGraph(
     const toField = rel.toField?.trim();
     if (!fromObject || !fromField || !toObject || !toField) return;
 
-    addEdge({
+    const forward: JoinGraphEdge = {
       fromObject,
       fromField,
       toObject,
@@ -261,44 +323,21 @@ export function buildRelationshipGraph(
       relationshipName: rel.name,
       source: 'relationship',
       reversed: false
-    });
-    addEdge({
-      fromObject: toObject,
-      fromField: toField,
-      toObject: fromObject,
-      toField: fromField,
-      cardinality: invertCardinality(rel.cardinality),
-      relationshipName: rel.name,
-      source: 'relationship',
-      reversed: true
-    });
+    };
+    addEdge(forward);
+    addEdge(reverseGraphEdge(forward));
   };
 
   for (const obj of objects) {
-    if (obj.relationships) {
-      for (const rel of obj.relationships) ingest(rel);
-    }
+    for (const rel of obj.relationships ?? []) ingest(rel);
   }
-  for (const rel of extraRelationships) {
-    ingest(rel);
-  }
+  for (const rel of extraRelationships) ingest(rel);
 
   return graph;
 }
 
-function invertCardinality(cardinality: string | undefined): string | undefined {
-  if (!cardinality) return undefined;
-  const upper = cardinality.toUpperCase();
-  if (upper === 'NTOONE' || upper === 'MANYTOONE') return 'ONETOMANY';
-  if (upper === 'ONETOMANY') return 'NTOONE';
-  return upper;
-}
-
 function normalizeFieldStem(name: string): string {
-  return name
-    .replace(/^ssot__/i, '')
-    .replace(/__c$/i, '')
-    .toLowerCase();
+  return name.replace(/^ssot__/i, '').replace(/__c$/i, '').toLowerCase();
 }
 
 function isKeyLikeField(field: D360FieldInfo): boolean {
@@ -316,138 +355,166 @@ function getPrimaryKeyField(obj: D360ObjectSummary): D360FieldInfo | undefined {
   );
 }
 
+type UnifiedObjectRole = 'link' | 'unified' | 'source';
+
+function classifyUnifiedObject(objectName: string): { role: UnifiedObjectRole; family: string } {
+  const stem = objectName.trim().replace(/__(?:dlm|dll|cio|c)$/i, '');
+  const lower = stem.toLowerCase();
+  const cleanFamily = (raw: string) =>
+    raw
+      .replace(/^_+|_+$/g, '')
+      .replace(/^ssot_*/i, '')
+      .replace(/[^a-z0-9]/gi, '')
+      .toLowerCase();
+
+  if (lower.startsWith('unifiedlink')) {
+    return { role: 'link', family: cleanFamily(stem.slice('unifiedlink'.length)) };
+  }
+  if (lower.startsWith('unified')) {
+    return { role: 'unified', family: cleanFamily(stem.slice('unified'.length)) };
+  }
+  return { role: 'source', family: cleanFamily(stripD360Affixes(objectName)) };
+}
+
+function inferUnifiedLinkForward(
+  linkObj: D360ObjectSummary,
+  peerObj: D360ObjectSummary
+): JoinGraphEdge | null {
+  const linkInfo = classifyUnifiedObject(linkObj.name);
+  const peerInfo = classifyUnifiedObject(peerObj.name);
+  if (linkInfo.role !== 'link' || peerInfo.role === 'link') return null;
+  if (!linkInfo.family || !peerInfo.family || linkInfo.family !== peerInfo.family) return null;
+
+  const peerPk = getPrimaryKeyField(peerObj);
+  if (!peerPk) return null;
+
+  const linkFieldPattern = peerInfo.role === 'unified' ? /unifiedrecordid/i : /sourcerecordid/i;
+  const linkFk = linkObj.fields.find((f) => linkFieldPattern.test(f.name));
+  if (!linkFk) return null;
+
+  return {
+    fromObject: linkObj.name,
+    fromField: linkFk.name,
+    toObject: peerObj.name,
+    toField: peerPk.name,
+    source: 'heuristic'
+  };
+}
+
+function inferUnifiedLinkEdge(leftObj: D360ObjectSummary, rightObj: D360ObjectSummary): JoinGraphEdge | null {
+  const forward = inferUnifiedLinkForward(leftObj, rightObj);
+  if (forward) return forward;
+  const backward = inferUnifiedLinkForward(rightObj, leftObj);
+  return backward ? reverseGraphEdge(backward) : null;
+}
+
+function inferStemForeignKeyForward(
+  parentObj: D360ObjectSummary,
+  childObj: D360ObjectSummary
+): JoinGraphEdge | null {
+  const parentPk = getPrimaryKeyField(parentObj);
+  if (!parentPk) return null;
+  const parentStem = stripD360Affixes(parentObj.name).toLowerCase();
+  const childFk = childObj.fields.find((f) => {
+    if (GENERIC_AUDIT_FIELDS.has(f.name.toLowerCase())) return false;
+    const fStem = normalizeFieldStem(f.name);
+    if (fStem === `${parentStem}id` || fStem === `${parentStem}_id`) return true;
+    return parentStem === 'individual' && fStem === 'partyid';
+  });
+  if (!childFk) return null;
+  return {
+    fromObject: parentObj.name,
+    fromField: parentPk.name,
+    toObject: childObj.name,
+    toField: childFk.name,
+    source: 'heuristic'
+  };
+}
+
+function inferStemForeignKeyEdge(leftObj: D360ObjectSummary, rightObj: D360ObjectSummary): JoinGraphEdge | null {
+  const forward = inferStemForeignKeyForward(leftObj, rightObj);
+  if (forward) return forward;
+  const backward = inferStemForeignKeyForward(rightObj, leftObj);
+  return backward ? reverseGraphEdge(backward) : null;
+}
+
+function inferSharedKeyEdge(leftObj: D360ObjectSummary, rightObj: D360ObjectSummary): JoinGraphEdge | null {
+  const rightByLower = new Map<string, D360FieldInfo>();
+  for (const f of rightObj.fields) rightByLower.set(f.name.toLowerCase(), f);
+
+  let best: { left: D360FieldInfo; right: D360FieldInfo; score: number } | null = null;
+  for (const lf of leftObj.fields) {
+    const lowerName = lf.name.toLowerCase();
+    if (GENERIC_PRIMARY_KEY_NAMES.has(lowerName) || !isKeyLikeField(lf)) continue;
+    const rf = rightByLower.get(lowerName);
+    if (!rf || !isKeyLikeField(rf)) continue;
+    const score =
+      1 +
+      (lf.isPrimaryKey || rf.isPrimaryKey ? SCORE_SHARED_PK_BONUS : 0) +
+      (lf.isForeignKey || rf.isForeignKey ? SCORE_SHARED_FK_BONUS : 0);
+    if (!best || score > best.score) best = { left: lf, right: rf, score };
+  }
+  if (!best) return null;
+  return {
+    fromObject: leftObj.name,
+    fromField: best.left.name,
+    toObject: rightObj.name,
+    toField: best.right.name,
+    source: 'heuristic'
+  };
+}
+
 function inferHeuristicEdge(leftObj: D360ObjectSummary, rightObj: D360ObjectSummary): JoinGraphEdge | null {
   if (leftObj.fields.length === 0 || rightObj.fields.length === 0) return null;
+  return (
+    inferUnifiedLinkEdge(leftObj, rightObj) ??
+    inferStemForeignKeyEdge(leftObj, rightObj) ??
+    inferSharedKeyEdge(leftObj, rightObj)
+  );
+}
 
-  const leftStem = stripD360Affixes(leftObj.name).toLowerCase();
-  const rightStem = stripD360Affixes(rightObj.name).toLowerCase();
-  const leftPk = getPrimaryKeyField(leftObj);
-  const rightPk = getPrimaryKeyField(rightObj);
+interface TwoHopCandidate {
+  anchor: JoinTableNode;
+  edges: [JoinGraphEdge, JoinGraphEdge];
+  bridgeLower: string;
+  targetLower: string;
+}
 
-  // 1. UnifiedLink bridge patterns (UnifiedRecordId__c / SourceRecordId__c)
-  const isLeftLink = leftObj.name.toLowerCase().includes('unifiedlink');
-  const isRightLink = rightObj.name.toLowerCase().includes('unifiedlink');
-  const isLeftUnified = !isLeftLink && leftObj.name.toLowerCase().startsWith('unified');
-  const isRightUnified = !isRightLink && rightObj.name.toLowerCase().startsWith('unified');
+function sortForwardFirst(edges: readonly JoinGraphEdge[]): JoinGraphEdge[] {
+  return [...edges].sort((a, b) => Number(Boolean(a.reversed)) - Number(Boolean(b.reversed)));
+}
 
-  if (isLeftUnified && isRightLink && leftPk) {
-    const unifiedFk = rightObj.fields.find((f) => /unifiedrecordid/i.test(f.name));
-    if (unifiedFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: leftPk.name,
-        toObject: rightObj.name,
-        toField: unifiedFk.name,
-        source: 'heuristic'
-      };
+function collectDirectGraphMatches(
+  anchor: JoinTableNode,
+  graph: Map<string, JoinGraphEdge[]>,
+  targetLower?: string
+): JoinGraphEdge[] {
+  const edges = graph.get(anchor.objectName.toLowerCase()) ?? [];
+  const filtered = targetLower ? edges.filter((e) => e.toObject.toLowerCase() === targetLower) : edges;
+  return sortForwardFirst(filtered);
+}
+
+function collectTwoHopGraphPaths(
+  activeTables: readonly JoinTableNode[],
+  graph: Map<string, JoinGraphEdge[]>,
+  targetLower?: string
+): TwoHopCandidate[] {
+  const activeSet = new Set(activeTables.map((t) => t.objectName.toLowerCase()));
+  const paths: TwoHopCandidate[] = [];
+
+  for (const anchor of activeTables) {
+    for (const e1 of graph.get(anchor.objectName.toLowerCase()) ?? []) {
+      const bridgeLower = e1.toObject.toLowerCase();
+      if (activeSet.has(bridgeLower) || (targetLower && bridgeLower === targetLower)) continue;
+      for (const e2 of graph.get(bridgeLower) ?? []) {
+        const destLower = e2.toObject.toLowerCase();
+        if (activeSet.has(destLower) || destLower === bridgeLower) continue;
+        if (targetLower && destLower !== targetLower) continue;
+        paths.push({ anchor, edges: [e1, e2], bridgeLower, targetLower: destLower });
+      }
     }
   }
-  if (isLeftLink && isRightUnified && rightPk) {
-    const unifiedFk = leftObj.fields.find((f) => /unifiedrecordid/i.test(f.name));
-    if (unifiedFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: unifiedFk.name,
-        toObject: rightObj.name,
-        toField: rightPk.name,
-        source: 'heuristic'
-      };
-    }
-  }
-  if (isLeftLink && !isRightUnified && !isRightLink && rightPk) {
-    const sourceFk = leftObj.fields.find((f) => /sourcerecordid/i.test(f.name));
-    if (sourceFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: sourceFk.name,
-        toObject: rightObj.name,
-        toField: rightPk.name,
-        source: 'heuristic'
-      };
-    }
-  }
-  if (!isLeftUnified && !isLeftLink && isRightLink && leftPk) {
-    const sourceFk = rightObj.fields.find((f) => /sourcerecordid/i.test(f.name));
-    if (sourceFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: leftPk.name,
-        toObject: rightObj.name,
-        toField: sourceFk.name,
-        source: 'heuristic'
-      };
-    }
-  }
-
-  // 2. Left PK -> Right FK referencing Left's entity stem (or PartyId for Individual)
-  if (leftPk) {
-    const rightFk = rightObj.fields.find((f) => {
-      if (GENERIC_AUDIT_FIELDS.has(f.name.toLowerCase())) return false;
-      const fStem = normalizeFieldStem(f.name);
-      if (fStem === `${leftStem}id` || fStem === `${leftStem}_id`) return true;
-      if (leftStem === 'individual' && fStem === 'partyid') return true;
-      return false;
-    });
-    if (rightFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: leftPk.name,
-        toObject: rightObj.name,
-        toField: rightFk.name,
-        source: 'heuristic'
-      };
-    }
-  }
-
-  // 3. Left FK referencing Right's entity stem -> Right PK
-  if (rightPk) {
-    const leftFk = leftObj.fields.find((f) => {
-      if (GENERIC_AUDIT_FIELDS.has(f.name.toLowerCase())) return false;
-      const fStem = normalizeFieldStem(f.name);
-      if (fStem === `${rightStem}id` || fStem === `${rightStem}_id`) return true;
-      if (rightStem === 'individual' && fStem === 'partyid') return true;
-      return false;
-    });
-    if (leftFk) {
-      return {
-        fromObject: leftObj.name,
-        fromField: leftFk.name,
-        toObject: rightObj.name,
-        toField: rightPk.name,
-        source: 'heuristic'
-      };
-    }
-  }
-
-  // 4. Shared key-like field name (exact match, excluding generic audit fields)
-  const rightByLower = new Map<string, D360FieldInfo>();
-  for (const f of rightObj.fields) {
-    rightByLower.set(f.name.toLowerCase(), f);
-  }
-  let bestShared: { left: D360FieldInfo; right: D360FieldInfo; score: number } | null = null;
-  for (const lf of leftObj.fields) {
-    if (!isKeyLikeField(lf)) continue;
-    const rf = rightByLower.get(lf.name.toLowerCase());
-    if (!rf || !isKeyLikeField(rf)) continue;
-    let score = 1;
-    if (lf.isPrimaryKey || rf.isPrimaryKey) score += 4;
-    if (lf.isForeignKey || rf.isForeignKey) score += 2;
-    if (!/^ssot__id__c$|^id$/i.test(lf.name)) score += 3; // prefer specific keys like PartyId__c over generic Id
-    if (!bestShared || score > bestShared.score) {
-      bestShared = { left: lf, right: rf, score };
-    }
-  }
-  if (bestShared) {
-    return {
-      fromObject: leftObj.name,
-      fromField: bestShared.left.name,
-      toObject: rightObj.name,
-      toField: bestShared.right.name,
-      source: 'heuristic'
-    };
-  }
-
-  return null;
+  return paths;
 }
 
 /**
@@ -459,13 +526,12 @@ export function findBestJoinEdge(
   rightObj: D360ObjectSummary,
   graph: Map<string, JoinGraphEdge[]>
 ): JoinGraphEdge | null {
-  const directEdges = (graph.get(leftObj.name.toLowerCase()) ?? []).filter(
-    (e) => e.toObject.toLowerCase() === rightObj.name.toLowerCase()
+  const direct = collectDirectGraphMatches(
+    { objectName: leftObj.name, alias: '' },
+    graph,
+    rightObj.name.toLowerCase()
   );
-  if (directEdges.length > 0) {
-    const sorted = [...directEdges].sort((a, b) => Number(Boolean(a.reversed)) - Number(Boolean(b.reversed)));
-    return sorted[0];
-  }
+  if (direct.length > 0) return direct[0];
   return inferHeuristicEdge(leftObj, rightObj);
 }
 
@@ -481,64 +547,82 @@ export function findJoinPath(
   maxHops: 1 | 2 = 2
 ): { anchor: JoinTableNode; edges: JoinGraphEdge[] } | null {
   const targetLower = targetObjectName.toLowerCase();
-  const objByLower = new Map<string, D360ObjectSummary>();
-  for (const obj of objects) objByLower.set(obj.name.toLowerCase(), obj);
-  const targetObj = objByLower.get(targetLower);
+  const objByLower = new Map(objects.map((o) => [o.name.toLowerCase(), o]));
 
-  // 1-hop direct relationship metadata check
   for (const anchor of activeTables) {
-    const directEdges = (graph.get(anchor.objectName.toLowerCase()) ?? []).filter(
-      (e) => e.toObject.toLowerCase() === targetLower
-    );
-    if (directEdges.length > 0) {
-      const sorted = [...directEdges].sort((a, b) => Number(Boolean(a.reversed)) - Number(Boolean(b.reversed)));
-      return { anchor, edges: [sorted[0]] };
-    }
+    const direct = collectDirectGraphMatches(anchor, graph, targetLower);
+    if (direct.length > 0) return { anchor, edges: [direct[0]] };
   }
 
-  // 2-hop relationship metadata BFS
   if (maxHops >= 2) {
-    const activeSet = new Set(activeTables.map((t) => t.objectName.toLowerCase()));
-    let bestTwoHop: { anchor: JoinTableNode; edges: JoinGraphEdge[]; score: number } | null = null;
-    for (const anchor of activeTables) {
-      const firstHopEdges = graph.get(anchor.objectName.toLowerCase()) ?? [];
-      for (const e1 of firstHopEdges) {
-        const midLower = e1.toObject.toLowerCase();
-        if (midLower === targetLower || activeSet.has(midLower)) continue;
-        const secondHopEdges = (graph.get(midLower) ?? []).filter(
-          (e2) => e2.toObject.toLowerCase() === targetLower
-        );
-        if (secondHopEdges.length === 0) continue;
-        const e2 = secondHopEdges[0];
-        const midObj = objByLower.get(midLower);
-        let score = 0;
-        if (midLower.includes('unifiedlink')) score += 10;
-        if (midObj?.mapped) score += 3;
-        if (!e1.reversed) score += 1;
-        if (!e2.reversed) score += 1;
-        if (!bestTwoHop || score > bestTwoHop.score) {
-          bestTwoHop = { anchor, edges: [e1, e2], score };
-        }
-      }
+    const candidates = collectTwoHopGraphPaths(activeTables, graph, targetLower);
+    let best: { candidate: TwoHopCandidate; score: number } | null = null;
+    for (const candidate of candidates) {
+      const midObj = objByLower.get(candidate.bridgeLower);
+      const score =
+        (candidate.bridgeLower.includes('unifiedlink') ? SCORE_PATH_UNIFIED_BRIDGE : 0) +
+        (midObj?.mapped ? SCORE_PATH_MAPPED_BRIDGE : 0) +
+        (!candidate.edges[0].reversed ? SCORE_PATH_FORWARD_EDGE : 0) +
+        (!candidate.edges[1].reversed ? SCORE_PATH_FORWARD_EDGE : 0);
+      if (!best || score > best.score) best = { candidate, score };
     }
-    if (bestTwoHop) {
-      return { anchor: bestTwoHop.anchor, edges: bestTwoHop.edges };
-    }
+    if (best) return { anchor: best.candidate.anchor, edges: best.candidate.edges };
   }
 
-  // Heuristic 1-hop fallback
-  if (targetObj) {
-    for (const anchor of activeTables) {
-      const anchorObj = objByLower.get(anchor.objectName.toLowerCase());
-      if (!anchorObj) continue;
-      const heuristic = inferHeuristicEdge(anchorObj, targetObj);
-      if (heuristic) {
-        return { anchor, edges: [heuristic] };
-      }
-    }
+  const targetObj = objByLower.get(targetLower);
+  if (!targetObj) return null;
+  for (const anchor of activeTables) {
+    const anchorObj = objByLower.get(anchor.objectName.toLowerCase());
+    if (!anchorObj) continue;
+    const heuristic = inferHeuristicEdge(anchorObj, targetObj);
+    if (heuristic) return { anchor, edges: [heuristic] };
   }
-
   return null;
+}
+
+type ScoredSuggestion = SuggestedJoinTarget & { score: number };
+
+function registerScoredSuggestion(
+  byTarget: Map<string, ScoredSuggestion>,
+  activeSet: ReadonlySet<string>,
+  candidate: ScoredSuggestion
+): void {
+  const key = candidate.targetObjectName.toLowerCase();
+  if (activeSet.has(key)) return;
+  const existing = byTarget.get(key);
+  if (!existing || candidate.score > existing.score) {
+    byTarget.set(key, candidate);
+  }
+}
+
+function collectHeuristicSuggestions(
+  activeTables: readonly JoinTableNode[],
+  objects: readonly D360ObjectSummary[],
+  objByLower: ReadonlyMap<string, D360ObjectSummary>,
+  activeSet: ReadonlySet<string>,
+  byTarget: Map<string, ScoredSuggestion>
+): void {
+  for (const anchor of activeTables) {
+    const anchorObj = objByLower.get(anchor.objectName.toLowerCase());
+    if (!anchorObj || anchorObj.fields.length === 0) continue;
+    for (const candidateObj of objects) {
+      const key = candidateObj.name.toLowerCase();
+      if (activeSet.has(key) || byTarget.has(key)) continue;
+      const edge = inferHeuristicEdge(anchorObj, candidateObj);
+      if (!edge) continue;
+      registerScoredSuggestion(byTarget, activeSet, {
+        targetObjectName: candidateObj.name,
+        displayName: candidateObj.displayName || candidateObj.name,
+        kind: candidateObj.kind,
+        hops: 1,
+        edges: [edge],
+        anchorAlias: anchor.alias,
+        anchorObjectName: anchor.objectName,
+        source: 'heuristic',
+        score: SCORE_HEURISTIC_FALLBACK + (candidateObj.mapped ? SCORE_BONUS_MAPPED_HEURISTIC : 0)
+      });
+    }
+  }
 }
 
 /**
@@ -549,32 +633,17 @@ export function suggestRelatedObjects(
   activeTables: readonly JoinTableNode[],
   objects: readonly D360ObjectSummary[],
   graph: Map<string, JoinGraphEdge[]>,
-  limit = 14
+  limit = DEFAULT_SUGGESTION_LIMIT
 ): SuggestedJoinTarget[] {
   if (activeTables.length === 0 || objects.length === 0) return [];
-  const objByLower = new Map<string, D360ObjectSummary>();
-  for (const obj of objects) objByLower.set(obj.name.toLowerCase(), obj);
-
+  const objByLower = new Map(objects.map((o) => [o.name.toLowerCase(), o]));
   const activeSet = new Set(activeTables.map((t) => t.objectName.toLowerCase()));
-  const byTarget = new Map<string, SuggestedJoinTarget & { score: number }>();
+  const byTarget = new Map<string, ScoredSuggestion>();
 
-  const registerSuggestion = (candidate: SuggestedJoinTarget & { score: number }) => {
-    const key = candidate.targetObjectName.toLowerCase();
-    if (activeSet.has(key)) return;
-    const existing = byTarget.get(key);
-    if (!existing || candidate.score > existing.score) {
-      byTarget.set(key, candidate);
-    }
-  };
-
-  // 1-hop & 2-hop from relationship graph
   for (const anchor of activeTables) {
-    const firstEdges = graph.get(anchor.objectName.toLowerCase()) ?? [];
-    for (const e1 of firstEdges) {
-      const target1Lower = e1.toObject.toLowerCase();
-      if (activeSet.has(target1Lower)) continue;
-      const obj1 = objByLower.get(target1Lower);
-      registerSuggestion({
+    for (const e1 of collectDirectGraphMatches(anchor, graph)) {
+      const obj1 = objByLower.get(e1.toObject.toLowerCase());
+      registerScoredSuggestion(byTarget, activeSet, {
         targetObjectName: obj1?.name ?? e1.toObject,
         displayName: obj1?.displayName || obj1?.name || e1.toObject,
         kind: obj1?.kind ?? 'dmo',
@@ -583,54 +652,36 @@ export function suggestRelatedObjects(
         anchorAlias: anchor.alias,
         anchorObjectName: anchor.objectName,
         source: 'relationship',
-        score: 100 + (obj1?.mapped ? 5 : 0) + (e1.reversed ? 0 : 2)
+        score:
+          SCORE_DIRECT_RELATIONSHIP +
+          (obj1?.mapped ? SCORE_BONUS_MAPPED_DIRECT : 0) +
+          (e1.reversed ? 0 : SCORE_BONUS_FORWARD_EDGE)
       });
-
-      const secondEdges = graph.get(target1Lower) ?? [];
-      for (const e2 of secondEdges) {
-        const target2Lower = e2.toObject.toLowerCase();
-        if (activeSet.has(target2Lower) || target2Lower === target1Lower) continue;
-        const obj2 = objByLower.get(target2Lower);
-        const isUnifiedBridge = target1Lower.includes('unifiedlink');
-        registerSuggestion({
-          targetObjectName: obj2?.name ?? e2.toObject,
-          displayName: obj2?.displayName || obj2?.name || e2.toObject,
-          kind: obj2?.kind ?? 'dmo',
-          hops: 2,
-          edges: [e1, e2],
-          anchorAlias: anchor.alias,
-          anchorObjectName: anchor.objectName,
-          bridgeObjectName: obj1?.name ?? e1.toObject,
-          source: 'relationship',
-          score: (isUnifiedBridge ? 75 : 55) + (obj2?.mapped ? 4 : 0)
-        });
-      }
     }
   }
 
-  // Heuristic fallback when relationship metadata yields fewer than 6 suggestions
-  if (byTarget.size < 6) {
-    for (const anchor of activeTables) {
-      const anchorObj = objByLower.get(anchor.objectName.toLowerCase());
-      if (!anchorObj || anchorObj.fields.length === 0) continue;
-      for (const candidateObj of objects) {
-        const key = candidateObj.name.toLowerCase();
-        if (activeSet.has(key) || byTarget.has(key)) continue;
-        const edge = inferHeuristicEdge(anchorObj, candidateObj);
-        if (!edge) continue;
-        registerSuggestion({
-          targetObjectName: candidateObj.name,
-          displayName: candidateObj.displayName || candidateObj.name,
-          kind: candidateObj.kind,
-          hops: 1,
-          edges: [edge],
-          anchorAlias: anchor.alias,
-          anchorObjectName: anchor.objectName,
-          source: 'heuristic',
-          score: 30 + (candidateObj.mapped ? 3 : 0)
-        });
-      }
-    }
+  for (const twoHop of collectTwoHopGraphPaths(activeTables, graph)) {
+    const obj2 = objByLower.get(twoHop.targetLower);
+    const bridgeObj = objByLower.get(twoHop.bridgeLower);
+    const isUnifiedBridge = twoHop.bridgeLower.includes('unifiedlink');
+    registerScoredSuggestion(byTarget, activeSet, {
+      targetObjectName: obj2?.name ?? twoHop.edges[1].toObject,
+      displayName: obj2?.displayName || obj2?.name || twoHop.edges[1].toObject,
+      kind: obj2?.kind ?? 'dmo',
+      hops: 2,
+      edges: twoHop.edges,
+      anchorAlias: twoHop.anchor.alias,
+      anchorObjectName: twoHop.anchor.objectName,
+      bridgeObjectName: bridgeObj?.name ?? twoHop.edges[0].toObject,
+      source: 'relationship',
+      score:
+        (isUnifiedBridge ? SCORE_UNIFIED_BRIDGE : SCORE_GENERIC_BRIDGE) +
+        (obj2?.mapped ? SCORE_BONUS_MAPPED_BRIDGE : 0)
+    });
+  }
+
+  if (byTarget.size < MIN_GRAPH_SUGGESTIONS_BEFORE_HEURISTIC) {
+    collectHeuristicSuggestions(activeTables, objects, objByLower, activeSet, byTarget);
   }
 
   return Array.from(byTarget.values())
@@ -720,9 +771,7 @@ function scanTopLevelKeywords(maskedSql: string): TopLevelKeywordHit[] {
         continue;
       }
       const start = i;
-      while (i < maskedSql.length && /[A-Za-z0-9_$]/.test(maskedSql[i])) {
-        i += 1;
-      }
+      while (i < maskedSql.length && /[A-Za-z0-9_$]/.test(maskedSql[i])) i += 1;
       hits.push({ keyword: maskedSql.slice(start, i).toUpperCase(), start, end: i });
       continue;
     }
@@ -731,26 +780,66 @@ function scanTopLevelKeywords(maskedSql: string): TopLevelKeywordHit[] {
   return hits;
 }
 
-const POST_JOIN_CLAUSE_KEYWORDS = new Set([
-  'WHERE',
-  'GROUP',
-  'HAVING',
-  'QUALIFY',
-  'WINDOW',
-  'ORDER',
-  'LIMIT',
-  'OFFSET',
-  'FETCH',
-  'UNION',
-  'INTERSECT',
-  'EXCEPT',
-  ';'
-]);
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Rewrites table-qualified references (`TableName.` or `"TableName".`) outside string literals
+ * and comments to `alias.` when introducing an alias onto a previously unaliased FROM table.
+ */
+function rewriteTableQualifierOutsideLiterals(
+  sql: string,
+  maskedSql: string,
+  tableName: string,
+  safeAlias: string
+): string {
+  const escaped = escapeRegExp(tableName);
+  const qualifierRe = new RegExp(`(?<![A-Za-z0-9_$"\\x2E])(?:"${escaped}"|${escaped})(?=\\s*\\.)`, 'gi');
+  const replacements: Array<{ start: number; end: number }> = [];
+  let match: RegExpExecArray | null;
+  while ((match = qualifierRe.exec(maskedSql)) !== null) {
+    replacements.push({ start: match.index, end: match.index + match[0].length });
+  }
+  if (replacements.length === 0) return sql;
+  let out = sql;
+  for (let i = replacements.length - 1; i >= 0; i -= 1) {
+    const { start, end } = replacements[i];
+    out = `${out.slice(0, start)}${safeAlias}${out.slice(end)}`;
+  }
+  return out;
+}
+
+interface ParsedFromBase {
+  tableName: string;
+  explicitAlias?: string;
+  tableEndPos: number;
+}
+
+function parseFromBaseClause(maskedSql: string, fromEnd: number): ParsedFromBase | null {
+  const afterFrom = maskedSql.slice(fromEnd);
+  const match = /^(\s+)("(?:[^"]+)"|[A-Za-z_][\w$]*)(?:\s+(?:AS\s+)?("(?:[^"]+)"|[A-Za-z_][\w$]*))?/i.exec(
+    afterFrom
+  );
+  if (!match) return null;
+  const tableName = match[2].replace(/^"|"$/g, '');
+  const maybeAlias = match[3]?.replace(/^"|"$/g, '');
+  const hasExplicitAlias =
+    Boolean(maybeAlias) &&
+    !POST_JOIN_CLAUSE_KEYWORDS.has(maybeAlias!.toUpperCase()) &&
+    !JOIN_CLAUSE_KEYWORDS_RE.test(maybeAlias!);
+  return {
+    tableName,
+    explicitAlias: hasExplicitAlias ? maybeAlias : undefined,
+    tableEndPos: fromEnd + match[1].length + match[2].length
+  };
+}
 
 /**
  * Safely injects `JOIN ... ON ...` clauses into an existing Data 360 SQL query immediately
  * after the `FROM`/existing `JOIN` block and before any `WHERE`/`GROUP BY`/`ORDER BY`/`LIMIT`.
- * If the existing SQL is empty or has no `FROM` clause, falls back to `buildJoinedSelectSql`.
+ * Reconciles explicit FROM aliases and rewrites table-qualified references when introducing
+ * a new alias so injected ON clauses always resolve cleanly.
  */
 export function injectJoinsIntoSql(
   existingSql: string,
@@ -758,41 +847,29 @@ export function injectJoinsIntoSql(
   steps: readonly JoinStep[]
 ): string {
   if (steps.length === 0) return existingSql;
-  if (!existingSql.trim()) {
-    return buildJoinedSelectSql(baseTable, steps);
-  }
-
-  const masked = maskSqlLiteralsAndComments(existingSql);
-  const hits = scanTopLevelKeywords(masked);
-  const fromHit = hits.find((h) => h.keyword === 'FROM');
-  if (!fromHit) {
-    return buildJoinedSelectSql(baseTable, steps);
-  }
+  if (!existingSql.trim()) return buildJoinedSelectSql(baseTable, steps);
 
   let sql = existingSql;
-  let workingMasked = masked;
-  let workingHits = hits;
+  let workingMasked = maskSqlLiteralsAndComments(sql);
+  let workingHits = scanTopLevelKeywords(workingMasked);
+  const fromHit = workingHits.find((h) => h.keyword === 'FROM');
+  if (!fromHit) return buildJoinedSelectSql(baseTable, steps);
 
-  // If FROM references `baseTable.objectName` without an alias, append `baseTable.alias` so ON clauses resolve cleanly.
-  const afterFrom = workingMasked.slice(fromHit.end);
-  const baseTableMatch = /^(\s+)("(?:[^"]+)"|[A-Za-z_][\w$]*)(?:\s+(?:AS\s+)?("(?:[^"]+)"|[A-Za-z_][\w$]*))?/i.exec(
-    afterFrom
-  );
-  if (baseTableMatch) {
-    const rawTable = baseTableMatch[2].replace(/^"|"$/g, '');
-    const maybeAlias = baseTableMatch[3]?.replace(/^"|"$/g, '');
-    const hasExplicitAlias =
-      Boolean(maybeAlias) &&
-      !POST_JOIN_CLAUSE_KEYWORDS.has(maybeAlias!.toUpperCase()) &&
-      !/^(?:INNER|LEFT|RIGHT|FULL|OUTER|CROSS|NATURAL|JOIN|ON|USING)$/i.test(maybeAlias!);
-    if (
-      rawTable.toLowerCase() === baseTable.objectName.toLowerCase() &&
-      !hasExplicitAlias &&
-      baseTable.alias.toLowerCase() !== baseTable.objectName.toLowerCase()
-    ) {
-      const insertAliasPos = fromHit.end + baseTableMatch[1].length + baseTableMatch[2].length;
+  let effectiveSteps = steps;
+  const parsedFrom = parseFromBaseClause(workingMasked, fromHit.end);
+  if (parsedFrom && parsedFrom.tableName.toLowerCase() === baseTable.objectName.toLowerCase()) {
+    if (parsedFrom.explicitAlias) {
+      if (parsedFrom.explicitAlias.toLowerCase() !== baseTable.alias.toLowerCase()) {
+        const targetAlias = parsedFrom.explicitAlias;
+        effectiveSteps = steps.map((s) =>
+          s.leftAlias.toLowerCase() === baseTable.alias.toLowerCase() ? { ...s, leftAlias: targetAlias } : s
+        );
+      }
+    } else if (baseTable.alias.toLowerCase() !== baseTable.objectName.toLowerCase()) {
       const safeAlias = formatSafeSqlIdentifier(baseTable.alias);
-      sql = `${sql.slice(0, insertAliasPos)} ${safeAlias}${sql.slice(insertAliasPos)}`;
+      sql = `${sql.slice(0, parsedFrom.tableEndPos)} ${safeAlias}${sql.slice(parsedFrom.tableEndPos)}`;
+      workingMasked = maskSqlLiteralsAndComments(sql);
+      sql = rewriteTableQualifierOutsideLiterals(sql, workingMasked, baseTable.objectName, safeAlias);
       workingMasked = maskSqlLiteralsAndComments(sql);
       workingHits = scanTopLevelKeywords(workingMasked);
     }
@@ -802,18 +879,13 @@ export function injectJoinsIntoSql(
   const firstPostJoin = workingHits.find(
     (h) => updatedFrom && h.start > updatedFrom.end && POST_JOIN_CLAUSE_KEYWORDS.has(h.keyword)
   );
+  const joinBlock = effectiveSteps.map(formatJoinClause).join('\n');
 
-  const joinBlock = steps.map(formatJoinClause).join('\n');
-
-  if (!firstPostJoin) {
-    return `${sql.trimEnd()}\n${joinBlock}`;
-  }
+  if (!firstPostJoin) return `${sql.trimEnd()}\n${joinBlock}`;
 
   const before = sql.slice(0, firstPostJoin.start).trimEnd();
   const after = sql.slice(firstPostJoin.start).trimStart();
-  if (firstPostJoin.keyword === ';') {
-    return `${before}\n${joinBlock};`;
-  }
+  if (firstPostJoin.keyword === ';') return `${before}\n${joinBlock};`;
   return `${before}\n${joinBlock}\n${after}`;
 }
 

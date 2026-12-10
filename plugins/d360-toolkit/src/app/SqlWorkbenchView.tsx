@@ -14,7 +14,7 @@ import {
   type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
-import { SEARCH_DEBOUNCE_MS, type SearchMatchSummary } from './payload-search.tsx';
+import type { SearchMatchSummary } from './payload-search.tsx';
 import { ResizeHandle } from './ResizeHandle.tsx';
 import { SearchInput } from './SearchInput.tsx';
 import { SqlEditor } from './SqlEditor.tsx';
@@ -45,6 +45,7 @@ import {
 import { useCrossSpaceQueryLoad } from './useCrossSpaceQueryLoad.ts';
 import { useLinkedSavedQuery } from './useLinkedSavedQuery.ts';
 import { useSqlPageSize } from './useSqlPageSize.ts';
+import { useSqlResultsSearch } from './useSqlResultsSearch.ts';
 
 export interface SqlWorkbenchViewProps {
   projectId: string;
@@ -87,7 +88,6 @@ const DEFAULT_DRAWER_WIDTH = 300;
 const DEFAULT_JOIN_DRAWER_WIDTH = 400;
 const MIN_DRAWER_WIDTH = 220;
 const MAX_DRAWER_WIDTH = 640;
-const EMPTY_RESULTS_MATCH_SUMMARY: SearchMatchSummary = { totalMatches: 0, truncated: false };
 const SKELETON_ROW_WIDTHS = ['78%', '64%', '86%', '70%', '58%', '82%'] as const;
 
 function triggerTextDownload(filename: string, content: string, mime: string): void {
@@ -388,67 +388,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const resultPageSize = activeTabExec?.pageSize ?? UI_SQL_PAGE_SIZE;
   const displayedPageSize = canPaginateResult ? resultPageSize : pageSize;
 
-  // Query output search state (debounced highlight + scroll-to-first-match + prev/next stepping)
-  const [resultsSearch, setResultsSearch] = useState('');
-  const [debouncedResultsSearch, setDebouncedResultsSearch] = useState('');
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
-  const [resultsMatchSummary, setResultsMatchSummary] = useState<SearchMatchSummary>(EMPTY_RESULTS_MATCH_SUMMARY);
-  const resultsSearchInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (resultsSearch.trim() === '') {
-      setDebouncedResultsSearch('');
-      return;
-    }
-    const timer = setTimeout(() => setDebouncedResultsSearch(resultsSearch), SEARCH_DEBOUNCE_MS);
-    return () => clearTimeout(timer);
-  }, [resultsSearch]);
-
-  useEffect(() => {
-    setResultsSearch('');
-    setDebouncedResultsSearch('');
-    setActiveMatchIndex(0);
-    setResultsMatchSummary(EMPTY_RESULTS_MATCH_SUMMARY);
-  }, [activeTab?.id]);
-
-  useEffect(() => {
-    setActiveMatchIndex(0);
-  }, [debouncedResultsSearch, result]);
-
-  useEffect(() => {
-    if (resultsMatchSummary.totalMatches === 0) {
-      setActiveMatchIndex(0);
-    } else {
-      setActiveMatchIndex((prev) => Math.min(prev, resultsMatchSummary.totalMatches - 1));
-    }
-  }, [resultsMatchSummary.totalMatches]);
-
-  const stepResultMatch = useCallback(
-    (delta: 1 | -1) => {
-      if (resultsMatchSummary.totalMatches === 0) return;
-      setActiveMatchIndex((prev) => (prev + delta + resultsMatchSummary.totalMatches) % resultsMatchSummary.totalMatches);
-    },
-    [resultsMatchSummary.totalMatches]
-  );
-
-  const handleResultsSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== 'Enter') return;
-    e.preventDefault();
-    if (debouncedResultsSearch !== resultsSearch) {
-      setDebouncedResultsSearch(resultsSearch);
-      setActiveMatchIndex(0);
-      return;
-    }
-    stepResultMatch(e.shiftKey ? -1 : 1);
-  };
-
-  const handleResultsPaneKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && result && !result.error && result.columns.length > 0) {
-      e.preventDefault();
-      resultsSearchInputRef.current?.focus();
-      resultsSearchInputRef.current?.select();
-    }
-  };
+  const resultsSearchCtrl = useSqlResultsSearch({ activeTabId: activeTab?.id, result });
 
   const runningTabIds = useMemo(() => {
     const ids = new Set<string>();
@@ -669,6 +609,20 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     }
   };
 
+  const closeDrawer = () => {
+    setPendingJoinTarget(null);
+    setDrawer('none');
+  };
+
+  const toggleDrawer = (target: Exclude<SqlWorkbenchDrawerMode, 'none'>) => {
+    if (drawer === target) {
+      closeDrawer();
+    } else {
+      if (drawer === 'join') setPendingJoinTarget(null);
+      setDrawer(target);
+    }
+  };
+
   const handleJoinObjectFromSchema = (objectName: string) => {
     setDrawer('join');
     setPendingJoinTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, objectName }));
@@ -881,7 +835,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           onRenameTab={(tab, nextTitle) => void handleRenameTab(tab, nextTitle)}
           onCloseTab={(id) => void handleCloseTab(id)}
           onReorderTabs={(nextIds) => void handleReorderTabs(nextIds)}
-          onToggleDrawer={(target) => setDrawer(drawer === target ? 'none' : target)}
+          onToggleDrawer={toggleDrawer}
         />
 
         <div className="d360-split-vertical" ref={splitContainerRef}>
@@ -910,7 +864,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               onRun={() => void handleRunSql()}
               onCancel={() => void handleCancelSql()}
               joinDrawerOpen={drawer === 'join'}
-              onToggleJoinDrawer={() => setDrawer(drawer === 'join' ? 'none' : 'join')}
+              onToggleJoinDrawer={() => toggleDrawer('join')}
               onClearQuery={handleClearQuery}
               onSaveLinkedUpdates={() => {
                 if (linkedSavedQuery) void handleUpdateSavedQuery(linkedSavedQuery);
@@ -956,7 +910,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           <div
             className="d360-results-pane"
             data-testid="d360-results-pane"
-            onKeyDown={handleResultsPaneKeyDown}
+            onKeyDown={resultsSearchCtrl.handleResultsPaneKeyDown}
           >
             <SqlResultsBar
               result={result}
@@ -967,15 +921,15 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               submitting={submitting}
               paging={paging}
               exporting={exporting}
-              resultsSearch={resultsSearch}
-              searchActive={debouncedResultsSearch.trim().length > 0}
-              activeMatchIndex={activeMatchIndex}
-              matchSummary={resultsMatchSummary}
-              searchInputRef={resultsSearchInputRef}
-              onSearchChange={setResultsSearch}
-              onSearchKeyDown={handleResultsSearchKeyDown}
-              onPrevMatch={() => stepResultMatch(-1)}
-              onNextMatch={() => stepResultMatch(1)}
+              resultsSearch={resultsSearchCtrl.query}
+              searchActive={resultsSearchCtrl.searchActive}
+              activeMatchIndex={resultsSearchCtrl.activeMatchIndex}
+              matchSummary={resultsSearchCtrl.matchSummary}
+              searchInputRef={resultsSearchCtrl.inputRef}
+              onSearchChange={resultsSearchCtrl.setQuery}
+              onSearchKeyDown={resultsSearchCtrl.handleSearchKeyDown}
+              onPrevMatch={resultsSearchCtrl.stepPrev}
+              onNextMatch={resultsSearchCtrl.stepNext}
               onPageSizeChange={handlePageSizeChange}
               onPrevPage={() => void handlePage(Math.max(0, pageOffset - resultPageSize))}
               onNextPage={() => void handlePage(pageOffset + resultPageSize)}
@@ -985,9 +939,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
             <SqlResultsTable
               result={result}
-              searchQuery={debouncedResultsSearch}
-              activeMatchIndex={activeMatchIndex}
-              onMatchSummaryChange={setResultsMatchSummary}
+              searchQuery={resultsSearchCtrl.debouncedQuery}
+              activeMatchIndex={resultsSearchCtrl.activeMatchIndex}
+              onMatchSummaryChange={resultsSearchCtrl.setMatchSummary}
             />
           </div>
         </div>
@@ -1010,17 +964,19 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           />
           {drawer === 'join' ? (
             <SqlJoinBuilderDrawer
+              key={activeTab?.id ?? 'default'}
               width={joinDrawerWidth}
               orgKey={orgKey}
               dataspace={dataspace}
               catalog={visibleCatalog}
               currentSql={currentSql}
               pendingTarget={pendingJoinTarget}
+              onConsumePendingTarget={() => setPendingJoinTarget(null)}
               rpcCall={rpcCall}
               onDescribeObject={onDescribeObject}
               onInsertJoins={handleSqlChange}
               onReplaceQuery={handleReplaceWithGeneratedSql}
-              onClose={() => setDrawer('none')}
+              onClose={closeDrawer}
             />
           ) : (
             <SqlQueryDrawer
@@ -1258,14 +1214,79 @@ interface SqlResultsBarProps {
   onClearResults: () => void;
 }
 
+function SqlResultsSearchControls({
+  resultsSearch,
+  searchActive,
+  activeMatchIndex,
+  matchSummary,
+  searchInputRef,
+  onSearchChange,
+  onSearchKeyDown,
+  onPrevMatch,
+  onNextMatch
+}: Pick<
+  SqlResultsBarProps,
+  | 'resultsSearch'
+  | 'searchActive'
+  | 'activeMatchIndex'
+  | 'matchSummary'
+  | 'searchInputRef'
+  | 'onSearchChange'
+  | 'onSearchKeyDown'
+  | 'onPrevMatch'
+  | 'onNextMatch'
+>) {
+  const countLabel =
+    matchSummary.totalMatches === 0
+      ? '0 / 0'
+      : `${activeMatchIndex + 1} / ${matchSummary.totalMatches}${matchSummary.truncated ? '+' : ''}`;
+  return (
+    <div className="d360-search-nav" data-testid="d360-results-search">
+      <SearchInput
+        value={resultsSearch}
+        onChange={onSearchChange}
+        onKeyDown={onSearchKeyDown}
+        inputRef={searchInputRef}
+        placeholder="Search results..."
+        ariaLabel="Search query results"
+        clearAriaLabel="Clear results search"
+        style={{ width: 168 }}
+      />
+      {searchActive && (
+        <div className="d360-search-nav-controls" data-testid="d360-results-search-nav">
+          <span className="d360-search-count" aria-live="polite" data-testid="d360-results-search-count">
+            {countLabel}
+          </span>
+          <button
+            type="button"
+            className="d360-pill d360-search-nav-btn"
+            disabled={matchSummary.totalMatches === 0}
+            aria-label="Previous match"
+            title="Previous match (Shift+Enter)"
+            onClick={onPrevMatch}
+          >
+            ↑
+          </button>
+          <button
+            type="button"
+            className="d360-pill d360-search-nav-btn"
+            disabled={matchSummary.totalMatches === 0}
+            aria-label="Next match"
+            title="Next match (Enter)"
+            onClick={onNextMatch}
+          >
+            ↓
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SqlResultsBar(props: SqlResultsBarProps) {
   const { result, canPaginate, pageOffset, pageSize, running, submitting, paging, exporting } = props;
   const exportDisabled = !result || exporting || result.status !== 'FINISHED';
   const hasSearchableTable = Boolean(result && !result.error && result.columns.length > 0);
-  const countLabel =
-    props.matchSummary.totalMatches === 0
-      ? '0 / 0'
-      : `${props.activeMatchIndex + 1} / ${props.matchSummary.totalMatches}${props.matchSummary.truncated ? '+' : ''}`;
   return (
     <div className="d360-results-bar">
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -1286,45 +1307,17 @@ function SqlResultsBar(props: SqlResultsBarProps) {
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         {hasSearchableTable && (
-          <div className="d360-search-nav" data-testid="d360-results-search">
-            <SearchInput
-              value={props.resultsSearch}
-              onChange={props.onSearchChange}
-              onKeyDown={props.onSearchKeyDown}
-              inputRef={props.searchInputRef}
-              placeholder="Search results..."
-              ariaLabel="Search query results"
-              clearAriaLabel="Clear results search"
-              style={{ width: 168 }}
-            />
-            {props.searchActive && (
-              <div className="d360-search-nav-controls" data-testid="d360-results-search-nav">
-                <span className="d360-search-count" aria-live="polite" data-testid="d360-results-search-count">
-                  {countLabel}
-                </span>
-                <button
-                  type="button"
-                  className="d360-pill d360-search-nav-btn"
-                  disabled={props.matchSummary.totalMatches === 0}
-                  aria-label="Previous match"
-                  title="Previous match (Shift+Enter)"
-                  onClick={props.onPrevMatch}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  className="d360-pill d360-search-nav-btn"
-                  disabled={props.matchSummary.totalMatches === 0}
-                  aria-label="Next match"
-                  title="Next match (Enter)"
-                  onClick={props.onNextMatch}
-                >
-                  ↓
-                </button>
-              </div>
-            )}
-          </div>
+          <SqlResultsSearchControls
+            resultsSearch={props.resultsSearch}
+            searchActive={props.searchActive}
+            activeMatchIndex={props.activeMatchIndex}
+            matchSummary={props.matchSummary}
+            searchInputRef={props.searchInputRef}
+            onSearchChange={props.onSearchChange}
+            onSearchKeyDown={props.onSearchKeyDown}
+            onPrevMatch={props.onPrevMatch}
+            onNextMatch={props.onNextMatch}
+          />
         )}
         <SqlResultsPagination
           canPaginate={canPaginate}

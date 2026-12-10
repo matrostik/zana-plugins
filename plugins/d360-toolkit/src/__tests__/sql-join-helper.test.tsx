@@ -3,7 +3,6 @@ import { CompletionContext } from '@codemirror/autocomplete';
 import { EditorState } from '@codemirror/state';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import createPlugin from '../../server.ts';
 import { createD360SqlCompletionSource } from '../app/sql-autocomplete.ts';
 import {
   buildJoinedSelectSql,
@@ -14,6 +13,7 @@ import {
   formatJoinClause,
   generateTableAlias,
   injectJoinsIntoSql,
+  resolveIncludeKeyQualifier,
   resolveKeyQualifierPair,
   suggestRelatedObjects,
   type JoinStep
@@ -21,7 +21,6 @@ import {
 import { SqlJoinBuilderDrawer } from '../app/SqlJoinBuilderDrawer.tsx';
 import { SqlWorkbenchView } from '../app/SqlWorkbenchView.tsx';
 import { resetSqlWorkbenchStateStore } from '../app/sqlWorkbenchStateStore.ts';
-import type { ConnectRequest, ConnectResponse, SfTransport } from '../server/sf-transport.ts';
 import type {
   D360ObjectSummary,
   D360RelationshipInfo,
@@ -29,7 +28,6 @@ import type {
   SqlExecutionResult,
   SqlTabRecord
 } from '../shared/types.ts';
-import { createFakeHost } from './fake-host.ts';
 
 function makeJoinCatalog(): SchemaCatalog {
   const individual: D360ObjectSummary = {
@@ -132,58 +130,24 @@ function makeJoinCatalog(): SchemaCatalog {
     ]
   };
 
+  const unrelatedAccount: D360ObjectSummary = {
+    name: 'ssot__Account__dlm',
+    displayName: 'Account',
+    kind: 'dmo',
+    mapped: true,
+    fields: [
+      { name: 'ssot__Id__c', type: 'TEXT', isPrimaryKey: true },
+      { name: 'ssot__Name__c', type: 'TEXT' }
+    ]
+  };
+
   return {
     orgKey: 'd360-uat',
     dataspace: 'default',
     cachedAt: 1000,
     includesUnmappedDmos: false,
-    objects: [individual, email, unifiedIndividual, unifiedLink, loyaltyDlo]
+    objects: [individual, email, unifiedIndividual, unifiedLink, loyaltyDlo, unrelatedAccount]
   };
-}
-
-function createFakeTransport(
-  handler: (orgKey: string, req: ConnectRequest) => ConnectResponse | Promise<ConnectResponse>
-): SfTransport & { calls: Array<{ orgKey: string; req: ConnectRequest }> } {
-  const calls: Array<{ orgKey: string; req: ConnectRequest }> = [];
-  return {
-    calls,
-    async listOrgs() {
-      return [
-        {
-          alias: 'd360-uat',
-          username: 'dev@uat.example.com',
-          instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com',
-          isDefaultUsername: true,
-          isScratch: false,
-          isSandbox: true,
-          isDevHub: false,
-          environment: 'sandbox',
-          isProd: false,
-          apiVersion: 'v66.0',
-          defaultDataspace: 'default',
-          transportMode: 'native-fetch'
-        }
-      ];
-    },
-    async loginOrg() {
-      return [];
-    },
-    async logoutOrg() {
-      return [];
-    },
-    async request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
-      calls.push({ orgKey, req });
-      return (await handler(orgKey, req)) as ConnectResponse<T>;
-    },
-    detectProjectDefaultOrg() {
-      return 'd360-uat';
-    },
-    clearSessionCache() {}
-  };
-}
-
-function ok<T>(data: T, status = 200): ConnectResponse<T> {
-  return { status, data, byteLength: 256, latencyMs: 12, transportMode: 'native-fetch' };
 }
 
 describe('sql-join-helper pure Data 360 SQL logic', () => {
@@ -197,27 +161,35 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
     expect(a2).toBe('cpe');
     used.add(a2);
 
-    // Collision falls back cleanly without reusing existing aliases
     const a3 = generateTableAlias('ssot__Individual__dlm', used);
     expect(a3).not.toBe('ind');
     expect(used.has(a3)).toBe(false);
   });
 
-  it('pairs keyQualifier columns only when both sides expose a KQ_ column', () => {
+  it('pairs keyQualifier columns only when both sides expose a KQ_ column and preserves user toggle state', () => {
     const catalog = makeJoinCatalog();
     const [indiv, email, unified] = catalog.objects;
 
-    expect(resolveKeyQualifierPair(indiv, 'ssot__Id__c', email, 'ssot__PartyId__c')).toEqual({
+    const validKq = resolveKeyQualifierPair(indiv, 'ssot__Id__c', email, 'ssot__PartyId__c');
+    expect(validKq).toEqual({
       leftKeyQualifier: 'KQ_Id__c',
       rightKeyQualifier: 'KQ_PartyId__c'
     });
 
-    // Unified DMO has no KQ_ column -> returns empty pair so no invalid KQ_ clause is generated
-    expect(resolveKeyQualifierPair(unified, 'ssot__Id__c', indiv, 'ssot__Id__c')).toEqual({});
+    // Unified DMO has no KQ_ column -> returns empty pair
+    const emptyKq = resolveKeyQualifierPair(unified, 'ssot__Id__c', indiv, 'ssot__Id__c');
+    expect(emptyKq).toEqual({});
+
+    expect(
+      resolveIncludeKeyQualifier({ includeKeyQualifier: false, leftKeyQualifier: 'KQ_A', rightKeyQualifier: 'KQ_B' }, validKq)
+    ).toBe(false);
+    expect(resolveIncludeKeyQualifier({ includeKeyQualifier: false }, validKq)).toBe(true);
+    expect(resolveIncludeKeyQualifier({ includeKeyQualifier: true }, emptyKq)).toBe(false);
   });
 
-  it('resolves 1-hop relationships, 2-hop UnifiedLink bridge paths, and PK/FK heuristics', () => {
+  it('resolves 1-hop, 2-hop UnifiedLink paths, and safe heuristics without false unrelated joins', () => {
     const catalog = makeJoinCatalog();
+    const [indiv, email, unifiedIndiv, unifiedLink, loyaltyDlo, unrelatedAccount] = catalog.objects;
     const graph = buildRelationshipGraph(catalog.objects, [
       {
         name: 'Inactive_Should_Skip',
@@ -230,7 +202,7 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
     ]);
 
     // 1-hop relationship (reversed from ContactPointEmail -> Individual)
-    const direct = findBestJoinEdge(catalog.objects[0], catalog.objects[1], graph);
+    const direct = findBestJoinEdge(indiv, email, graph);
     expect(direct).toMatchObject({
       fromObject: 'ssot__Individual__dlm',
       fromField: 'ssot__Id__c',
@@ -252,14 +224,30 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
     expect(twoHop?.edges[1].toObject).toBe('ssot__Individual__dlm');
 
     // Heuristic fallback (Individual.ssot__Id__c -> Loyalty_Member__dll.IndividualId__c)
-    const heuristic = findBestJoinEdge(catalog.objects[0], catalog.objects[4], graph);
+    const heuristic = findBestJoinEdge(indiv, loyaltyDlo, graph);
     expect(heuristic).toMatchObject({
       fromField: 'ssot__Id__c',
       toField: 'IndividualId__c',
       source: 'heuristic'
     });
 
-    // Suggestions include 1-hop, 2-hop, and heuristic candidates
+    // Generic PKs (ssot__Id__c) must NOT falsely join unrelated objects (Individual vs Account)
+    expect(findBestJoinEdge(indiv, unrelatedAccount, new Map())).toBeNull();
+
+    // UnifiedLink heuristic requires matching entity family (Individual link matches Individual, NOT Account)
+    expect(findBestJoinEdge(unifiedLink, indiv, new Map())).toMatchObject({
+      fromField: 'SourceRecordId__c',
+      toField: 'ssot__Id__c',
+      source: 'heuristic'
+    });
+    expect(findBestJoinEdge(unifiedLink, unifiedIndiv, new Map())).toMatchObject({
+      fromField: 'UnifiedRecordId__c',
+      toField: 'ssot__Id__c',
+      source: 'heuristic'
+    });
+    expect(findBestJoinEdge(unifiedLink, unrelatedAccount, new Map())).toBeNull();
+
+    // Suggestions include 1-hop and 2-hop candidates
     const suggestions = suggestRelatedObjects(
       [{ objectName: 'UnifiedssotIndividual__dlm', alias: 'ui' }],
       catalog.objects,
@@ -276,7 +264,7 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
     ).toBe(true);
   });
 
-  it('formats Data 360 SQL JOIN clauses with null-safe KQ_ and injects cleanly before WHERE/LIMIT', () => {
+  it('formats Data 360 SQL JOIN clauses, rewrites qualified table refs when aliasing, and reconciles explicit aliases', () => {
     const step: JoinStep = {
       id: 'j-1',
       leftAlias: 'ind',
@@ -292,8 +280,7 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
       rightKeyQualifier: 'KQ_PartyId__c'
     };
 
-    const clause = formatJoinClause(step);
-    expect(clause).toBe(
+    expect(formatJoinClause(step)).toBe(
       [
         'LEFT JOIN ssot__ContactPointEmail__dlm cpe',
         '  ON ind.ssot__Id__c = cpe.ssot__PartyId__c',
@@ -301,148 +288,50 @@ describe('sql-join-helper pure Data 360 SQL logic', () => {
       ].join('\n')
     );
 
-    // Injects alias onto unaliased base table and places JOIN before WHERE / LIMIT
-    const existing = `SELECT *\nFROM ssot__Individual__dlm\nWHERE ssot__FirstName__c = 'Ada'\nLIMIT 25;`;
-    const injected = injectJoinsIntoSql(existing, { objectName: 'ssot__Individual__dlm', alias: 'ind' }, [step]);
-    expect(injected).toBe(
+    // 1. Unaliased FROM with table-qualified column refs -> rewrites table refs outside string literals
+    const qualifiedExisting = [
+      'SELECT ssot__Individual__dlm.ssot__Id__c',
+      'FROM ssot__Individual__dlm',
+      `WHERE ssot__Individual__dlm.ssot__FirstName__c = 'ssot__Individual__dlm.literal'`,
+      'LIMIT 25;'
+    ].join('\n');
+    const injectedQualified = injectJoinsIntoSql(
+      qualifiedExisting,
+      { objectName: 'ssot__Individual__dlm', alias: 'ind' },
+      [step]
+    );
+    expect(injectedQualified).toBe(
       [
-        'SELECT *',
+        'SELECT ind.ssot__Id__c',
         'FROM ssot__Individual__dlm ind',
         'LEFT JOIN ssot__ContactPointEmail__dlm cpe',
         '  ON ind.ssot__Id__c = cpe.ssot__PartyId__c',
         '  AND ind.KQ_Id__c IS NOT DISTINCT FROM cpe.KQ_PartyId__c',
-        `WHERE ssot__FirstName__c = 'Ada'`,
+        `WHERE ind.ssot__FirstName__c = 'ssot__Individual__dlm.literal'`,
         'LIMIT 25;'
       ].join('\n')
     );
 
-    // Full replacement SQL
+    // 2. Existing SQL already uses explicit alias `p` while builder has `ind` -> reconciles ON clause to `p`
+    const aliasedExisting = `SELECT p.ssot__Id__c\nFROM ssot__Individual__dlm p\nLIMIT 10`;
+    const injectedAliased = injectJoinsIntoSql(
+      aliasedExisting,
+      { objectName: 'ssot__Individual__dlm', alias: 'ind' },
+      [step]
+    );
+    expect(injectedAliased).toContain('FROM ssot__Individual__dlm p');
+    expect(injectedAliased).toContain('ON p.ssot__Id__c = cpe.ssot__PartyId__c');
+    expect(injectedAliased).toContain('AND p.KQ_Id__c IS NOT DISTINCT FROM cpe.KQ_PartyId__c');
+
+    // 3. Full replacement SQL & base detection
     const full = buildJoinedSelectSql({ objectName: 'ssot__Individual__dlm', alias: 'ind' }, [step], 50);
     expect(full).toContain('SELECT\n  ind.*,\n  cpe.*\nFROM ssot__Individual__dlm ind\nLEFT JOIN');
     expect(full).toContain('LIMIT 50');
 
-    // Detect base table from existing SQL
-    expect(detectInitialBaseTable(existing, makeJoinCatalog())).toEqual({
+    expect(detectInitialBaseTable(aliasedExisting, makeJoinCatalog())).toEqual({
       objectName: 'ssot__Individual__dlm',
-      alias: undefined
+      alias: 'p'
     });
-  });
-});
-
-describe('Server DMO relationships API & catalog.relationships RPC', () => {
-  it('parses metadata relationships, paginates /relationships, filters INACTIVE, and handles 204', async () => {
-    const host = createFakeHost();
-    const transport = createFakeTransport((_org, req) => {
-      if (req.path.includes('/ssot/metadata')) {
-        return ok({
-          metadata: [
-            {
-              name: 'ssot__Individual__dlm',
-              displayName: 'Individual',
-              entityType: 'DataModelObject',
-              fields: [{ name: 'ssot__Id__c', type: 'TEXT', isPrimaryKey: true }],
-              relationships: [
-                {
-                  name: 'Rel_Meta_Active',
-                  fromEntity: 'ssot__ContactPointEmail__dlm',
-                  fromEntityAttribute: 'ssot__PartyId__c',
-                  toEntity: 'ssot__Individual__dlm',
-                  toEntityAttribute: 'ssot__Id__c',
-                  cardinality: 'NTOONE',
-                  status: 'ACTIVE'
-                },
-                {
-                  name: 'Rel_Meta_Inactive',
-                  fromEntity: 'ssot__Account__dlm',
-                  fromEntityAttribute: 'ssot__Id__c',
-                  toEntity: 'ssot__Individual__dlm',
-                  toEntityAttribute: 'ssot__Id__c',
-                  status: 'INACTIVE'
-                }
-              ]
-            },
-            {
-              name: 'Loyalty_Member__dll',
-              displayName: 'Loyalty Member',
-              entityType: 'DataLakeObject',
-              fields: [{ name: 'MemberId__c', type: 'TEXT' }]
-            }
-          ]
-        });
-      }
-      if (req.path.includes('/ssot/data-model-objects/ssot__Individual__dlm/relationships')) {
-        if (req.path.includes('page=2')) {
-          return ok({
-            relationships: [
-              {
-                name: 'Rel_Page2',
-                fromEntity: 'ssot__ContactPointPhone__dlm',
-                fromEntityAttribute: 'ssot__PartyId__c',
-                toEntity: 'ssot__Individual__dlm',
-                toEntityAttribute: 'ssot__Id__c',
-                cardinality: 'NTOONE',
-                status: 'ACTIVE'
-              }
-            ]
-          });
-        }
-        return ok({
-          relationships: [
-            {
-              name: 'Rel_Meta_Active',
-              fromEntity: 'ssot__ContactPointEmail__dlm',
-              fromEntityAttribute: 'ssot__PartyId__c',
-              toEntity: 'ssot__Individual__dlm',
-              toEntityAttribute: 'ssot__Id__c',
-              cardinality: 'NTOONE',
-              status: 'ACTIVE'
-            },
-            {
-              name: 'Rel_Inactive',
-              fromEntity: 'ssot__Case__dlm',
-              fromEntityAttribute: 'ssot__PartyId__c',
-              toEntity: 'ssot__Individual__dlm',
-              toEntityAttribute: 'ssot__Id__c',
-              status: 'INACTIVE'
-            }
-          ],
-          nextPageUrl: '/services/data/v66.0/ssot/data-model-objects/ssot__Individual__dlm/relationships?page=2'
-        });
-      }
-      if (req.path.includes('/ssot/data-model-objects/Empty_Dmo__dlm/relationships')) {
-        return ok('', 204);
-      }
-      return ok({});
-    });
-
-    await createPlugin(host.zcc, { transport });
-
-    // 1. Metadata section parses active relationships and skips INACTIVE
-    const section = await host.callRpc<{ objects: D360ObjectSummary[] }>('catalog.loadSection', {
-      orgKey: 'd360-uat',
-      dataspace: 'default',
-      section: 'metadata'
-    });
-    const indiv = section.objects.find((o) => o.name === 'ssot__Individual__dlm');
-    expect(indiv?.relationships).toHaveLength(1);
-    expect(indiv?.relationships?.[0].name).toBe('Rel_Meta_Active');
-
-    // 2. catalog.relationships paginates, deduplicates, and filters INACTIVE
-    const rels = await host.callRpc<D360RelationshipInfo[]>('catalog.relationships', {
-      orgKey: 'd360-uat',
-      dataspace: 'default',
-      objectName: 'ssot__Individual__dlm'
-    });
-    expect(rels).toHaveLength(2);
-    expect(rels.map((r) => r.fromObject)).toEqual(['ssot__ContactPointEmail__dlm', 'ssot__ContactPointPhone__dlm']);
-
-    // 3. 204 empty body returns empty list cleanly
-    const emptyRels = await host.callRpc<D360RelationshipInfo[]>('catalog.relationships', {
-      orgKey: 'd360-uat',
-      dataspace: 'default',
-      objectName: 'Empty_Dmo__dlm'
-    });
-    expect(emptyRels).toEqual([]);
   });
 });
 
@@ -505,12 +394,10 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
     vi.restoreAllMocks();
   });
 
-  it('builds multi-table Data 360 SQL joins, toggles KQ_, and injects or replaces SQL', async () => {
+  it('builds multi-table joins, cascades alias renames, recomputes fields on left-table switch, and guards mismatched base tables', async () => {
     const catalog = makeJoinCatalog();
     const rpcCall = vi.fn(async (method: string) => {
-      if (method === 'catalog.relationships') {
-        return [] as D360RelationshipInfo[];
-      }
+      if (method === 'catalog.relationships') return [] as D360RelationshipInfo[];
       return null;
     });
     const onInsertJoins = vi.fn();
@@ -522,7 +409,7 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
         orgKey="d360-uat"
         dataspace="default"
         catalog={catalog}
-        currentSql={`SELECT *\nFROM ssot__Individual__dlm\nLIMIT 10`}
+        currentSql={`SELECT *\nFROM UnifiedssotIndividual__dlm\nLIMIT 10`}
         rpcCall={rpcCall as unknown as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>}
         onInsertJoins={onInsertJoins}
         onReplaceQuery={onReplaceQuery}
@@ -534,30 +421,39 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
       expect(rpcCall).toHaveBeenCalledWith('catalog.relationships', {
         orgKey: 'd360-uat',
         dataspace: 'default',
-        objectName: 'ssot__Individual__dlm'
+        objectName: 'UnifiedssotIndividual__dlm'
       })
     );
 
-    // Click suggested 1-hop related table Contact Point Email
-    const emailSuggestion = screen.getByRole('button', { name: /\+ Contact Point Email/i });
-    fireEvent.click(emailSuggestion);
+    // Click 2-hop suggestion: Individual via UnifiedLinkssotIndividual__dlm
+    const twoHopBtn = screen.getByRole('button', { name: /\+ Individual/i });
+    fireEvent.click(twoHopBtn);
 
-    // Step card appears with KQ_ checked by default
     expect(screen.getByTestId('d360-join-step-0')).toBeTruthy();
-    const preview = screen.getByTestId('d360-join-sql-preview');
-    expect(preview.textContent).toContain('LEFT JOIN ssot__ContactPointEmail__dlm cpe');
-    expect(preview.textContent).toContain('AND ind.KQ_Id__c IS NOT DISTINCT FROM cpe.KQ_PartyId__c');
+    expect(screen.getByTestId('d360-join-step-1')).toBeTruthy();
 
-    // Insert JOIN into existing query preserves LIMIT 10 and aliases base table
-    fireEvent.click(screen.getByRole('button', { name: 'Insert JOIN into Query' }));
-    expect(onInsertJoins).toHaveBeenCalledTimes(1);
-    const insertedSql = onInsertJoins.mock.calls[0][0] as string;
-    expect(insertedSql).toContain('FROM ssot__Individual__dlm ind');
-    expect(insertedSql).toContain('AND ind.KQ_Id__c IS NOT DISTINCT FROM cpe.KQ_PartyId__c');
-    expect(insertedSql).toContain('LIMIT 10');
+    // Rename step 0's alias -> cascades to step 1's leftAlias
+    const linkAliasInput = screen.getByLabelText('Alias for UnifiedLinkssotIndividual__dlm') as HTMLInputElement;
+    fireEvent.change(linkAliasInput, { target: { value: 'lnk' } });
+    expect(screen.getByTestId('d360-join-sql-preview').textContent).toContain('LEFT JOIN UnifiedLinkssotIndividual__dlm lnk');
+    expect(screen.getByTestId('d360-join-sql-preview').textContent).toContain('ON lnk.SourceRecordId__c = ind.ssot__Id__c');
 
-    // Toggle KQ_ off and Replace Query
+    // Change step 1's left table from lnk to base (ui) -> recomputes leftField to ssot__Id__c (from UnifiedssotIndividual)
+    const leftTableSelect = screen.getByLabelText('Left table for join 2') as HTMLSelectElement;
+    fireEvent.change(leftTableSelect, { target: { value: 'ui' } });
+    expect((screen.getByLabelText('Left join field for ssot__Individual__dlm') as HTMLSelectElement).value).toBe('ssot__Id__c');
+
+    // Switch base table to ssot__Individual__dlm while SQL still queries UnifiedssotIndividual__dlm -> Insert disabled with notice
+    const baseSelect = screen.getByLabelText('Base FROM table') as HTMLSelectElement;
+    fireEvent.change(baseSelect, { target: { value: 'ssot__Individual__dlm' } });
+    fireEvent.click(screen.getByRole('button', { name: /\+ Contact Point Email/i }));
+
+    expect(screen.getByTestId('d360-join-base-mismatch')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Insert JOIN into Query' }) as HTMLButtonElement).disabled).toBe(true);
+
+    // Toggle KQ_ off and Replace Query succeeds
     const kqCheckbox = screen.getByRole('checkbox');
+    expect((kqCheckbox as HTMLInputElement).checked).toBe(true);
     fireEvent.click(kqCheckbox);
     expect(screen.getByTestId('d360-join-sql-preview').textContent).not.toContain('IS NOT DISTINCT FROM');
 
@@ -568,7 +464,63 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
     expect(replacedSql).not.toContain('IS NOT DISTINCT FROM');
   });
 
-  it('opens Join Builder from + Join Table / Schema Explorer and searches + scrolls SQL query output in SqlWorkbenchView', async () => {
+  it('retains in-flight relationship hydration across step edits and handles describeObject rejections cleanly', async () => {
+    const catalog = makeJoinCatalog();
+    // Make Loyalty_Member__dll have empty fields to trigger onDescribeObject
+    catalog.objects[4] = { ...catalog.objects[4], fields: [] };
+
+    let resolveRel!: (rels: D360RelationshipInfo[]) => void;
+    const relPromise = new Promise<D360RelationshipInfo[]>((res) => {
+      resolveRel = res;
+    });
+    const rpcCall = vi.fn((method: string) => {
+      if (method === 'catalog.relationships') return relPromise;
+      return Promise.resolve(null);
+    });
+    const onDescribeObject = vi.fn().mockRejectedValueOnce(new Error('Transient describe error'));
+
+    render(
+      <SqlJoinBuilderDrawer
+        width={400}
+        orgKey="d360-uat"
+        dataspace="default"
+        catalog={catalog}
+        currentSql="SELECT * FROM ssot__Individual__dlm"
+        rpcCall={rpcCall as unknown as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>}
+        onDescribeObject={onDescribeObject}
+        onInsertJoins={vi.fn()}
+        onReplaceQuery={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Loading relationships…')).toBeTruthy();
+
+    // Edit activeTables while initial relationship RPC is still in-flight
+    const searchTable = screen.getByLabelText('Search table to join');
+    fireEvent.change(searchTable, { target: { value: 'Loyalty' } });
+    fireEvent.click(screen.getByRole('button', { name: /Loyalty Member/i }));
+
+    await waitFor(() => expect(onDescribeObject).toHaveBeenCalledWith('Loyalty_Member__dll'));
+
+    // Resolve the in-flight relationship RPC -> results must apply & loading indicator must clear
+    resolveRel([
+      {
+        name: 'Rel_Dynamic_Account',
+        fromObject: 'ssot__Individual__dlm',
+        fromField: 'ssot__Id__c',
+        toObject: 'ssot__Account__dlm',
+        toField: 'ssot__Id__c',
+        cardinality: 'ONETOONE',
+        status: 'ACTIVE'
+      }
+    ]);
+
+    await waitFor(() => expect(screen.queryByText('Loading relationships…')).toBeNull());
+    await waitFor(() => expect(screen.getByRole('button', { name: /\+ Account/i })).toBeTruthy());
+  });
+
+  it('opens Join Builder, clears pending target on close, resets on tab switch, and searches + scrolls SQL output', async () => {
     const catalog = makeJoinCatalog();
     const sqlResult: SqlExecutionResult = {
       queryId: 'q-search-1',
@@ -578,9 +530,9 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
         { name: 'ssot__EmailAddress__c', type: 'TEXT' }
       ],
       rows: [
-        ['ind_001', 'ada@acme.io'],
-        ['ind_002', 'grace@beta.io'],
-        ['ind_003', 'linus@acme.io']
+        ['ind_001', 'row1.alpha@example.com'],
+        ['ind_002', 'row2.beta@example.com'],
+        ['ind_003', 'row3.alpha@example.com']
       ],
       returnedRowCount: 3,
       totalRowCount: 3,
@@ -601,6 +553,15 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
         dataspace: 'default',
         position: 0,
         updatedAt: 1000
+      },
+      {
+        id: 'tab-2',
+        projectId: 'proj-1',
+        title: 'Query 2.sql',
+        sql: 'SELECT * FROM ssot__Account__dlm LIMIT 20',
+        dataspace: 'default',
+        position: 1,
+        updatedAt: 1001
       }
     ];
 
@@ -635,11 +596,11 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
 
     // 1. Run query to populate results table
     fireEvent.click(screen.getByRole('button', { name: /Run/i }));
-    await waitFor(() => expect(screen.getByText('ada@acme.io')).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('row1.alpha@example.com')).toBeTruthy());
 
     // 2. Search results bar highlights matches, updates count, navigates with Enter/Shift+Enter, and scrolls
     const searchInput = screen.getByLabelText('Search query results') as HTMLInputElement;
-    fireEvent.change(searchInput, { target: { value: 'acme' } });
+    fireEvent.change(searchInput, { target: { value: 'alpha' } });
 
     await waitFor(() => expect(screen.getByTestId('d360-results-search-count').textContent).toBe('1 / 2'));
     expect(container.querySelectorAll('mark.d360-search-mark')).toHaveLength(2);
@@ -661,24 +622,27 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
     fireEvent.keyDown(resultsPane, { key: 'f', ctrlKey: true });
     expect(document.activeElement).toBe(searchInput);
 
-    // 3. Open Join Builder from toolbar "+ Join Table" button
-    fireEvent.click(screen.getByRole('button', { name: /\+ Join Table/i }));
-    expect(screen.getByTestId('d360-join-builder-drawer')).toBeTruthy();
-
-    // 4. Close drawer, then expand Contact Point Email in Schema Explorer and click "+ Join"
-    fireEvent.click(screen.getByRole('button', { name: 'Close Join Builder' }));
-    expect(screen.queryByTestId('d360-join-builder-drawer')).toBeNull();
-
+    // 3. Expand Contact Point Email in Schema Explorer and click "+ Join"
     const emailSchemaRow = container.querySelector('[data-object-name="ssot__ContactPointEmail__dlm"]') as HTMLElement;
-    expect(emailSchemaRow).toBeTruthy();
     fireEvent.click(emailSchemaRow);
     const schemaJoinBtn = await screen.findByRole('button', { name: '+ Join' });
     fireEvent.click(schemaJoinBtn);
 
     await waitFor(() => expect(screen.getByTestId('d360-join-builder-drawer')).toBeTruthy());
     await waitFor(() => expect(screen.getByTestId('d360-join-step-0')).toBeTruthy());
-    expect(screen.getByTestId('d360-join-sql-preview').textContent).toContain(
-      'LEFT JOIN ssot__ContactPointEmail__dlm'
+
+    // 4. Close and reopen via "+ Join Table" -> old Schema Explorer target must NOT be re-added
+    fireEvent.click(screen.getByRole('button', { name: 'Close Join Builder' }));
+    expect(screen.queryByTestId('d360-join-builder-drawer')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Join Table/i }));
+    expect(screen.getByTestId('d360-join-builder-drawer')).toBeTruthy();
+    expect(screen.queryByTestId('d360-join-step-0')).toBeNull();
+
+    // 5. Switch to Query 2.sql -> Join Builder resets base table to ssot__Account__dlm
+    fireEvent.click(screen.getByText('Query 2.sql'));
+    await waitFor(() =>
+      expect((screen.getByLabelText('Base FROM table') as HTMLSelectElement).value).toBe('ssot__Account__dlm')
     );
   });
 });

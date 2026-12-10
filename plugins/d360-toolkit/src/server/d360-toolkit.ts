@@ -2011,7 +2011,7 @@ export class D360Toolkit {
         onPage: (data) => {
           const batch = parseDmoRelationshipsResponse(data);
           collected.push(...batch);
-          return batch.length > 0;
+          return true;
         }
       });
     } catch (err) {
