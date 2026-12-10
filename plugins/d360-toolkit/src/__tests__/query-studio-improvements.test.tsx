@@ -55,6 +55,7 @@ vi.mock('../app/SqlEditor.tsx', () => ({
 }));
 
 import { D360ProjectTab } from '../app/D360ProjectTab.tsx';
+import { mergeSqlExecutionResult } from '../app/useSqlQueryController.ts';
 import { SqlWorkbenchView } from '../app/SqlWorkbenchView.tsx';
 import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
 import { resetProjectSessionStore } from '../app/projectSessionStore.ts';
@@ -1043,8 +1044,12 @@ describe('Query Studio improvements', () => {
     // API name bar is hidden until expanded.
     expect(within(sidebar).queryByTestId('d360-schema-api-name')).toBeNull();
 
+    // Rows are native keyboard-focusable disclosure buttons with aria-expanded.
+    expect(rows[2].tagName).toBe('BUTTON');
+    expect(rows[2].getAttribute('aria-expanded')).toBe('false');
     // Expanding shows the monospace API name bar and Copy button, while fields remain API names with label tooltip.
     fireEvent.click(rows[2]);
+    expect(rows[2].getAttribute('aria-expanded')).toBe('true');
     const apiBar = within(sidebar).getByTestId('d360-schema-api-name');
     expect(apiBar.textContent).toContain('z_Bravo_B__dlm');
     const copyBtn = within(apiBar).getByRole('button', { name: 'Copy API name z_Bravo_B__dlm' });
@@ -1226,5 +1231,137 @@ describe('Query Studio improvements', () => {
     fireEvent.change(pageSizeSelect, { target: { value: '50' } });
     expect(pageSizeSelect.value).toBe('50');
     expect(sqlRowsCalls).toHaveLength(1);
+  });
+
+  it('shows accessible copy failure feedback when clipboard write fails in Schema Explorer', async () => {
+    const writeText = vi.fn().mockRejectedValue(new Error('Clipboard denied'));
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText }
+    });
+
+    render(<D360ProjectTab />);
+    const row = (await screen.findByText(/▸ Individual/)).closest('.d360-schema-row') as HTMLButtonElement;
+    fireEvent.click(row);
+
+    const apiBar = await screen.findByTestId('d360-schema-api-name');
+    const copyBtn = within(apiBar).getByRole('button', { name: 'Copy API name ssot__Individual__dlm' });
+    fireEvent.click(copyBtn);
+
+    await waitFor(() => expect(copyBtn.textContent).toBe('Failed'));
+    expect(screen.getByRole('status').textContent).toContain('Copy failed');
+  });
+
+  it('ignores non-FINISHED or undersized prev.totalRowCount in mergeSqlExecutionResult', () => {
+    const pendingZero = buildSqlResult({
+      queryId: 'q-1',
+      status: 'PENDING',
+      rows: [],
+      returnedRowCount: 0,
+      totalRowCount: 0,
+      hasMore: false
+    });
+    const finishedUnknown = buildSqlResult({
+      queryId: 'q-1',
+      status: 'FINISHED',
+      rows: Array.from({ length: 25 }, (_, i) => [`r-${i}`]),
+      returnedRowCount: 25,
+      totalRowCount: null,
+      hasMore: true
+    });
+    const mergedFromPending = mergeSqlExecutionResult(pendingZero, finishedUnknown, 25, 0);
+    expect(mergedFromPending.totalRowCount).toBeNull();
+    expect(mergedFromPending.hasMore).toBe(true);
+
+    const finishedUndersized = buildSqlResult({
+      queryId: 'q-1',
+      status: 'FINISHED',
+      rows: [],
+      returnedRowCount: 0,
+      totalRowCount: 10,
+      hasMore: false
+    });
+    const mergedFromSmall = mergeSqlExecutionResult(finishedUndersized, finishedUnknown, 25, 0);
+    expect(mergedFromSmall.totalRowCount).toBeNull();
+    expect(mergedFromSmall.hasMore).toBe(true);
+  });
+
+  it('clamps over-reported non-null totalRowCount on empty past-the-end page and preserves paging during concurrent workbench.load', async () => {
+    const rows25 = Array.from({ length: 25 }, (_, i) => [`c-${i + 1}`]);
+    let holdRows: ReturnType<typeof createDeferred<SqlExecutionResult>> | null = null;
+    let loadCount = 0;
+
+    setupDefaultRpc((method, args) => {
+      if (method === 'workbench.load') {
+        loadCount += 1;
+        return {
+          ...workbenchState,
+          tabs: [{ ...workbenchState.tabs[0], sql: `SELECT ${loadCount}` }]
+        };
+      }
+      if (method === 'sql.submit') {
+        sqlSubmitCalls.push({ ...(args ?? {}) });
+        return buildSqlResult({
+          queryId: 'q-over-50',
+          rows: rows25,
+          returnedRowCount: 25,
+          totalRowCount: 50,
+          hasMore: true
+        });
+      }
+      if (method === 'sql.rows') {
+        sqlRowsCalls.push({ ...(args ?? {}) });
+        if (holdRows) {
+          const pending = holdRows;
+          holdRows = null;
+          return pending.promise;
+        }
+        return buildSqlResult({
+          queryId: 'q-over-50',
+          rows: [],
+          returnedRowCount: 0,
+          totalRowCount: null,
+          hasMore: false
+        });
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    const editor = (await screen.findByLabelText('SQL Editor')) as HTMLTextAreaElement;
+    const pageSizeSelect = screen.getByLabelText('Rows per page') as HTMLSelectElement;
+    const nextBtn = () => screen.getByRole('button', { name: /Next/i }) as HTMLButtonElement;
+
+    fireEvent.change(pageSizeSelect, { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+    await waitFor(() => expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/50 rows \(showing 1–25\)/));
+
+    // Hold Next fetch and trigger a debounced tab save -> workbench.load while sql.rows is in flight.
+    const nextRowsDeferred = createDeferred<SqlExecutionResult>();
+    holdRows = nextRowsDeferred;
+    fireEvent.click(nextBtn());
+    expect(nextBtn().disabled).toBe(true);
+    expect(pageSizeSelect.disabled).toBe(true);
+
+    // Edit SQL and wait for debounced workbench.saveTab + workbench.load while paging is still pending.
+    fireEvent.change(editor, { target: { value: 'SELECT 99' } });
+    await waitFor(() => expect(loadCount).toBeGreaterThanOrEqual(2), { timeout: 2000 });
+    expect(nextBtn().disabled).toBe(true);
+    expect(pageSizeSelect.disabled).toBe(true);
+
+    // Resolve empty page: stale totalRowCount (50) is clamped to nextOffset (25) and Next stays disabled.
+    nextRowsDeferred.resolve(
+      buildSqlResult({
+        queryId: 'q-over-50',
+        rows: [],
+        returnedRowCount: 0,
+        totalRowCount: null,
+        hasMore: false
+      })
+    );
+    await waitFor(() => expect(pageSizeSelect.disabled).toBe(false));
+    expect(nextBtn().disabled).toBe(true);
+    expect(screen.getByTestId('d360-results-pane').textContent).toMatch(/25\s*rows \(showing 1–25\)/);
+    expect(screen.getByTestId('d360-results-pane').textContent).not.toMatch(/50 rows/);
   });
 });

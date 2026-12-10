@@ -627,7 +627,9 @@ describe('D360 Toolkit frontend', () => {
       });
       resolveSlowGraphs([]);
     });
-    expect(screen.queryByText(/Stale_Prod__dlm/)).toBeNull();
+    const sidebar = screen.getByTestId("d360-schema-sidebar");
+    expect(sidebar.querySelector('[data-object-name="Stale_Prod__dlm"]')).toBeNull();
+    expect(screen.queryByText(/Stale Prod/)).toBeNull();
     expect(screen.getByText(/▸ UAT Only/)).toBeTruthy();
 
     // Toggling unmapped DMOs only reloads catalog.get (does not re-fetch dataspaces.list or graphs.list)

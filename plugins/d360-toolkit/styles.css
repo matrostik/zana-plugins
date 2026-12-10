@@ -1106,6 +1106,11 @@
 }
 
 .d360-schema-row {
+  appearance: none;
+  border: none;
+  background: transparent;
+  width: 100%;
+  text-align: left;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1118,6 +1123,11 @@
   font-weight: 500;
   color: var(--d360-text);
   transition: background-color 120ms var(--d360-ease);
+}
+
+.d360-schema-row:focus-visible {
+  outline: 1.5px solid var(--d360-accent);
+  outline-offset: -1px;
 }
 
 .d360-schema-row-label {
@@ -1205,10 +1215,31 @@
   border-color: var(--d360-border-strong);
 }
 
+.d360-schema-api-wrap {
+  margin-bottom: 6px;
+}
+
+.d360-schema-api-wrap .d360-schema-api-bar {
+  margin-bottom: 0;
+}
+
 .d360-schema-api-copy.copied {
   color: var(--d360-rt);
   border-color: var(--d360-rt-border);
   background: var(--d360-rt-soft);
+}
+
+.d360-schema-api-copy.failed {
+  color: var(--d360-danger);
+  border-color: var(--d360-danger-border);
+  background: var(--d360-danger-soft);
+}
+
+.d360-schema-api-feedback {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--d360-danger);
+  line-height: 1.35;
 }
 
 .d360-field-row {
