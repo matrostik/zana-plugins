@@ -50,6 +50,12 @@
   --d360-json-num: #9a3412;
   --d360-json-bool: #6d28d9;
 
+  --d360-search-mark-bg: rgba(245, 158, 11, 0.28);
+  --d360-search-mark-fg: #111827;
+  --d360-search-mark-active-bg: #f59e0b;
+  --d360-search-mark-active-fg: #111827;
+  --d360-search-mark-active-ring: rgba(180, 83, 9, 0.55);
+
   --d360-cm-active-line: rgba(11, 87, 208, 0.05);
   --d360-cm-active-gutter: rgba(11, 87, 208, 0.08);
   --d360-cm-selection: rgba(11, 87, 208, 0.18);
@@ -127,6 +133,12 @@
   --d360-json-str: #34d399;
   --d360-json-num: #fbbf24;
   --d360-json-bool: #c4b5fd;
+
+  --d360-search-mark-bg: rgba(251, 191, 36, 0.28);
+  --d360-search-mark-fg: #fef3c7;
+  --d360-search-mark-active-bg: #f59e0b;
+  --d360-search-mark-active-fg: #0e1117;
+  --d360-search-mark-active-ring: rgba(253, 224, 71, 0.7);
 
   --d360-cm-active-line: rgba(59, 130, 246, 0.08);
   --d360-cm-active-gutter: rgba(59, 130, 246, 0.12);
@@ -1552,6 +1564,7 @@
 }
 
 .d360-table-wrap {
+  position: relative;
   flex: 1 1 0;
   min-height: 0;
   overflow: auto;
@@ -1802,6 +1815,14 @@
   background: var(--d360-rt);
 }
 
+.d360-payload-viewer {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .d360-payload {
   flex: 1;
   overflow: auto;
@@ -1810,6 +1831,14 @@
   font-family: var(--d360-mono);
   font-size: 12px;
   line-height: 1.6;
+  user-select: text;
+  -webkit-user-select: text;
+  outline: none;
+}
+
+.d360-payload:focus-visible {
+  outline: 1.5px solid var(--d360-accent);
+  outline-offset: -2px;
 }
 
 .d360-json-line {
@@ -1818,6 +1847,8 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 .d360-json-caret {
@@ -1830,6 +1861,8 @@
   font-size: 10px;
   line-height: 1;
   cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .d360-json-caret:disabled {
@@ -1839,6 +1872,11 @@
 
 .d360-json-line:hover {
   background: var(--d360-bg-hover);
+}
+
+.d360-json-line:focus-visible {
+  outline: 1.5px solid var(--d360-accent);
+  outline-offset: -1px;
 }
 
 .d360-json-colon {
@@ -2174,4 +2212,110 @@
 .d360-json-null {
   color: var(--d360-text-muted);
   font-style: italic;
+}
+
+/* ── Payload Search Highlights & Navigation ── */
+.d360-search-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.d360-search-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.d360-search-count {
+  font-family: var(--d360-mono);
+  font-size: 11px;
+  color: var(--d360-text-sec);
+  min-width: 36px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.d360-search-nav-btn {
+  padding: 2px 6px;
+  line-height: 1.2;
+}
+
+.d360-search-mark {
+  background: var(--d360-search-mark-bg);
+  color: var(--d360-search-mark-fg);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+.d360-search-mark-active {
+  background: var(--d360-search-mark-active-bg);
+  color: var(--d360-search-mark-active-fg);
+  box-shadow: 0 0 0 1.5px var(--d360-search-mark-active-ring);
+}
+
+/* ── Floating Context Menu ── */
+.d360-context-menu {
+  position: fixed;
+  z-index: 90;
+  min-width: 168px;
+  padding: 4px;
+  background: var(--d360-bg-panel);
+  border: 1px solid var(--d360-border-strong);
+  border-radius: var(--d360-radius-md);
+  box-shadow: var(--d360-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.d360-context-menu-item {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--d360-text);
+  font-family: var(--d360-sans);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  white-space: nowrap;
+  transition: background-color 100ms var(--d360-ease), color 100ms var(--d360-ease);
+}
+
+.d360-context-menu-item:hover,
+.d360-context-menu-item.active {
+  background: var(--d360-bg-active);
+  color: var(--d360-ds);
+}
+
+.d360-copy-toast {
+  position: sticky;
+  bottom: 10px;
+  float: right;
+  margin-right: 12px;
+  z-index: 20;
+  padding: 4px 10px;
+  border-radius: var(--d360-radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--d360-rt-soft);
+  border: 1px solid var(--d360-rt-border);
+  color: var(--d360-rt);
+  box-shadow: var(--d360-shadow-sm);
+  pointer-events: none;
+}
+
+.d360-copy-toast-error {
+  background: var(--d360-danger-soft);
+  border-color: var(--d360-danger-border);
+  color: var(--d360-danger);
 }

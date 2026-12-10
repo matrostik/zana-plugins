@@ -593,7 +593,7 @@ describe('DataGraphView UX improvements', () => {
     expect(screen.queryByText('Copied')).toBeNull();
   });
 
-  it('expands and collapses JSON tree nodes individually and all at once, ignoring collapse while searching', () => {
+  it('expands and collapses JSON tree nodes individually and all at once, auto-expanding matching branches while searching', async () => {
     const queryResult = makeQueryResult({
       graphEntityName: 'Unified_Profile_RT',
       records: [{ profile: { items: [{ score: 25 }], name: 'Ann' }, tier: 'gold' }]
@@ -626,9 +626,12 @@ describe('DataGraphView UX improvements', () => {
     expect(screen.queryByText('items')).toBeNull();
     expect(screen.queryByText('score')).toBeNull();
 
-    // Searching shows matches even inside collapsed branches
+    // Searching auto-expands collapsed branches containing matches and highlights the match
     fireEvent.change(screen.getByLabelText('Search Data Graph payload'), { target: { value: 'score' } });
-    expect(screen.getByText('score')).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText('score')).toBeTruthy();
+      expect(screen.getByTestId('d360-payload-search-count').textContent).toBe('1 / 1');
+    });
   });
 
   it('opens the resizable Data Graph History drawer, supports All spaces, Copy Path without switching, cross-space reload, and records manual Fetch Graph', async () => {
