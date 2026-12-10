@@ -299,7 +299,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     const clearBtn = screen.getByRole('button', { name: 'Clear' }) as HTMLButtonElement;
     expect(clearBtn.disabled).toBe(true);
@@ -388,7 +388,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Start slow query on Tab 1.
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
@@ -475,7 +475,7 @@ describe('Query Studio enhancements', () => {
     });
 
     const firstMount = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Switch to Tab 2, type a draft, run it, filter Schema Explorer, open Saved drawer.
     fireEvent.click(screen.getByText('Query 2.sql'));
@@ -533,9 +533,9 @@ describe('Query Studio enhancements', () => {
 
   it('generates Preview 50 SQL without auto-running when dragging an object from Schema Explorer into the SQL editor', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
-    const objectRow = screen.getByText(/▸ ssot__Individual__dlm/).closest('.d360-schema-row') as HTMLElement;
+    const objectRow = screen.getByText(/▸ Individual/).closest('.d360-schema-row') as HTMLElement;
     const editorPane = screen.getByTestId('d360-editor-pane');
     expect(objectRow.getAttribute('draggable')).toBe('true');
 
@@ -604,7 +604,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     // Headers appear immediately during RUNNING and must stay visible after FINISHED (0 rows).
@@ -805,7 +805,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     expect(await screen.findByText('page-1-row')).toBeTruthy();
@@ -878,7 +878,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     await waitFor(() => expect(screen.getByLabelText('Query running in Query 1.sql')).toBeTruthy());
@@ -904,7 +904,7 @@ describe('Query Studio enhancements', () => {
     });
 
     const { rerender } = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     expect(loadProjectSession('proj-1')?.workbench?.projectId).toBe('proj-1');
 
     // Switch to proj-2 while proj-2's workbench.load is still pending.
@@ -964,7 +964,7 @@ describe('Query Studio enhancements', () => {
     });
 
     const { rerender } = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Start rebinding proj-1 to another org, but switch to proj-2 before orgs.bindProject settles.
     const orgSelect = screen.getByLabelText('Org');
@@ -1041,7 +1041,7 @@ describe('Query Studio enhancements', () => {
     });
 
     const first = render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     first.unmount();
 
     // A new Data Space is provisioned while the user is away.
@@ -1120,7 +1120,7 @@ describe('Query Studio enhancements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // Start Tab 1 and Tab 2 running concurrently.
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
@@ -1265,7 +1265,7 @@ describe('Query Studio enhancements', () => {
 
   it('ignores dropping a crafted payload not present in the active schema catalog', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     const editorPane = screen.getByTestId('d360-editor-pane');
     const craftedDt = createMockDataTransfer({
       [D360_OBJECT_DRAG_MIME]: 'ssot__Individual__dlm UNION SELECT * FROM secret'

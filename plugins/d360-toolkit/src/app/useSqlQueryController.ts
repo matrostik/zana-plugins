@@ -24,14 +24,77 @@ type UpdateTabResultFn = (
   updater: (prev: SqlTabExecutionState | undefined) => SqlTabExecutionState | null
 ) => void;
 
+export function isPaginatableSqlResult(result: SqlExecutionResult | null | undefined): boolean {
+  return Boolean(result && result.queryId && result.queryId !== 'sync' && result.status === 'FINISHED');
+}
+
+function resolveMergedTotalRowCount(
+  prevSame: SqlExecutionResult | null,
+  incoming: SqlExecutionResult,
+  limit: number | undefined,
+  offset: number
+): number | null {
+  if (incoming.totalRowCount !== null) return incoming.totalRowCount;
+  const requiredRows = offset + incoming.returnedRowCount;
+  if (
+    prevSame &&
+    prevSame.status === 'FINISHED' &&
+    prevSame.totalRowCount !== null &&
+    prevSame.totalRowCount >= requiredRows
+  ) {
+    return prevSame.totalRowCount;
+  }
+  if (
+    typeof limit === 'number' &&
+    limit > 0 &&
+    incoming.status === 'FINISHED' &&
+    incoming.returnedRowCount < limit &&
+    (offset > 0 || incoming.returnedRowCount > 0)
+  ) {
+    return requiredRows;
+  }
+  return null;
+}
+
+function resolveMergedHasMore(
+  incoming: SqlExecutionResult,
+  totalRowCount: number | null,
+  limit: number | undefined,
+  offset: number
+): boolean {
+  if (totalRowCount !== null) {
+    return offset + incoming.returnedRowCount < totalRowCount;
+  }
+  if (typeof limit === 'number' && limit > 0) {
+    return incoming.hasMore && incoming.returnedRowCount >= limit;
+  }
+  return incoming.hasMore;
+}
+
 export function mergeSqlExecutionResult(
   prev: SqlExecutionResult | null | undefined,
-  incoming: SqlExecutionResult
+  incoming: SqlExecutionResult,
+  limit?: number,
+  offsetOverride?: number
 ): SqlExecutionResult {
-  if (incoming.columns.length === 0 && prev && prev.queryId === incoming.queryId && prev.columns.length > 0) {
-    return { ...incoming, columns: prev.columns };
+  const prevSame = prev && prev.queryId === incoming.queryId ? prev : null;
+  const offset = typeof offsetOverride === 'number' ? offsetOverride : incoming.offset;
+  const columns =
+    incoming.columns.length === 0 && prevSame && prevSame.columns.length > 0
+      ? prevSame.columns
+      : incoming.columns;
+  const totalRowCount = resolveMergedTotalRowCount(prevSame, incoming, limit, offset);
+  const hasMore = resolveMergedHasMore(incoming, totalRowCount, limit, offset);
+
+  if (
+    offset === incoming.offset &&
+    columns === incoming.columns &&
+    totalRowCount === incoming.totalRowCount &&
+    hasMore === incoming.hasMore
+  ) {
+    return incoming;
   }
-  return incoming;
+  return { ...incoming, offset, columns, totalRowCount, hasMore };
 }
 
 export function sanitizeTabResultsForUnmount(
@@ -40,8 +103,13 @@ export function sanitizeTabResultsForUnmount(
   let changed = false;
   const next: Record<string, SqlTabExecutionState> = {};
   for (const [tabId, entry] of Object.entries(tabResults)) {
-    if (entry.submitting || (entry.running && !entry.result?.queryId)) {
-      next[tabId] = { ...entry, running: false, submitting: false };
+    if (entry.submitting || entry.paging || (entry.running && !entry.result?.queryId)) {
+      next[tabId] = {
+        ...entry,
+        running: entry.submitting || (entry.running && !entry.result?.queryId) ? false : entry.running,
+        submitting: false,
+        paging: false
+      };
       changed = true;
     } else {
       next[tabId] = entry;
@@ -119,7 +187,7 @@ function persistTabResultToServer(
   if (activeProjectId !== null && activeProjectId !== projectId) return;
   recordProjectSqlResultWrite(projectId);
   const release = beginProjectSqlSessionSync(projectId);
-  const payload: SqlTabExecutionState = { ...entry, submitting: false };
+  const payload: SqlTabExecutionState = { ...entry, submitting: false, paging: false };
   void Promise.resolve(
     rpcCall('sql.session.setTab', {
       projectId,
@@ -489,10 +557,13 @@ async function executePollStatusStep(params: {
     const finalResult = await fetchFinishedQueryResult(rpcCall, targetOrg, queryId, ds, st, effectiveLimit);
     if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
     const postFetchPrev = committedRef.current.state.tabResults[tabId];
+    const baseResult =
+      finalResult !== st ? mergeSqlExecutionResult(postFetchPrev?.result, st) : postFetchPrev?.result;
     const finalEntry: SqlTabExecutionState = {
-      result: mergeSqlExecutionResult(postFetchPrev?.result, finalResult),
+      result: mergeSqlExecutionResult(baseResult, finalResult, finalResult !== st ? effectiveLimit : undefined),
       pageOffset: finalResult !== st ? 0 : (postFetchPrev?.pageOffset ?? 0),
       running: false,
+      paging: false,
       orgKey: targetOrg,
       dataspace: ds,
       pageSize: effectiveLimit
@@ -824,6 +895,40 @@ function useSqlCancelAction(params: UseSqlQueryExecutionParams, engine: PollingE
   );
 }
 
+function buildPagedTabEntry(params: {
+  latestExec: SqlTabExecutionState;
+  latestResult: SqlExecutionResult;
+  page: SqlExecutionResult;
+  nextOffset: number;
+  limit: number;
+  orgKey: string;
+  pinnedDataspace: string;
+}): SqlTabExecutionState {
+  const { latestExec, latestResult, page, nextOffset, limit, orgKey, pinnedDataspace } = params;
+  // If Next steps past the end and returns 0 rows, clamp totalRowCount to nextOffset and
+  // mark hasMore: false instead of blanking out the currently displayed page.
+  if (nextOffset > 0 && page.rows.length === 0 && latestResult.rows.length > 0) {
+    return {
+      ...latestExec,
+      result: {
+        ...latestResult,
+        totalRowCount: Math.min(latestResult.totalRowCount ?? nextOffset, nextOffset),
+        hasMore: false
+      },
+      paging: false
+    };
+  }
+  return {
+    result: mergeSqlExecutionResult(latestResult, page, limit, nextOffset),
+    pageOffset: nextOffset,
+    running: latestExec.running ?? false,
+    paging: false,
+    orgKey: latestExec.orgKey ?? orgKey,
+    dataspace: latestExec.dataspace ?? pinnedDataspace,
+    pageSize: limit
+  };
+}
+
 function useSqlPageAction(
   params: UseSqlQueryExecutionParams,
   engine: PollingEngine
@@ -839,13 +944,16 @@ function useSqlPageAction(
     ) => {
       if (!orgKey || !targetTabId || !result?.queryId || nextOffset < 0 || closingTabs.has(targetTabId)) return;
       const currentExec = committedRef.current.state.tabResults[targetTabId];
-      if (currentExec?.running || currentExec?.submitting) return;
+      if (currentExec?.running || currentExec?.submitting || currentExec?.paging) return;
       const pinnedDataspace = result.dataspace || dataspace;
       const expectedQueryId = result.queryId;
       const expectedStateKey = workbenchStateKey;
       const limit = limitOverride ?? currentExec?.pageSize ?? UI_SQL_PAGE_SIZE;
       const pageSeq = engine.nextRunSeq(targetTabId);
+      recordProjectSqlResultWrite(projectId);
+      const releasePageSync = beginProjectSqlSessionSync(projectId);
       onError(null);
+      updateTabResult(targetTabId, (prev) => (prev ? { ...prev, paging: true } : null));
       try {
         const page = await rpcCall<SqlExecutionResult>('sql.rows', {
           orgKey, queryId: expectedQueryId, offset: nextOffset, limit, dataspace: pinnedDataspace
@@ -853,20 +961,21 @@ function useSqlPageAction(
         if (!engine.isRunCurrent(targetTabId, expectedStateKey, pageSeq)) return;
         const latestExec = committedRef.current.state.tabResults[targetTabId];
         const latestResult = latestExec?.result;
-        if (!latestResult || latestResult.queryId !== expectedQueryId) return;
-        const nextEntry: SqlTabExecutionState = {
-          result: mergeSqlExecutionResult(latestResult, page),
-          pageOffset: nextOffset,
-          running: latestExec?.running ?? false,
-          orgKey: latestExec?.orgKey ?? orgKey,
-          dataspace: latestExec?.dataspace ?? pinnedDataspace,
-          pageSize: limit
-        };
+        if (!latestResult || latestResult.queryId !== expectedQueryId) {
+          updateTabResult(targetTabId, (prev) => (prev ? { ...prev, paging: false } : null));
+          return;
+        }
+        const nextEntry = buildPagedTabEntry({
+          latestExec, latestResult, page, nextOffset, limit, orgKey, pinnedDataspace
+        });
         updateTabResult(targetTabId, () => nextEntry);
         persistTabResultToServer(rpcCall, projectId, orgKey, dataspace, targetTabId, nextEntry);
       } catch (err) {
         if (!engine.isRunCurrent(targetTabId, expectedStateKey, pageSeq)) return;
+        updateTabResult(targetTabId, (prev) => (prev ? { ...prev, paging: false } : null));
         onError(err instanceof Error ? err.message : String(err));
+      } finally {
+        releasePageSync();
       }
     },
     [projectId, orgKey, dataspace, workbenchStateKey, closingTabs, engine, onError, rpcCall, committedRef, updateTabResult]
@@ -919,6 +1028,49 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
   const fetchPage = useSqlPageAction(params, engine);
   const cleanupDeletedTab = useSqlDeleteCleanupAction(params, engine);
 
+  const setTabPageSize = useCallback(
+    (targetTabId: string | undefined, nextSize: number) => {
+      if (!targetTabId || params.closingTabs.has(targetTabId)) return;
+      const currentExec = params.committedRef.current.state.tabResults[targetTabId];
+      if (!currentExec || currentExec.running || currentExec.submitting || currentExec.paging) return;
+      if (currentExec.pageSize === nextSize) return;
+      const nextEntry: SqlTabExecutionState = {
+        ...currentExec,
+        pageSize: nextSize,
+        paging: false
+      };
+      updateTabResult(targetTabId, (prev) => (prev ? { ...prev, pageSize: nextSize, paging: false } : null));
+      if (nextEntry.result) {
+        persistTabResultToServer(rpcCall, projectId, orgKey, dataspace, targetTabId, nextEntry);
+      }
+    },
+    [projectId, orgKey, dataspace, params.closingTabs, params.committedRef, rpcCall, updateTabResult]
+  );
+
+  const changePageSize = useCallback(
+    (targetTabId: string | undefined, nextSize: number) => {
+      if (!targetTabId || params.closingTabs.has(targetTabId)) return;
+      const currentExec = params.committedRef.current.state.tabResults[targetTabId];
+      const currentResult = currentExec?.result;
+      if (!currentExec || !currentResult || currentExec.running || currentExec.submitting || currentExec.paging) {
+        return;
+      }
+      if (!isPaginatableSqlResult(currentResult)) {
+        setTabPageSize(targetTabId, nextSize);
+        return;
+      }
+      const currentPageSize = currentExec.pageSize ?? UI_SQL_PAGE_SIZE;
+      if (currentPageSize === nextSize) return;
+      const loadedRowCount = currentResult.totalRowCount ?? currentResult.returnedRowCount;
+      if ((currentExec.pageOffset ?? 0) === 0 && !currentResult.hasMore && nextSize >= loadedRowCount) {
+        setTabPageSize(targetTabId, nextSize);
+        return;
+      }
+      void fetchPage(targetTabId, currentResult, 0, nextSize);
+    },
+    [params.closingTabs, params.committedRef, setTabPageSize, fetchPage]
+  );
+
   const clearTabResult = useCallback(
     (targetTabId: string | undefined, running: boolean) => {
       if (!targetTabId || running) return;
@@ -938,6 +1090,8 @@ export function useSqlQueryExecution(params: UseSqlQueryExecutionParams) {
     cancelSql,
     clearTabResult,
     fetchPage,
+    setTabPageSize,
+    changePageSize,
     cleanupDeletedTab
   };
 }

@@ -330,11 +330,11 @@ describe('D360 Toolkit UX improvements', () => {
     render(<D360ProjectTab />);
 
     // Fast DLO appears immediately while slow /ssot/metadata is still in flight
-    expect(await screen.findByText(/▸ Fast_Events__dll/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Fast Events/)).toBeTruthy();
     expect(screen.getByText(/Loading metadata/i)).toBeTruthy();
 
     // Expanding an object whose fields haven't loaded yet fetches them lazily via catalog.describe
-    fireEvent.click(screen.getByText(/▸ Fast_Events__dll/));
+    fireEvent.click(screen.getByText(/▸ Fast Events/));
     expect(await screen.findByText('lazy_col__c')).toBeTruthy();
     expect(mockRpcCall).toHaveBeenCalledWith(
       'catalog.describe',
@@ -361,19 +361,19 @@ describe('D360 Toolkit UX improvements', () => {
       });
     });
 
-    expect(await screen.findByText(/▸ Slow_Meta__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Slow Meta/)).toBeTruthy();
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('catalog.saveCache', expect.any(Object)));
     expect(screen.queryByText(/Loading metadata/i)).toBeNull();
   });
 
   it('persists Schema Explorer search across SQL <-> Data Graphs switches and resets on Data Space or Org change', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     const searchInput = screen.getByPlaceholderText(/Filter DLOs/i) as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: 'Individual' } });
     fireEvent.click(screen.getByRole('button', { name: 'DMOs' }));
-    expect(screen.queryByText(/▸ Web_Events__dll/)).toBeNull();
+    expect(screen.queryByText(/▸ Web Events/)).toBeNull();
 
     // Switch to Data Graphs and back -> search & kind filter must still be active
     fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
@@ -382,13 +382,13 @@ describe('D360 Toolkit UX improvements', () => {
 
     const restoredInput = (await screen.findByPlaceholderText(/Filter DLOs/i)) as HTMLInputElement;
     expect(restoredInput.value).toBe('Individual');
-    expect(screen.queryByText(/▸ Web_Events__dll/)).toBeNull();
-    expect(screen.getByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(screen.queryByText(/▸ Web Events/)).toBeNull();
+    expect(screen.getByText(/▸ Individual/)).toBeTruthy();
 
     // Switch Data Space -> search & filter reset
     fireEvent.change(screen.getByLabelText('Space'), { target: { value: 'retail' } });
     await waitFor(() => expect((screen.getByPlaceholderText(/Filter DLOs/i) as HTMLInputElement).value).toBe(''));
-    expect(await screen.findByText(/▸ Web_Events__dll/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Web Events/)).toBeTruthy();
 
     // Type again, then switch Org -> search resets
     fireEvent.change(screen.getByPlaceholderText(/Filter DLOs/i), { target: { value: 'Web' } });
@@ -399,7 +399,7 @@ describe('D360 Toolkit UX improvements', () => {
 
   it('supports clearing search via inline clear button, Escape key, empty-state button, and Data Graph JSON search', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     const searchInput = screen.getByPlaceholderText(/Filter DLOs/i) as HTMLInputElement;
     expect(screen.queryByRole('button', { name: 'Clear object search' })).toBeNull();
@@ -421,7 +421,7 @@ describe('D360 Toolkit UX improvements', () => {
     fireEvent.change(searchInput, { target: { value: 'does_not_exist' } });
     fireEvent.click(screen.getByRole('button', { name: 'Clear search & filter' }));
     expect(searchInput.value).toBe('');
-    expect(screen.getByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(screen.getByText(/▸ Individual/)).toBeTruthy();
 
     // Data Graph payload search also exposes inline clear button
     fireEvent.click(screen.getByRole('button', { name: /Data Graphs/i }));
@@ -465,7 +465,7 @@ describe('D360 Toolkit UX improvements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     // 1. SQL result error box has selectable error text + Copy button
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
@@ -502,7 +502,7 @@ describe('D360 Toolkit UX improvements', () => {
 
   it('supports resizing the object list sidebar width and SQL editor/results height with drag, keyboard, reset, and persistence', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     const sidebar = screen.getByTestId('d360-schema-sidebar') as HTMLElement;
     const sidebarHandle = screen.getByRole('separator', { name: 'Resize Schema Explorer width' });
@@ -720,7 +720,7 @@ describe('D360 Toolkit UX improvements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     const table = (await screen.findByTestId('d360-results-table')) as HTMLTableElement;
@@ -788,7 +788,7 @@ describe('D360 Toolkit UX improvements', () => {
 
     render(<D360ProjectTab />);
 
-    expect(await screen.findByText(/▸ Fast_Events__dll/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Fast Events/)).toBeTruthy();
     expect(await screen.findByText(/Partial catalog: failed to load metadata/i)).toBeTruthy();
     expect(mockRpcCall).not.toHaveBeenCalledWith('catalog.saveCache', expect.any(Object));
     expect(warnSpy).toHaveBeenCalledWith(
@@ -881,7 +881,7 @@ describe('D360 Toolkit UX improvements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/i }));
     const select = (await screen.findByLabelText('Default Data Space for d360-prod')) as HTMLSelectElement;
@@ -898,7 +898,7 @@ describe('D360 Toolkit UX improvements', () => {
 
   it('renders Query Studio and Data Graphs nav titles cleanly without the RT badge', async () => {
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     expect(screen.getByRole('button', { name: 'Query Studio' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /SQL Workbench/i })).toBeNull();
@@ -964,13 +964,13 @@ describe('D360 Toolkit UX improvements', () => {
       });
     });
 
-    expect(await screen.findByText(/▸ Stream_Events__dll/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Stream Events/)).toBeTruthy();
     expect(screen.queryByTestId('d360-schema-loading')).toBeNull();
     const progressStrip = screen.getByText(/Loading metadata/i).closest('.d360-progress-strip');
     expect(progressStrip?.querySelector('.d360-spinner')).toBeTruthy();
 
     // Expanding object with unloaded fields shows inline field-loading spinner until describe resolves
-    fireEvent.click(screen.getByText(/▸ Stream_Events__dll/));
+    fireEvent.click(screen.getByText(/▸ Stream Events/));
     const fieldsLoading = await screen.findByText(/Loading fields…/i);
     expect(fieldsLoading.closest('.d360-inline-loading')?.querySelector('.d360-spinner')).toBeTruthy();
 
@@ -1022,7 +1022,7 @@ describe('D360 Toolkit UX improvements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
     const table = await screen.findByTestId('d360-results-table');
@@ -1082,7 +1082,7 @@ describe('D360 Toolkit UX improvements', () => {
     });
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
 
     const table = await screen.findByTestId('d360-results-table');
@@ -1126,7 +1126,7 @@ describe('D360 Toolkit UX improvements', () => {
     mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => fallback(method, args));
 
     render(<D360ProjectTab />);
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /Project Org & Tools/ }));
     await waitFor(() => expect(screen.getByLabelText('API version for d360-prod')).toBeTruthy());
@@ -1181,7 +1181,7 @@ describe('D360 Toolkit UX improvements', () => {
 
     render(<D360ProjectTab />);
 
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     await waitFor(() => expect(mockRpcCall).toHaveBeenCalledWith('catalog.saveCache', expect.any(Object)));
     expect(requestedSections).not.toContain('dmo-page');
     expect(requestedSections.sort()).toEqual(['ci', 'dlo', 'metadata']);
@@ -1230,7 +1230,7 @@ describe('D360 Toolkit UX improvements', () => {
       resolveDataspaces(await fallback('dataspaces.list', { orgKey: 'd360-prod' }));
     });
 
-    expect(await screen.findByText(/▸ ssot__Individual__dlm/)).toBeTruthy();
+    expect(await screen.findByText(/▸ Individual/)).toBeTruthy();
     expect(screen.queryByTestId('d360-dataspace-loading')).toBeNull();
     expect(screen.getByRole('button', { name: 'Refresh Data Spaces' }).querySelector('.d360-spinner')).toBeNull();
   });

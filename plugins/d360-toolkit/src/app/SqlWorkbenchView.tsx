@@ -25,7 +25,7 @@ import {
   sqlWorkbenchStateKey,
   type SqlTabExecutionState
 } from './sqlWorkbenchStateStore.ts';
-import { useSqlQueryExecution, useSqlWorkbenchSession } from './useSqlQueryController.ts';
+import { isPaginatableSqlResult, useSqlQueryExecution, useSqlWorkbenchSession } from './useSqlQueryController.ts';
 import {
   applyTabOrder,
   clampNumber,
@@ -374,9 +374,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const activeTabExec = activeTab ? tabResults[activeTab.id] : undefined;
   const running = Boolean(activeTabExec?.running);
   const submitting = Boolean(activeTabExec?.submitting);
+  const paging = Boolean(activeTabExec?.paging);
   const result = activeTabExec?.result ?? null;
+  const canPaginateResult = isPaginatableSqlResult(result);
   const pageOffset = activeTabExec?.pageOffset ?? 0;
-  const canPaginateResult = Boolean(result && result.queryId && result.queryId !== 'sync' && result.status === 'FINISHED');
   const resultPageSize = activeTabExec?.pageSize ?? UI_SQL_PAGE_SIZE;
   const displayedPageSize = canPaginateResult ? resultPageSize : pageSize;
 
@@ -613,9 +614,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handlePageSizeChange = (rawSize: number) => {
     const nextSize = setPageSize(rawSize);
-    if (canPaginateResult && !running && !submitting && resultPageSize !== nextSize) {
-      void queryExec.fetchPage(activeTab?.id, result, 0, nextSize);
-    }
+    queryExec.changePageSize(activeTab?.id, nextSize);
   };
 
   const handleExport = async (format: 'csv' | 'json') => {
@@ -874,10 +873,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           <div className="d360-results-pane" data-testid="d360-results-pane">
             <SqlResultsBar
               result={result}
+              canPaginate={canPaginateResult}
               pageOffset={pageOffset}
               pageSize={displayedPageSize}
               running={running}
               submitting={submitting}
+              paging={paging}
               exporting={exporting}
               onPageSizeChange={handlePageSizeChange}
               onPrevPage={() => void handlePage(Math.max(0, pageOffset - resultPageSize))}
@@ -1057,7 +1058,7 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
 }
 
 interface SqlResultsPaginationProps {
-  hasResult: boolean;
+  canPaginate: boolean;
   hasMore: boolean;
   pageOffset: number;
   pageSize: number;
@@ -1068,7 +1069,7 @@ interface SqlResultsPaginationProps {
 }
 
 function SqlResultsPagination({
-  hasResult,
+  canPaginate,
   hasMore,
   pageOffset,
   pageSize,
@@ -1093,10 +1094,10 @@ function SqlResultsPagination({
           </option>
         ))}
       </select>
-      <button type="button" className="d360-btn d360-btn-sm" disabled={!hasResult || busy || pageOffset === 0} onClick={onPrevPage}>
+      <button type="button" className="d360-btn d360-btn-sm" disabled={!canPaginate || busy || pageOffset === 0} onClick={onPrevPage}>
         ◀ Prev
       </button>
-      <button type="button" className="d360-btn d360-btn-sm" disabled={!hasResult || busy || !hasMore} onClick={onNextPage}>
+      <button type="button" className="d360-btn d360-btn-sm" disabled={!canPaginate || busy || !hasMore} onClick={onNextPage}>
         Next ▶
       </button>
     </>
@@ -1105,10 +1106,12 @@ function SqlResultsPagination({
 
 interface SqlResultsBarProps {
   result: SqlExecutionResult | null;
+  canPaginate: boolean;
   pageOffset: number;
   pageSize: number;
   running: boolean;
   submitting: boolean;
+  paging: boolean;
   exporting: boolean;
   onPageSizeChange: (nextSize: number) => void;
   onPrevPage: () => void;
@@ -1118,7 +1121,7 @@ interface SqlResultsBarProps {
 }
 
 function SqlResultsBar(props: SqlResultsBarProps) {
-  const { result, pageOffset, pageSize, running, submitting, exporting } = props;
+  const { result, canPaginate, pageOffset, pageSize, running, submitting, paging, exporting } = props;
   const exportDisabled = !result || exporting || result.status !== 'FINISHED';
   return (
     <div className="d360-results-bar">
@@ -1140,11 +1143,11 @@ function SqlResultsBar(props: SqlResultsBarProps) {
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <SqlResultsPagination
-          hasResult={Boolean(result)}
+          canPaginate={canPaginate}
           hasMore={Boolean(result?.hasMore)}
           pageOffset={pageOffset}
           pageSize={pageSize}
-          busy={running || submitting}
+          busy={running || submitting || paging}
           onPageSizeChange={props.onPageSizeChange}
           onPrevPage={props.onPrevPage}
           onNextPage={props.onNextPage}
@@ -1171,9 +1174,81 @@ function SqlResultsBar(props: SqlResultsBarProps) {
 
 interface IndexedCatalogObject {
   obj: D360ObjectSummary;
+  label: string;
+  isSystem: boolean;
   nameLower: string;
   displayNameLower: string;
   fieldsLower: string[];
+}
+
+const API_COPY_FEEDBACK_MS = 1400;
+const API_COPY_ERROR_FEEDBACK_MS = 3000;
+const SCHEMA_LABEL_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' });
+const SCHEMA_API_COLLATOR = new Intl.Collator();
+
+function getObjectLabel(obj: D360ObjectSummary): string {
+  return obj.displayName?.trim() || obj.name;
+}
+
+function SchemaApiNameBar({ apiName }: { apiName: string }) {
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const copyApiTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setCopyStatus('idle');
+    if (copyApiTimerRef.current) {
+      clearTimeout(copyApiTimerRef.current);
+      copyApiTimerRef.current = null;
+    }
+  }, [apiName]);
+
+  useEffect(() => {
+    return () => {
+      if (copyApiTimerRef.current) clearTimeout(copyApiTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyApiName = async () => {
+    const ok = await copyTextToClipboard(apiName);
+    setCopyStatus(ok ? 'copied' : 'failed');
+    if (copyApiTimerRef.current) clearTimeout(copyApiTimerRef.current);
+    copyApiTimerRef.current = setTimeout(() => {
+      copyApiTimerRef.current = null;
+      setCopyStatus('idle');
+    }, ok ? API_COPY_FEEDBACK_MS : API_COPY_ERROR_FEEDBACK_MS);
+  };
+
+  const buttonTitle =
+    copyStatus === 'copied'
+      ? 'Copied!'
+      : copyStatus === 'failed'
+        ? 'Copy failed — select API name to copy'
+        : `Copy ${apiName}`;
+
+  return (
+    <div className="d360-schema-api-wrap">
+      <div className="d360-schema-api-bar" data-testid="d360-schema-api-name">
+        <span className="d360-schema-api-label">API</span>
+        <code className="d360-schema-api-value" title={apiName}>
+          {apiName}
+        </code>
+        <button
+          type="button"
+          className={`d360-schema-api-copy${copyStatus !== 'idle' ? ` ${copyStatus}` : ''}`}
+          aria-label={`Copy API name ${apiName}`}
+          title={buttonTitle}
+          onClick={() => void handleCopyApiName()}
+        >
+          {copyStatus === 'copied' ? '✓' : copyStatus === 'failed' ? 'Failed' : 'Copy'}
+        </button>
+      </div>
+      {copyStatus === 'failed' && (
+        <div className="d360-schema-api-feedback" role="status" aria-live="polite">
+          Copy failed — select the API name above to copy manually.
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SchemaExplorer({
@@ -1232,15 +1307,22 @@ function SchemaExplorer({
     setGroupLimits({});
   }, [orgKey, dataspace, schemaSearch, kindFilter]);
 
-  const indexedObjects = useMemo<Array<IndexedCatalogObject & { isSystem: boolean }>>(() => {
+  // Compute display labels and sort once when the catalog updates so keystroke filtering stays O(N).
+  const indexedObjects = useMemo<IndexedCatalogObject[]>(() => {
     const objs = catalog?.objects ?? [];
-    return objs.map((obj) => ({
+    const entries = objs.map((obj) => ({
       obj,
+      label: getObjectLabel(obj),
       isSystem: isSystemD360Object(obj, dataspacePrefix),
       nameLower: obj.name.toLowerCase(),
       displayNameLower: obj.displayName.toLowerCase(),
       fieldsLower: obj.fields.map((f) => f.name.toLowerCase())
     }));
+    entries.sort((a, b) => {
+      const labelDiff = SCHEMA_LABEL_COLLATOR.compare(a.label, b.label);
+      return labelDiff !== 0 ? labelDiff : SCHEMA_API_COLLATOR.compare(a.obj.name, b.obj.name);
+    });
+    return entries;
   }, [catalog, dataspacePrefix]);
 
   const hiddenSystemCount = useMemo(
@@ -1252,7 +1334,7 @@ function SchemaExplorer({
 
   const filteredObjects = useMemo(() => {
     const q = schemaSearch.trim().toLowerCase();
-    const out: D360ObjectSummary[] = [];
+    const out: IndexedCatalogObject[] = [];
     for (const entry of indexedObjects) {
       const { obj } = entry;
       if (!showSystemObjects && entry.isSystem) continue;
@@ -1266,21 +1348,21 @@ function SchemaExplorer({
       ) {
         continue;
       }
-      out.push(obj);
+      out.push(entry);
     }
     return out;
   }, [indexedObjects, schemaSearch, kindFilter, showUnmappedDmos, showSystemObjects]);
 
   const groupedObjects = useMemo(() => {
-    const groups: Array<{ kind: D360ObjectKind; label: string; items: D360ObjectSummary[] }> = [
+    const groups: Array<{ kind: D360ObjectKind; label: string; items: IndexedCatalogObject[] }> = [
       { kind: 'dmo', label: 'Data Model Objects (DMOs)', items: [] },
       { kind: 'dlo', label: 'Data Lake Objects (DLOs)', items: [] },
       { kind: 'ci', label: 'Calculated Insights (CIs)', items: [] },
       { kind: 'other', label: 'Other Objects', items: [] }
     ];
-    for (const obj of filteredObjects) {
-      const bucket = groups.find((g) => g.kind === obj.kind) ?? groups[3];
-      bucket.items.push(obj);
+    for (const entry of filteredObjects) {
+      const bucket = groups.find((g) => g.kind === entry.obj.kind) ?? groups[3];
+      bucket.items.push(entry);
     }
     return groups.filter((g) => g.items.length > 0);
   }, [filteredObjects]);
@@ -1410,16 +1492,21 @@ function SchemaExplorer({
                   <span>{group.label}</span>
                   <span>{group.items.length}</span>
                 </div>
-                {visibleItems.map((obj) => {
+                {visibleItems.map(({ obj, label, isSystem }) => {
                   const isOpen = expandedObj === obj.name;
+                  const rowTitle =
+                    label !== obj.name
+                      ? `${label} (${obj.name}) · Click to inspect fields · Drag into SQL editor for Preview 50`
+                      : `${obj.name} · Click to inspect fields · Drag into SQL editor for Preview 50`;
                   return (
                     <div key={obj.name}>
-                      <div
+                      <button
+                        type="button"
                         className={`d360-schema-row ${isOpen ? 'selected' : ''}`}
                         draggable
+                        aria-expanded={isOpen}
                         data-object-name={obj.name}
                         onClick={() => handleToggleExpand(obj)}
-                        onDoubleClick={() => insertToken(obj.name)}
                         onDragStart={(e) => {
                           if (e.dataTransfer) {
                             e.dataTransfer.effectAllowed = 'copy';
@@ -1428,13 +1515,13 @@ function SchemaExplorer({
                           onObjectDragStart(obj.name);
                         }}
                         onDragEnd={() => onObjectDragEnd()}
-                        title="Click to inspect fields · Double-click to insert · Drag into SQL editor for Preview 50"
+                        title={rowTitle}
                       >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {isOpen ? '▾' : '▸'} {obj.name}
+                        <span className="d360-schema-row-label">
+                          {isOpen ? '▾' : '▸'} {label}
                         </span>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                          {isSystemD360Object(obj, dataspacePrefix) && (
+                          {isSystem && (
                             <span className="d360-badge d360-badge-muted" title="System-generated Data Cloud object">
                               sys
                             </span>
@@ -1443,9 +1530,10 @@ function SchemaExplorer({
                             {obj.mapped ? `${obj.fields.length}f` : 'unmapped'}
                           </span>
                         </span>
-                      </div>
+                      </button>
                       {isOpen && (
                         <div className="d360-fields">
+                          <SchemaApiNameBar apiName={obj.name} />
                           <div style={{ marginBottom: 4, display: 'flex', gap: 4, flexWrap: 'wrap' }}>
                             <button
                               type="button"
@@ -1481,7 +1569,11 @@ function SchemaExplorer({
                                 key={f.name}
                                 className="d360-field-row"
                                 onClick={() => insertToken(f.name)}
-                                title="Click to insert field"
+                                title={
+                                  f.displayName && f.displayName !== f.name
+                                    ? `${f.displayName} (${f.name}) · Click to insert field`
+                                    : 'Click to insert field'
+                                }
                               >
                                 <span>{f.name}</span>
                                 <span style={{ fontSize: 10, opacity: 0.7 }}>
