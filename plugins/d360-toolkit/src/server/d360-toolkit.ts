@@ -2,6 +2,7 @@ import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
   assertResolvedRoute,
   buildDataGraphQueryPath,
+  dedupeRelationships,
   formatRowsAsCsv,
   isValidApiVersion,
   mergeCatalogObjects,
@@ -31,6 +32,7 @@ import {
   type D360FieldInfo,
   type D360ObjectKind,
   type D360ObjectSummary,
+  type D360RelationshipInfo,
   type DataGraphHistoryStatus,
   type DataGraphLookupKey,
   type DataGraphNode,
@@ -291,6 +293,56 @@ function parseDataSpaceMemberNames(raw: unknown): Set<string> | null {
   return names;
 }
 
+function extractObjectOrFieldName(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  if (raw && typeof raw === 'object') {
+    const rec = raw as Record<string, unknown>;
+    return String(rec.name ?? rec.apiName ?? rec.developerName ?? '').trim();
+  }
+  return '';
+}
+
+function parseRelationshipList(rawList: unknown, fallbackFromObject?: string): D360RelationshipInfo[] {
+  if (!Array.isArray(rawList)) return [];
+  const parsed: D360RelationshipInfo[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const status = typeof rec.status === 'string' && rec.status.trim() ? rec.status.trim() : undefined;
+    if (status && status.toUpperCase() === 'INACTIVE') continue;
+    const fromObject = extractObjectOrFieldName(rec.fromEntity ?? rec.sourceObject ?? rec.fromObject) || (fallbackFromObject ?? '');
+    const fromField = extractObjectOrFieldName(rec.fromEntityAttribute ?? rec.sourceField ?? rec.fromField);
+    const toObject = extractObjectOrFieldName(rec.toEntity ?? rec.targetObject ?? rec.toObject);
+    const toField = extractObjectOrFieldName(rec.toEntityAttribute ?? rec.targetField ?? rec.toField);
+    if (!fromObject || !fromField || !toObject || !toField) continue;
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : undefined;
+    const cardinality = typeof rec.cardinality === 'string' && rec.cardinality.trim() ? rec.cardinality.trim().toUpperCase() : undefined;
+    parsed.push({
+      ...(name ? { name } : {}),
+      fromObject,
+      fromField,
+      toObject,
+      toField,
+      ...(cardinality ? { cardinality } : {}),
+      ...(status ? { status } : {})
+    });
+  }
+  return dedupeRelationships(parsed) ?? [];
+}
+
+function parseDmoRelationshipsResponse(raw: unknown): D360RelationshipInfo[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const rec = raw as Record<string, unknown>;
+  const list = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rec.relationships)
+      ? rec.relationships
+      : Array.isArray(rec.records)
+        ? rec.records
+        : [];
+  return parseRelationshipList(list);
+}
+
 function parseMetadataEntities(raw: unknown, dataspace?: string): D360ObjectSummary[] {
   const list = Array.isArray(raw)
     ? raw
@@ -316,6 +368,7 @@ function parseMetadataEntities(raw: unknown, dataspace?: string): D360ObjectSumm
       isPrimaryKey: f.isPrimaryKey || pkNames.has(f.name)
     }));
     const explicitSpaces = extractRecordDataSpaces(rec);
+    const relationships = parseRelationshipList(rec.relationships, name);
     objects.push({
       name,
       displayName: String(rec.displayName ?? rec.label ?? name),
@@ -323,6 +376,7 @@ function parseMetadataEntities(raw: unknown, dataspace?: string): D360ObjectSumm
       category: typeof rec.category === 'string' ? rec.category : undefined,
       mapped: true,
       fields,
+      ...(relationships.length > 0 ? { relationships } : {}),
       dataSpaces: explicitSpaces ?? (dataspace ? [dataspace] : undefined)
     });
   }
@@ -1918,6 +1972,54 @@ export class D360Toolkit {
       fields,
       dataSpaces: declaredSpaces ?? [ds]
     };
+  }
+
+  async getObjectRelationships(
+    orgKey: string,
+    dataspace: string,
+    objectName: string
+  ): Promise<D360RelationshipInfo[]> {
+    const cleanName = validateSalesforceIdentifier(objectName, 'Object name');
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const cached = this.store.getCachedCatalog(orgKey, ds);
+    const cachedObj = cached?.objects.find((o) => o.name.toLowerCase() === cleanName.toLowerCase());
+    const cachedRels = cachedObj?.relationships ?? [];
+    const kind = cachedObj?.kind ?? inferObjectKind(cleanName);
+
+    if (kind !== 'dmo') {
+      return cachedRels;
+    }
+
+    const version = await this.resolveApiVersion(orgKey);
+    const encoded = encodeURIComponent(cleanName);
+    const collected: D360RelationshipInfo[] = [];
+    try {
+      await paginateSsotPages({
+        initialPath: `/services/data/${version}/ssot/data-model-objects/${encoded}/relationships?dataspace=${encodeURIComponent(ds)}&limit=500`,
+        maxPages: 10,
+        now: this.now,
+        fetchPage: async (path) => {
+          const res = await this.transport.request(orgKey, {
+            method: 'GET',
+            path
+          });
+          if (res.status === 204 || res.data === null || res.data === undefined || res.data === '') {
+            return {};
+          }
+          return res.data;
+        },
+        onPage: (data) => {
+          const batch = parseDmoRelationshipsResponse(data);
+          collected.push(...batch);
+          return batch.length > 0;
+        }
+      });
+    } catch (err) {
+      this.logger?.debug(`Unable to fetch DMO relationships for ${cleanName} (${ds}): ${String(err)}`);
+      return cachedRels;
+    }
+
+    return dedupeRelationships(cachedRels, collected) ?? [];
   }
 
   async submitSql(params: {

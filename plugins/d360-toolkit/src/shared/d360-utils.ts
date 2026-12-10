@@ -5,6 +5,7 @@ import {
   MAX_API_VERSION_OPTIONS,
   RT_PAYLOAD_LIMIT_BYTES,
   type D360ObjectSummary,
+  type D360RelationshipInfo,
   type DataGraphLookupKey,
   type DataGraphQueryInput,
   type DataGraphQueryResult,
@@ -496,10 +497,47 @@ function mergeDataSpaces(a?: readonly string[], b?: readonly string[]): string[]
   return Array.from(new Set([...(a ?? []), ...(b ?? [])]));
 }
 
+export function dedupeRelationships(
+  ...lists: ReadonlyArray<readonly D360RelationshipInfo[] | undefined>
+): D360RelationshipInfo[] | undefined {
+  const byKey = new Map<string, D360RelationshipInfo>();
+  for (const list of lists) {
+    if (!list?.length) continue;
+    for (const rel of list) {
+      const fromObject = rel.fromObject?.trim();
+      const fromField = rel.fromField?.trim();
+      const toObject = rel.toObject?.trim();
+      const toField = rel.toField?.trim();
+      if (!fromObject || !fromField || !toObject || !toField) continue;
+      const key = `${fromObject.toLowerCase()}.${fromField.toLowerCase()}->${toObject.toLowerCase()}.${toField.toLowerCase()}`;
+      const existing = byKey.get(key);
+      if (!existing) {
+        byKey.set(key, {
+          ...(rel.name ? { name: rel.name } : {}),
+          fromObject,
+          fromField,
+          toObject,
+          toField,
+          ...(rel.cardinality ? { cardinality: rel.cardinality } : {}),
+          ...(rel.status ? { status: rel.status } : {})
+        });
+      } else {
+        byKey.set(key, {
+          ...existing,
+          ...(rel.name && !existing.name ? { name: rel.name } : {}),
+          ...(rel.cardinality && !existing.cardinality ? { cardinality: rel.cardinality } : {}),
+          ...(rel.status && !existing.status ? { status: rel.status } : {})
+        });
+      }
+    }
+  }
+  return byKey.size > 0 ? Array.from(byKey.values()) : undefined;
+}
+
 /**
  * Deterministically merge incremental Schema Catalog object batches by object name
- * (case-insensitive), preserving the richest field list, mapped status, record count,
- * and merged Data Space attribution.
+ * (case-insensitive), preserving the richest field list, relationships, mapped status,
+ * record count, and merged Data Space attribution.
  */
 export function mergeCatalogObjects(
   base: readonly D360ObjectSummary[],
@@ -514,6 +552,7 @@ export function mergeCatalogObjects(
       return;
     }
     const mergedSpaces = mergeDataSpaces(existing.dataSpaces, obj.dataSpaces);
+    const mergedRelationships = dedupeRelationships(existing.relationships, obj.relationships);
     const preferredDisplay =
       obj.displayName && obj.displayName.toLowerCase() !== obj.name.toLowerCase()
         ? obj.displayName
@@ -526,6 +565,7 @@ export function mergeCatalogObjects(
       category: obj.category ?? existing.category,
       mapped: existing.mapped || obj.mapped,
       fields: obj.fields.length >= existing.fields.length ? obj.fields : existing.fields,
+      ...(mergedRelationships ? { relationships: mergedRelationships } : {}),
       totalRecords: obj.totalRecords ?? existing.totalRecords,
       ...(mergedSpaces ? { dataSpaces: mergedSpaces } : {})
     });

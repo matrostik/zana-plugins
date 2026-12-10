@@ -1,7 +1,28 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode
+} from 'react';
 import type { SqlExecutionResult } from '../shared/types.ts';
-import { ContextMenu, getSelectedTextInContainer, type ContextMenuItem } from './ContextMenu.tsx';
+import {
+  ContextMenu,
+  getSelectedTextInContainer,
+  isContextMenuKey,
+  runWithSuppressedMenuScroll,
+  type ContextMenuItem
+} from './ContextMenu.tsx';
 import { ErrorAlert } from './ErrorAlert.tsx';
+import {
+  compileSearchMatcher,
+  createMatchCounter,
+  renderTextWithSearchMarks,
+  type SearchMatchSummary
+} from './payload-search.tsx';
 import { useDragDelta } from './ResizeHandle.tsx';
 import { clampNumber, copyTextToClipboard } from './ui-utils.ts';
 
@@ -16,9 +37,13 @@ const CHAR_WIDTH_PX = 7.6;
 const CELL_PADDING_PX = 28;
 const SAMPLE_ROW_LIMIT = 40;
 const COPY_FEEDBACK_MS = 1400;
+const EMPTY_MATCH_SUMMARY: SearchMatchSummary = { totalMatches: 0, truncated: false };
 
 export interface SqlResultsTableProps {
   result: SqlExecutionResult | null;
+  searchQuery?: string;
+  activeMatchIndex?: number;
+  onMatchSummaryChange?: (summary: SearchMatchSummary) => void;
 }
 
 function getColumnKey(col: SqlColumn, index: number): string {
@@ -139,6 +164,7 @@ function SqlResultCell({
   colIdx,
   columnName,
   cell,
+  renderedText,
   isSelected,
   isTabStop,
   isCopied,
@@ -151,6 +177,7 @@ function SqlResultCell({
   colIdx: number;
   columnName: string;
   cell: unknown;
+  renderedText?: ReactNode;
   isSelected: boolean;
   isTabStop: boolean;
   isCopied: boolean;
@@ -175,7 +202,9 @@ function SqlResultCell({
       onContextMenu={(e) => onContextMenu(e, copyValue)}
     >
       <div className="d360-cell-content">
-        <span className={`d360-cell-text${isNull ? ' d360-cell-null' : ''}`}>{displayText}</span>
+        <span className={`d360-cell-text${isNull ? ' d360-cell-null' : ''}`}>
+          {renderedText !== undefined ? renderedText : displayText}
+        </span>
         <button
           type="button"
           tabIndex={-1}
@@ -199,9 +228,15 @@ function SqlResultCell({
 
 /**
  * Paginated SQL results table with draggable, keyboard-accessible, auto-fitting resizable columns,
- * roving-tabindex keyboard navigation, and selectable, copyable cell values.
+ * roving-tabindex keyboard navigation, highlighted output search with auto-scroll, and
+ * selectable, right-click copyable cell values.
  */
-export function SqlResultsTable({ result }: SqlResultsTableProps) {
+export function SqlResultsTable({
+  result,
+  searchQuery = '',
+  activeMatchIndex = 0,
+  onMatchSummaryChange
+}: SqlResultsTableProps) {
   const columns = result?.columns ?? [];
   const rows = result?.rows ?? [];
 
@@ -223,6 +258,61 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
   const contextMenuSeqRef = useRef(0);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tableRef = useRef<HTMLTableElement | null>(null);
+  const lastSummaryRef = useRef<SearchMatchSummary | null>(null);
+
+  const effectiveSearch = searchQuery.trim();
+  const { renderedCellNodes, matchSummary } = useMemo<{
+    renderedCellNodes: ReactNode[][] | null;
+    matchSummary: SearchMatchSummary;
+  }>(() => {
+    if (!result || result.error || columns.length === 0 || rows.length === 0 || !effectiveSearch) {
+      return { renderedCellNodes: null, matchSummary: EMPTY_MATCH_SUMMARY };
+    }
+    const matcher = compileSearchMatcher(effectiveSearch);
+    if (!matcher) {
+      return { renderedCellNodes: null, matchSummary: EMPTY_MATCH_SUMMARY };
+    }
+    const counter = createMatchCounter();
+    const matrix: ReactNode[][] = rows.map((row, rowIdx) =>
+      columns.map((_, colIdx) => {
+        const displayText = formatCellText(row[colIdx]);
+        return renderTextWithSearchMarks(displayText, matcher, counter, `r${rowIdx}-c${colIdx}`);
+      })
+    );
+    return {
+      renderedCellNodes: matrix,
+      matchSummary: { totalMatches: counter.count, truncated: counter.truncated }
+    };
+  }, [result, columns, rows, effectiveSearch]);
+
+  useEffect(() => {
+    if (!onMatchSummaryChange) return;
+    const prev = lastSummaryRef.current;
+    if (prev && prev.totalMatches === matchSummary.totalMatches && prev.truncated === matchSummary.truncated) {
+      return;
+    }
+    lastSummaryRef.current = matchSummary;
+    onMatchSummaryChange(matchSummary);
+  }, [matchSummary, onMatchSummaryChange]);
+
+  useLayoutEffect(() => {
+    const table = tableRef.current;
+    if (!table) return;
+    table.querySelectorAll<HTMLElement>('.d360-search-mark-active').forEach((el) => {
+      el.classList.remove('d360-search-mark-active');
+    });
+    if (!effectiveSearch || matchSummary.totalMatches === 0) return;
+
+    const clampedIdx = clampNumber(activeMatchIndex, 0, matchSummary.totalMatches - 1);
+    const activeMarks = table.querySelectorAll<HTMLElement>(`[data-search-match-index="${clampedIdx}"]`);
+    activeMarks.forEach((el) => el.classList.add('d360-search-mark-active'));
+    const first = activeMarks[0];
+    if (first && typeof first.scrollIntoView === 'function') {
+      runWithSuppressedMenuScroll(() => {
+        first.scrollIntoView({ block: 'center', inline: 'center' });
+      });
+    }
+  }, [result, effectiveSearch, activeMatchIndex, matchSummary.totalMatches]);
 
   useEffect(() => {
     setSelectedCoord(null);
@@ -310,6 +400,33 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     showCopyFeedback(ok ? 'Copied selection' : 'Copy failed', !ok, null);
   };
 
+  const openCellContextMenu = (
+    x: number,
+    y: number,
+    rowIdx: number,
+    colIdx: number,
+    cellKey: string,
+    copyValue: string
+  ) => {
+    setSelectedCoord({ rowIdx, colIdx });
+    const selectedText = getSelectedTextInContainer(tableRef.current);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'copy',
+        label: 'Copy',
+        onSelect: () => {
+          if (selectedText) {
+            void handleCopySelection(selectedText);
+          } else {
+            void handleCopyCell(cellKey, copyValue);
+          }
+        }
+      }
+    ];
+    contextMenuSeqRef.current += 1;
+    setContextMenu({ x, y, items, openSeq: contextMenuSeqRef.current });
+  };
+
   const moveFocusTo = (nextRow: number, nextCol: number) => {
     if (rows.length === 0 || columns.length === 0) return;
     const rowIdx = clampNumber(nextRow, 0, rows.length - 1);
@@ -328,6 +445,12 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     cellKey: string,
     copyValue: string
   ) => {
+    if (isContextMenuKey(e)) {
+      e.preventDefault();
+      const rect = e.currentTarget.getBoundingClientRect();
+      openCellContextMenu(rect.left + 12, rect.bottom - 4, rowIdx, colIdx, cellKey, copyValue);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
       if (!hasNativeSelectionInside(e.currentTarget)) {
         e.preventDefault();
@@ -364,23 +487,7 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
     copyValue: string
   ) => {
     e.preventDefault();
-    setSelectedCoord({ rowIdx, colIdx });
-    const selectedText = getSelectedTextInContainer(tableRef.current);
-    const items: ContextMenuItem[] = [];
-    if (selectedText) {
-      items.push({
-        id: 'copy-selection',
-        label: 'Copy',
-        onSelect: () => void handleCopySelection(selectedText)
-      });
-    }
-    items.push({
-      id: 'copy-cell',
-      label: 'Copy Cell Value',
-      onSelect: () => void handleCopyCell(cellKey, copyValue)
-    });
-    contextMenuSeqRef.current += 1;
-    setContextMenu({ x: e.clientX, y: e.clientY, items, openSeq: contextMenuSeqRef.current });
+    openCellContextMenu(e.clientX, e.clientY, rowIdx, colIdx, cellKey, copyValue);
   };
 
   const tabStopCoord = selectedCoord ?? { rowIdx: 0, colIdx: 0 };
@@ -448,6 +555,7 @@ export function SqlResultsTable({ result }: SqlResultsTableProps) {
                       colIdx={colIdx}
                       columnName={col.name}
                       cell={row[colIdx]}
+                      renderedText={renderedCellNodes ? renderedCellNodes[rowIdx]?.[colIdx] : undefined}
                       isSelected={isSelected}
                       isTabStop={isTabStop}
                       isCopied={copiedCellKey === cellKey}

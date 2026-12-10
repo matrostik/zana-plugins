@@ -103,6 +103,24 @@ export interface D360FieldInfo {
   nullable?: boolean;
 }
 
+export type D360RelationshipCardinality =
+  | 'ONETOONE'
+  | 'NTOONE'
+  | 'MANYTOONE'
+  | 'ONETOMANY'
+  | 'MANYTOMANY'
+  | string;
+
+export interface D360RelationshipInfo {
+  name?: string;
+  fromObject: string;
+  fromField: string;
+  toObject: string;
+  toField: string;
+  cardinality?: D360RelationshipCardinality;
+  status?: string;
+}
+
 export interface D360ObjectSummary {
   name: string;
   displayName: string;
@@ -110,6 +128,7 @@ export interface D360ObjectSummary {
   category?: string;
   mapped: boolean;
   fields: D360FieldInfo[];
+  relationships?: D360RelationshipInfo[];
   totalRecords?: number;
   dataSpaces?: string[];
 }

@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import type { SqlTabRecord } from '../shared/types.ts';
+import type { SqlWorkbenchDrawerMode } from './sqlWorkbenchStateStore.ts';
 import { D360_TAB_DRAG_MIME, moveTabIdByOffset, reorderTabIds } from './ui-utils.ts';
 
 export interface SqlTabStripProps {
   tabs: SqlTabRecord[];
   activeTabId: string;
   runningTabIds: ReadonlySet<string>;
-  drawer: 'none' | 'saved' | 'history';
+  drawer: SqlWorkbenchDrawerMode;
   savedCount: number;
   historyCount: number;
   onSelectTab: (id: string) => void;
@@ -14,7 +15,7 @@ export interface SqlTabStripProps {
   onRenameTab: (tab: SqlTabRecord, nextTitle: string) => void;
   onCloseTab: (id: string) => void;
   onReorderTabs: (nextTabIds: string[]) => void;
-  onToggleDrawer: (target: 'saved' | 'history') => void;
+  onToggleDrawer: (target: Exclude<SqlWorkbenchDrawerMode, 'none'>) => void;
 }
 
 interface DropIndicator {
@@ -273,13 +274,21 @@ function SqlDrawerButtons({
   historyCount,
   onToggleDrawer
 }: {
-  drawer: 'none' | 'saved' | 'history';
+  drawer: SqlWorkbenchDrawerMode;
   savedCount: number;
   historyCount: number;
-  onToggleDrawer: (target: 'saved' | 'history') => void;
+  onToggleDrawer: (target: Exclude<SqlWorkbenchDrawerMode, 'none'>) => void;
 }) {
   return (
     <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+      <button
+        type="button"
+        className={`d360-btn d360-btn-sm ${drawer === 'join' ? 'd360-btn-primary' : ''}`}
+        onClick={() => onToggleDrawer('join')}
+        title="Open visual Data 360 SQL Join Builder"
+      >
+        ⋈ Joins
+      </button>
       <button
         type="button"
         className={`d360-btn d360-btn-sm ${drawer === 'saved' ? 'd360-btn-primary' : ''}`}
