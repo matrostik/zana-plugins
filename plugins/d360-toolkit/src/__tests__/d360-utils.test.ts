@@ -16,14 +16,19 @@ import {
 
 describe('d360-utils', () => {
   describe('buildStarterSql', () => {
-    it('builds default, prefixed, unprefixed, and catalog-sampled starter SQL', () => {
-      expect(buildStarterSql('default')).toContain('FROM ssot__Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea' })).toContain('FROM emea_Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea_' })).toContain('FROM emea_Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea', sampleObjectName: 'emea_Order__dlm' })).toContain(
-        'FROM emea_Order__dlm'
+    it('builds comment-only starter SQL headers without pre-filling a table', () => {
+      expect(buildStarterSql('default')).toBe('-- Data 360 Query Studio · Data Space: default\n');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\n'
       );
-      expect(buildStarterSql('retail')).toContain('Data Space: retail');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea_' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\n'
+      );
+      expect(buildStarterSql('retail')).toBe('-- Data 360 Query Studio · Data Space: retail\n');
+      expect(buildStarterSql('default')).not.toMatch(/\bFROM\b/i);
+      expect(buildStarterSql('sales_emea', { prefix: 'emea', sampleObjectName: 'emea_Order__dlm' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\nSELECT *\nFROM emea_Order__dlm\nLIMIT 50'
+      );
     });
   });
 

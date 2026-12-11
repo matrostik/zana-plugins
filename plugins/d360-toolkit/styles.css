@@ -2469,6 +2469,14 @@
   letter-spacing: 0.03em;
 }
 
+.d360-join-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
 .d360-join-loading-hint {
   font-size: 10.5px;
   font-weight: 500;
@@ -2680,6 +2688,13 @@
   font-size: 11.5px;
   color: var(--d360-text-muted);
   padding: 4px 2px;
+}
+
+.d360-join-mismatch-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
 }
 
 .d360-join-picker-list {

@@ -58,8 +58,8 @@ export function isSystemD360Object(
 }
 
 /**
- * Build a Data-Space-aware starter SQL query using the first discovered object
- * or the Data Space's prefix (falling back to `ssot__Individual__dlm` in `default`).
+ * Build a Data-Space-aware starter SQL header. Returns a comment-only header by default
+ * unless `sampleObjectName` is explicitly provided.
  */
 export function buildStarterSql(
   dataspace: string,
@@ -67,13 +67,14 @@ export function buildStarterSql(
 ): string {
   const ds = dataspace.trim() || DEFAULT_DATASPACE;
   const prefix = options.prefix?.trim().replace(/_+$/, '');
-  const sampleObj =
-    options.sampleObjectName?.trim() ||
-    (prefix && ds.toLowerCase() !== DEFAULT_DATASPACE ? `${prefix}_Individual__dlm` : 'ssot__Individual__dlm');
   const header = prefix
     ? `-- Data 360 Query Studio · Data Space: ${ds} (prefix: ${prefix})`
     : `-- Data 360 Query Studio · Data Space: ${ds}`;
-  return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
+  const sampleObj = options.sampleObjectName?.trim();
+  if (sampleObj) {
+    return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
+  }
+  return `${header}\n`;
 }
 
 /**

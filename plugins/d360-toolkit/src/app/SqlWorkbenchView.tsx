@@ -135,6 +135,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
   const [joinDrawerWidth, setJoinDrawerWidth] = useState(DEFAULT_JOIN_DRAWER_WIDTH);
   const [pendingJoinTarget, setPendingJoinTarget] = useState<{ seq: number; objectName: string } | null>(null);
+  const pendingJoinTargetSeqRef = useRef(0);
 
   const showSystemObjects = props.showSystemObjects ?? localShowSystemObjects;
   const setShowSystemObjects = props.onToggleSystemObjects ?? setLocalShowSystemObjects;
@@ -540,8 +541,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     const starterSql =
       pendingForSpace?.sql ??
       buildStarterSql(targetDataspace, {
-        prefix: effectiveDataspacePrefix,
-        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
+        prefix: effectiveDataspacePrefix
       });
     const pendingSavedQueryId = pendingForSpace?.savedQueryId;
 
@@ -575,7 +575,6 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     spaceKey,
     isSynced,
     effectiveDataspacePrefix,
-    visibleCatalog,
     catalog,
     tabs.length,
     spaceTabs.length,
@@ -625,7 +624,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handleJoinObjectFromSchema = (objectName: string) => {
     setDrawer('join');
-    setPendingJoinTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, objectName }));
+    pendingJoinTargetSeqRef.current += 1;
+    setPendingJoinTarget({ seq: pendingJoinTargetSeqRef.current, objectName });
   };
 
   const handleEditorDelta = (deltaPx: number) => {
@@ -678,8 +678,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const handleNewTab = async () => {
     try {
       const starterSql = buildStarterSql(dataspace, {
-        prefix: effectiveDataspacePrefix,
-        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
+        prefix: effectiveDataspacePrefix
       });
       const created = await rpcCall<SqlTabRecord>('workbench.saveTab', {
         projectId,
@@ -964,7 +963,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           />
           {drawer === 'join' ? (
             <SqlJoinBuilderDrawer
-              key={activeTab?.id ?? 'default'}
+              key={`${orgKey ?? ''}::${dataspace}::${activeTab?.id ?? 'default'}`}
               width={joinDrawerWidth}
               orgKey={orgKey}
               dataspace={dataspace}
