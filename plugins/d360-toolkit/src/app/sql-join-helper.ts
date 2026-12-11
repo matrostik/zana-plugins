@@ -401,6 +401,29 @@ function inferUnifiedLinkForward(
   };
 }
 
+/**
+ * Infers directional `UnifiedLink*` bridge edges across a set of catalog objects
+ * so Schema Map can optionally visualize Identity Resolution bridge links.
+ */
+export function inferUnifiedLinkEdges(objects: readonly D360ObjectSummary[]): JoinGraphEdge[] {
+  const linkObjects = objects.filter((o) => classifyUnifiedObject(o.name).role === 'link');
+  if (linkObjects.length === 0) return [];
+  const edges: JoinGraphEdge[] = [];
+  const seen = new Set<string>();
+  for (const linkObj of linkObjects) {
+    for (const peerObj of objects) {
+      if (peerObj.name.toLowerCase() === linkObj.name.toLowerCase()) continue;
+      const edge = inferUnifiedLinkForward(linkObj, peerObj);
+      if (!edge) continue;
+      const key = `${edge.fromObject.toLowerCase()}.${edge.fromField.toLowerCase()}->${edge.toObject.toLowerCase()}.${edge.toField.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      edges.push(edge);
+    }
+  }
+  return edges;
+}
+
 function inferUnifiedLinkEdge(leftObj: D360ObjectSummary, rightObj: D360ObjectSummary): JoinGraphEdge | null {
   const forward = inferUnifiedLinkForward(leftObj, rightObj);
   if (forward) return forward;

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
-import { UI_SQL_PAGE_SIZE, type SqlExecutionResult } from '../shared/types.ts';
+import { SQL_LONG_POLL_DEFAULT_MS, UI_SQL_PAGE_SIZE, type SqlExecutionResult } from '../shared/types.ts';
 import {
   activateSqlWorkbenchProject,
   beginProjectSqlSessionSync,
@@ -85,16 +85,33 @@ export function mergeSqlExecutionResult(
       : incoming.columns;
   const totalRowCount = resolveMergedTotalRowCount(prevSame, incoming, limit, offset);
   const hasMore = resolveMergedHasMore(incoming, totalRowCount, limit, offset);
+  const expirationTime = incoming.expirationTime ?? prevSame?.expirationTime;
+  const warnings =
+    prevSame && prevSame.warnings.length > 0
+      ? incoming.warnings.length > 0
+        ? Array.from(new Set([...prevSame.warnings, ...incoming.warnings]))
+        : prevSame.warnings
+      : incoming.warnings;
 
   if (
     offset === incoming.offset &&
     columns === incoming.columns &&
     totalRowCount === incoming.totalRowCount &&
-    hasMore === incoming.hasMore
+    hasMore === incoming.hasMore &&
+    expirationTime === incoming.expirationTime &&
+    warnings === incoming.warnings
   ) {
     return incoming;
   }
-  return { ...incoming, offset, columns, totalRowCount, hasMore };
+  return {
+    ...incoming,
+    offset,
+    columns,
+    totalRowCount,
+    hasMore,
+    warnings,
+    ...(expirationTime !== undefined ? { expirationTime } : {})
+  };
 }
 
 export function sanitizeTabResultsForUnmount(
@@ -529,7 +546,8 @@ async function executePollStatusStep(params: {
       orgKey: targetOrg,
       queryId,
       dataspace: ds,
-      pageSize: fetchLimit
+      pageSize: fetchLimit,
+      waitTimeMs: SQL_LONG_POLL_DEFAULT_MS
     });
     if (!isRunCurrent(tabId, expectedStateKey, runSeq)) return;
     const latestPrev = committedRef.current.state.tabResults[tabId];

@@ -1571,4 +1571,80 @@ describe('Query Studio enhancements', () => {
     expect(rowsCalls).toBe(0);
     expect(nextBtn.disabled).toBe(false);
   });
+
+  it('displays Data 360 SQL progress percentage while polling, passes waitTimeMs, and renders query advisory warnings', async () => {
+    const statusArgsSeen: Array<Record<string, unknown> | undefined> = [];
+    let polls = 0;
+    setupDefaultRpc((method, args) => {
+      if (method === 'sql.submit') {
+        return {
+          queryId: 'q-prog-1',
+          status: 'RUNNING',
+          progress: 0.25,
+          columns: [],
+          rows: [],
+          returnedRowCount: 0,
+          totalRowCount: null,
+          offset: 0,
+          hasMore: false,
+          latencyMs: 10,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: ['Query has no LIMIT/FETCH clause — add LIMIT when exploring large tables.']
+        } satisfies SqlExecutionResult;
+      }
+      if (method === 'sql.status') {
+        statusArgsSeen.push(args);
+        polls += 1;
+        if (polls === 1) {
+          return {
+            queryId: 'q-prog-1',
+            status: 'RUNNING',
+            progress: 0.72,
+            columns: [],
+            rows: [],
+            returnedRowCount: 0,
+            totalRowCount: null,
+            offset: 0,
+            hasMore: false,
+            latencyMs: 15,
+            dataspace: 'default',
+            transportMode: 'native-fetch',
+            warnings: []
+          } satisfies SqlExecutionResult;
+        }
+        return {
+          queryId: 'q-prog-1',
+          status: 'FINISHED',
+          progress: 1,
+          columns: [{ name: 'id', type: 'TEXT' }],
+          rows: [['done-row']],
+          returnedRowCount: 1,
+          totalRowCount: 1,
+          offset: 0,
+          hasMore: false,
+          latencyMs: 20,
+          dataspace: 'default',
+          transportMode: 'native-fetch',
+          warnings: []
+        } satisfies SqlExecutionResult;
+      }
+      return undefined;
+    });
+
+    render(<D360ProjectTab />);
+    expect(await screen.findByText('Query 1.sql')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /Run Query/i }));
+
+    // Initial submit renders progress % and advisory banner immediately
+    expect((await screen.findByTestId('d360-sql-status-badge')).textContent).toBe('RUNNING · 25%');
+    expect((await screen.findByTestId('d360-sql-warnings')).textContent).toContain('LIMIT/FETCH');
+
+    // Polling updates progress % -> FINISHED and passes waitTimeMs=5000
+    expect(await screen.findByText('done-row', {}, { timeout: 3000 })).toBeTruthy();
+    expect(screen.getByTestId('d360-sql-status-badge').textContent).toBe('FINISHED');
+    expect(screen.getByTestId('d360-sql-warnings').textContent).toContain('LIMIT/FETCH');
+    expect(statusArgsSeen.some((a) => a?.waitTimeMs === 5000)).toBe(true);
+  });
 });

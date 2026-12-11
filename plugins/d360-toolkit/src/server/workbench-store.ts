@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import type { PluginDatabase } from '@zana-ai/zcc-plugin-sdk/server';
-import { buildStarterSql } from '../shared/d360-utils.ts';
+import type { PluginDatabase, ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
+import { buildStarterSql, dedupeRelationships } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
   DEFAULT_DATASPACE,
   MAX_HISTORY_ENTRIES,
+  type D360RelationshipInfo,
   type DataGraphHistoryRecord,
   type DataGraphHistoryStatus,
   type DataGraphLookupKey,
@@ -15,6 +16,8 @@ import {
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
+  type SchemaMapLayoutState,
+  type SchemaMapNodePosition,
   type SqlExecutionResult,
   type SqlQueryStatusState,
   type SqlTabRecord
@@ -155,7 +158,16 @@ const MIGRATIONS: readonly string[] = [
        FROM sql_tabs
      ) AS ranked
      WHERE sql_tabs.rowid = ranked.rid`,
-  `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project_ds_pos ON sql_tabs(project_id, dataspace, position ASC, updated_at ASC)`
+  `CREATE INDEX IF NOT EXISTS idx_sql_tabs_project_ds_pos ON sql_tabs(project_id, dataspace, position ASC, updated_at ASC)`,
+  // Schema Map persisted manual node positions per (project, org, dataspace).
+  `CREATE TABLE IF NOT EXISTS schema_map_layouts (
+    project_id TEXT NOT NULL,
+    org_key TEXT NOT NULL,
+    dataspace TEXT NOT NULL,
+    positions_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (project_id, org_key, dataspace)
+  )`
 ];
 
 const ORG_PREFS_COLUMNS =
@@ -244,6 +256,25 @@ function parseLookupKeysJson(raw: string): DataGraphLookupKey[] {
   }
 }
 
+export function sanitizeSchemaMapPositions(raw: unknown): Record<string, SchemaMapNodePosition> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, SchemaMapNodePosition> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    if (!cleanKey || !value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const rec = value as Record<string, unknown>;
+    if (typeof rec.x !== 'number' || !Number.isFinite(rec.x) || typeof rec.y !== 'number' || !Number.isFinite(rec.y)) {
+      continue;
+    }
+    out[cleanKey] = {
+      x: Math.round(rec.x),
+      y: Math.round(rec.y),
+      ...(rec.pinned === true ? { pinned: true } : {})
+    };
+  }
+  return out;
+}
+
 function mapGraphHistoryRow(r: GraphHistoryRow): DataGraphHistoryRecord {
   return {
     id: r.id,
@@ -300,13 +331,17 @@ function toGraphHistoryRecord(
   };
 }
 
+export type StoreLogger = Pick<ZccPluginApi['log'], 'warn'>;
+
 export class WorkbenchStore {
   private readonly db: PluginDatabase;
   private readonly now: () => number;
+  private readonly logger?: StoreLogger;
 
-  constructor(db: PluginDatabase, now: () => number = () => Date.now()) {
+  constructor(db: PluginDatabase, now: () => number = () => Date.now(), logger?: StoreLogger) {
     this.db = db;
     this.now = now;
+    this.logger = logger;
     this.db.migrate(MIGRATIONS);
   }
 
@@ -464,6 +499,7 @@ export class WorkbenchStore {
     this.db.prepare(`DELETE FROM project_org_dataspaces WHERE org_key IN (${placeholders})`).run(...keys);
     this.db.prepare(`DELETE FROM org_prefs WHERE org_key IN (${placeholders})`).run(...keys);
     this.db.prepare(`DELETE FROM schema_cache WHERE org_key IN (${placeholders})`).run(...keys);
+    this.db.prepare(`DELETE FROM schema_map_layouts WHERE org_key IN (${placeholders})`).run(...keys);
   }
 
   getCachedCatalog(orgKey: string, dataspace: string): SchemaCatalog | null {
@@ -512,6 +548,114 @@ export class WorkbenchStore {
         catalog.cachedAt,
         catalog.dataspacePrefix ?? null
       );
+  }
+
+  /**
+   * Merge newly fetched relationship lists into an existing cached catalog so lazy focus hydration
+   * and bulk relationship sync survive page reloads without invalidating the rest of the catalog.
+   */
+  mergeObjectRelationshipsIntoCatalogCache(
+    orgKey: string,
+    dataspace: string,
+    updatesByObjectLower: ReadonlyMap<string, readonly D360RelationshipInfo[]>,
+    options: { replace?: boolean } = {}
+  ): SchemaCatalog | null {
+    if (updatesByObjectLower.size === 0) return this.getCachedCatalog(orgKey, dataspace);
+    const cached = this.getCachedCatalog(orgKey, dataspace);
+    if (!cached) return null;
+    let changed = false;
+    const nextObjects = cached.objects.map((obj) => {
+      const key = obj.name.toLowerCase();
+      if (!updatesByObjectLower.has(key)) return obj;
+      const incoming = updatesByObjectLower.get(key) ?? [];
+      if (options.replace) {
+        const reconciled = dedupeRelationships(incoming);
+        const hadPrev = Boolean(obj.relationships?.length);
+        if (!reconciled && !hadPrev) return obj;
+        changed = true;
+        if (!reconciled) {
+          const { relationships: _removed, ...rest } = obj;
+          return rest;
+        }
+        return { ...obj, relationships: reconciled };
+      }
+      if (incoming.length === 0) return obj;
+      const merged = dedupeRelationships(incoming, obj.relationships);
+      if (!merged) return obj;
+      changed = true;
+      return { ...obj, relationships: merged };
+    });
+    if (!changed) return cached;
+    const updated: SchemaCatalog = { ...cached, objects: nextObjects };
+    this.saveCachedCatalog(updated);
+    return updated;
+  }
+
+  getSchemaMapLayout(projectId: string, orgKey: string, dataspace: string): SchemaMapLayoutState | null {
+    const cleanOrg = orgKey.trim();
+    const cleanDs = dataspace.trim() || DEFAULT_DATASPACE;
+    if (!projectId.trim() || !cleanOrg) return null;
+    const row = this.db
+      .prepare(
+        `SELECT positions_json, updated_at
+         FROM schema_map_layouts
+         WHERE project_id = ? AND org_key = ? AND dataspace = ?`
+      )
+      .get(projectId, cleanOrg, cleanDs) as { positions_json: string; updated_at: number } | undefined;
+    if (!row) return null;
+    try {
+      const parsed = JSON.parse(row.positions_json);
+      return {
+        projectId,
+        orgKey: cleanOrg,
+        dataspace: cleanDs,
+        positions: sanitizeSchemaMapPositions(parsed),
+        updatedAt: row.updated_at
+      };
+    } catch (err) {
+      this.logger?.warn(
+        `[WorkbenchStore] Failed to parse schema_map_layouts JSON (project=${projectId}, org=${cleanOrg}, dataspace=${cleanDs}): ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
+      return null;
+    }
+  }
+
+  saveSchemaMapLayout(input: {
+    projectId: string;
+    orgKey: string;
+    dataspace: string;
+    positions: Record<string, SchemaMapNodePosition>;
+  }): SchemaMapLayoutState {
+    const cleanOrg = input.orgKey.trim();
+    const cleanDs = input.dataspace.trim() || DEFAULT_DATASPACE;
+    const sanitized = sanitizeSchemaMapPositions(input.positions);
+    const updatedAt = this.now();
+    this.db
+      .prepare(
+        `INSERT INTO schema_map_layouts (project_id, org_key, dataspace, positions_json, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(project_id, org_key, dataspace) DO UPDATE SET
+           positions_json = excluded.positions_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(input.projectId, cleanOrg, cleanDs, JSON.stringify(sanitized), updatedAt);
+    return {
+      projectId: input.projectId,
+      orgKey: cleanOrg,
+      dataspace: cleanDs,
+      positions: sanitized,
+      updatedAt
+    };
+  }
+
+  deleteSchemaMapLayout(projectId: string, orgKey: string, dataspace: string): void {
+    const cleanOrg = orgKey.trim();
+    const cleanDs = dataspace.trim() || DEFAULT_DATASPACE;
+    this.db
+      .prepare('DELETE FROM schema_map_layouts WHERE project_id = ? AND org_key = ? AND dataspace = ?')
+      .run(projectId, cleanOrg, cleanDs);
   }
 
   listTabs(projectId: string, dataspace?: string | null, options: { prefix?: string } = {}): SqlTabRecord[] {

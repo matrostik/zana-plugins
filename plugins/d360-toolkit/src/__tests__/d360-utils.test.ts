@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  analyzeData360SqlAdvisories,
   buildCountSql,
   buildDataGraphQueryPath,
   buildStarterSql,
@@ -8,6 +9,7 @@ import {
   isValidApiVersion,
   mergeCatalogObjects,
   normalizeDataGraphResult,
+  parseApiVersionMajor,
   parseApiVersionsResponse,
   stripLeadingSqlComments,
   truncateCellForAgent,
@@ -16,14 +18,19 @@ import {
 
 describe('d360-utils', () => {
   describe('buildStarterSql', () => {
-    it('builds default, prefixed, unprefixed, and catalog-sampled starter SQL', () => {
-      expect(buildStarterSql('default')).toContain('FROM ssot__Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea' })).toContain('FROM emea_Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea_' })).toContain('FROM emea_Individual__dlm');
-      expect(buildStarterSql('sales_emea', { prefix: 'emea', sampleObjectName: 'emea_Order__dlm' })).toContain(
-        'FROM emea_Order__dlm'
+    it('builds comment-only starter SQL headers without pre-filling a table', () => {
+      expect(buildStarterSql('default')).toBe('-- Data 360 Query Studio · Data Space: default\n');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\n'
       );
-      expect(buildStarterSql('retail')).toContain('Data Space: retail');
+      expect(buildStarterSql('sales_emea', { prefix: 'emea_' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\n'
+      );
+      expect(buildStarterSql('retail')).toBe('-- Data 360 Query Studio · Data Space: retail\n');
+      expect(buildStarterSql('default')).not.toMatch(/\bFROM\b/i);
+      expect(buildStarterSql('sales_emea', { prefix: 'emea', sampleObjectName: 'emea_Order__dlm' })).toBe(
+        '-- Data 360 Query Studio · Data Space: sales_emea (prefix: emea)\nSELECT *\nFROM emea_Order__dlm\nLIMIT 50'
+      );
     });
   });
 
@@ -323,6 +330,100 @@ describe('d360-utils', () => {
       expect(parseApiVersionsResponse(null)).toEqual([]);
       expect(parseApiVersionsResponse([entry('66.0'), entry('65.0')], 1)).toEqual(['v66.0']);
       expect(parseApiVersionsResponse([entry('66.0')], 0)).toEqual([]);
+    });
+  });
+
+  describe('parseApiVersionMajor & analyzeData360SqlAdvisories', () => {
+    it('parses major integer from Salesforce API versions', () => {
+      expect(parseApiVersionMajor('v66.0')).toBe(66);
+      expect(parseApiVersionMajor('63.0')).toBe(63);
+      expect(parseApiVersionMajor('bogus')).toBe(0);
+    });
+
+    it('detects missing LIMIT/FETCH, SQL OFFSET, and KQ_* =/!= joins while skipping safe queries', () => {
+      expect(analyzeData360SqlAdvisories('SELECT * FROM ssot__Individual__dlm')).toHaveLength(1);
+      expect(analyzeData360SqlAdvisories('SELECT * FROM ssot__Individual__dlm')[0]).toContain('LIMIT/FETCH');
+
+      expect(analyzeData360SqlAdvisories('SELECT * FROM ssot__Individual__dlm LIMIT 50')).toEqual([]);
+      expect(analyzeData360SqlAdvisories('SELECT * FROM ssot__Individual__dlm FETCH FIRST 10 ROWS ONLY')).toEqual([]);
+      expect(analyzeData360SqlAdvisories('SELECT COUNT(*) FROM ssot__Individual__dlm')).toEqual([]);
+      expect(analyzeData360SqlAdvisories('SELECT 1')).toEqual([]);
+      expect(analyzeData360SqlAdvisories('EXPLAIN SELECT * FROM ssot__Individual__dlm')).toEqual([]);
+      expect(analyzeData360SqlAdvisories('SHOW TABLES')).toEqual([]);
+
+      // Grouped aggregate without LIMIT still flags missing LIMIT
+      expect(
+        analyzeData360SqlAdvisories('SELECT country__c, COUNT(*) FROM ssot__Individual__dlm GROUP BY country__c')
+      ).toHaveLength(1);
+
+      // SQL OFFSET advisory (even with LIMIT)
+      const offsetWarnings = analyzeData360SqlAdvisories(
+        'SELECT ssot__Id__c FROM ssot__Individual__dlm LIMIT 50 OFFSET 100'
+      );
+      expect(offsetWarnings).toHaveLength(1);
+      expect(offsetWarnings[0]).toContain('SQL OFFSET');
+
+      // KQ_* = / != / <> join trap vs safe IS NOT DISTINCT FROM
+      const kqEqWarnings = analyzeData360SqlAdvisories(
+        'SELECT a.id FROM a__dlm a JOIN b__dlm b ON a.KQ_Id__c = b.KQ_Id__c LIMIT 10'
+      );
+      expect(kqEqWarnings).toHaveLength(1);
+      expect(kqEqWarnings[0]).toContain('IS NOT DISTINCT FROM');
+
+      expect(
+        analyzeData360SqlAdvisories(
+          'SELECT a.id FROM a__dlm a JOIN b__dlm b ON a.KQ_Id__c != b.KQ_Id__c LIMIT 10'
+        )[0]
+      ).toContain('Key Qualifier');
+
+      expect(
+        analyzeData360SqlAdvisories(
+          'SELECT a.id FROM a__dlm a JOIN b__dlm b ON a.KQ_Id__c IS NOT DISTINCT FROM b.KQ_Id__c LIMIT 10'
+        )
+      ).toEqual([]);
+
+      // Ignores OFFSET and KQ_ comparisons inside comments/literals
+      expect(
+        analyzeData360SqlAdvisories(
+          "-- OFFSET 50\nSELECT 'KQ_Id__c = 1' FROM ssot__Individual__dlm LIMIT 10"
+        )
+      ).toEqual([]);
+
+      // IS NOT DISTINCT FROM contains FROM keyword and must not break ungrouped aggregate exemption
+      expect(
+        analyzeData360SqlAdvisories(
+          'SELECT COUNT(*) FROM a__dlm a JOIN b__dlm b ON a.KQ_Id__c IS NOT DISTINCT FROM b.KQ_Id__c'
+        )
+      ).toEqual([]);
+
+      // UNION with ungrouped branch still flags unbounded branch
+      expect(
+        analyzeData360SqlAdvisories('SELECT * FROM a__dlm UNION ALL SELECT COUNT(*) FROM b__dlm')
+      ).toHaveLength(1);
+
+      // Column named offset in projection/filter must not trigger OFFSET advisory
+      expect(
+        analyzeData360SqlAdvisories('SELECT offset, t.offset FROM a__dlm t WHERE offset > 0 LIMIT 10')
+      ).toEqual([]);
+      expect(
+        analyzeData360SqlAdvisories('WITH s AS (SELECT * FROM a__dlm LIMIT 10) SELECT offset FROM s LIMIT 10')
+      ).toEqual([]);
+
+      // Bare aliases on ungrouped aggregate projections must not emit missing-LIMIT warnings
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt FROM ssot__Individual__dlm')
+      ).toEqual([]);
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt, SUM(amount__c) total FROM sales__dlm')
+      ).toEqual([]);
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt, region__c FROM sales__dlm')
+      ).toHaveLength(1);
+
+      // Range operators >= and <= on KQ_* must not trigger equality advisory
+      expect(
+        analyzeData360SqlAdvisories('SELECT id FROM a__dlm WHERE row_num >= a__dlm.KQ_Id__c AND row_num <= b__dlm.KQ_Id__c LIMIT 10')
+      ).toEqual([]);
     });
   });
 });

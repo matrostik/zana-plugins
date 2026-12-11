@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   defaultCommandRunner,
   probeSfCli,
+  SalesforceApiError,
   SfSessionTransport,
   type CommandRunner,
   type FetchLike
@@ -437,5 +438,256 @@ describe('SfSessionTransport', () => {
 
     const orgsAfter = await transport.logoutOrg({ orgKey: 'old-uat' });
     expect(orgsAfter).toEqual([]);
+  });
+
+  it('retries GET requests on 429/502/503/504 honoring Retry-After and exposes SalesforceApiError details', async () => {
+    const sleepCalls: number[] = [];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: 'tok-1' } })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let attempts = 0;
+    const fetchImpl: FetchLike = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) {
+        return {
+          ok: false,
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? '2' : null) },
+          text: async () => JSON.stringify([{ errorCode: 'REQUEST_LIMIT_EXCEEDED', message: 'Rate limited' }])
+        };
+      }
+      if (attempts === 2) {
+        return {
+          ok: false,
+          status: 503,
+          statusText: 'Service Unavailable',
+          text: async () => 'Temporarily unavailable'
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => JSON.stringify({ ok: true })
+      };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      fetchImpl,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      random: () => 0.5
+    });
+
+    const res = await transport.request<{ ok: boolean }>('d360-prod', {
+      method: 'GET',
+      path: '/services/data/v66.0/ssot/query-sql/qid-1'
+    });
+    expect(res.data.ok).toBe(true);
+    expect(attempts).toBe(3);
+    expect(sleepCalls[0]).toBe(2000);
+    expect(sleepCalls[1]).toBe(1000);
+  });
+
+  it('retries POST only on 429 and fails immediately with SalesforceApiError on 503', async () => {
+    const sleepCalls: number[] = [];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: 'tok-1' } })
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let postCalls = 0;
+    const fetchImpl: FetchLike = vi.fn(async () => {
+      postCalls++;
+      if (postCalls === 1) {
+        return {
+          ok: false,
+          status: 429,
+          statusText: 'Too Many Requests',
+          headers: { get: (n: string) => (n.toLowerCase() === 'retry-after' ? '1' : null) },
+          text: async (): Promise<string> => 'Throttle'
+        };
+      }
+      return {
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        text: async (): Promise<string> =>
+          JSON.stringify([{ errorCode: 'SERVICE_UNAVAILABLE', message: 'Backend overloaded' }])
+      };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      fetchImpl,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      random: () => 0.5
+    });
+
+    let caught: unknown;
+    try {
+      await transport.request('d360-prod', {
+        method: 'POST',
+        path: '/services/data/v66.0/ssot/query-sql',
+        body: { sql: 'SELECT 1' }
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SalesforceApiError);
+    expect((caught as SalesforceApiError).status).toBe(503);
+    expect((caught as SalesforceApiError).errorCode).toBe('SERVICE_UNAVAILABLE');
+    // 1st attempt returned 429 (retried), 2nd returned 503 (NOT retried for POST)
+    expect(postCalls).toBe(2);
+    expect(sleepCalls).toEqual([1000]);
+  });
+
+  it('parses CLI rest fallback errors into SalesforceApiError and retries GET on 429', async () => {
+    const sleepCalls: number[] = [];
+    let restCalls = 0;
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return {
+          exitCode: 0,
+          stderr: '',
+          stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: '[REDACTED]' } })
+        };
+      }
+      if (args[0] === 'org' && args[1] === 'auth') {
+        return { exitCode: 1, stdout: '', stderr: 'Unknown command' };
+      }
+      if (args[0] === 'api' && args[1] === 'request' && args[2] === 'rest') {
+        restCalls++;
+        if (restCalls === 1) {
+          return {
+            exitCode: 1,
+            stdout: '',
+            stderr: JSON.stringify({ statusCode: 429, message: 'HTTP 429 Too Many Requests' })
+          };
+        }
+        return {
+          exitCode: 1,
+          stdout: JSON.stringify([{ errorCode: '42704', message: 'Query not found (404)' }]),
+          stderr: ''
+        };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      random: () => 0.5
+    });
+
+    let caught: unknown;
+    try {
+      await transport.request('cli-org', { method: 'GET', path: '/services/data/v66.0/ssot/query-sql/qid-1' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SalesforceApiError);
+    expect((caught as SalesforceApiError).status).toBe(404);
+    expect((caught as SalesforceApiError).errorCode).toBe('42704');
+    expect(restCalls).toBe(2);
+    expect(sleepCalls).toEqual([500]);
+  });
+
+  it('combines trimmed stdout/stderr and ignores incidental numbers like 503 or 404 without HTTP status context', async () => {
+    const sleepCalls: number[] = [];
+    let restCalls = 0;
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: '[REDACTED]' } }) };
+      }
+      if (args[0] === 'org' && args[1] === 'auth') return { exitCode: 1, stdout: '', stderr: 'Unknown command' };
+      if (args[0] === 'api' && args[1] === 'request' && args[2] === 'rest') {
+        restCalls++;
+        if (restCalls === 1) {
+          // Whitespace-only stdout must NOT discard stderr containing HTTP 503 context
+          return { exitCode: 1, stdout: '  \n', stderr: 'HTTP 503 Service Unavailable' };
+        }
+        // Bare numbers (503 / 404 / 502) without HTTP status context must stay status=500 and NOT retry
+        return { exitCode: 1, stdout: 'query q-404 failed at row 503 offset=502', stderr: '' };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      random: () => 0.5
+    });
+
+    let caught: unknown;
+    try {
+      await transport.request('cli-org', { method: 'GET', path: '/services/data/v66.0/ssot/query-sql/q-404' });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(SalesforceApiError);
+    expect((caught as SalesforceApiError).status).toBe(500);
+    expect(restCalls).toBe(2);
+    expect(sleepCalls).toEqual([500]);
+  });
+
+  it('enforces req.timeoutMs deadline across retry sleeps and follow-up attempts', async () => {
+    let clock = 0;
+    const sleepCalls: number[] = [];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: 'tok-1' } }) };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let fetchAttempt = 0;
+    const fetchImpl: FetchLike = vi.fn(async () => {
+      fetchAttempt++;
+      clock += 600;
+      return {
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { get: () => (fetchAttempt === 1 ? '0.4' : '5') },
+        text: async () => 'Rate limited'
+      };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      fetchImpl,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+        clock += ms;
+      }
+    });
+
+    // Total budget 1500ms: attempt 1 takes 600ms + sleeps 400ms (remaining 500ms); attempt 2 takes 600ms (elapsed 1600ms) -> abort retry immediately
+    await expect(
+      transport.request('d360-prod', { method: 'GET', path: '/services/data/v66.0/ssot/query-sql/qid-dl', timeoutMs: 1500 })
+    ).rejects.toThrow(/Rate limited|429/);
+    expect(fetchAttempt).toBe(2);
+    expect(sleepCalls).toEqual([400]);
   });
 });

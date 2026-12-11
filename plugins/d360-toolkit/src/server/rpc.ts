@@ -12,7 +12,7 @@ import {
   sqlResultContextKey,
   type SqlResultsSessionStore
 } from './sql-results-session-store.ts';
-import type { WorkbenchStore } from './workbench-store.ts';
+import { sanitizeSchemaMapPositions, type WorkbenchStore } from './workbench-store.ts';
 
 const VALID_CATALOG_SECTIONS = new Set<CatalogSectionKind>(['dlo', 'ci', 'metadata', 'dmo-page']);
 
@@ -177,8 +177,55 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.getObjectRelationships(
       requireString(p, 'orgKey'),
       optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
-      requireString(p, 'objectName')
+      requireString(p, 'objectName'),
+      {
+        includeInactive: Boolean(p.includeInactive),
+        persistToCache: Boolean(p.persistToCache)
+      }
     );
+  });
+
+  zcc.rpc.method('catalog.syncAllRelationships', async (args) => {
+    const p = asRecord(args);
+    return toolkit.syncAllDmoRelationships(
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      { concurrency: typeof p.concurrency === 'number' ? p.concurrency : undefined }
+    );
+  });
+}
+
+function registerSchemaMapRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore): void {
+  zcc.rpc.method('schemaMap.getLayout', (args) => {
+    const p = asRecord(args);
+    return store.getSchemaMapLayout(
+      requireString(p, 'projectId'),
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE
+    );
+  });
+
+  zcc.rpc.method('schemaMap.saveLayout', (args) => {
+    const p = asRecord(args);
+    if (!p.positions || typeof p.positions !== 'object' || Array.isArray(p.positions)) {
+      throw new Error('Invalid positions: expected a map of objectName to { x, y }.');
+    }
+    return store.saveSchemaMapLayout({
+      projectId: requireString(p, 'projectId'),
+      orgKey: requireString(p, 'orgKey'),
+      dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      positions: sanitizeSchemaMapPositions(p.positions)
+    });
+  });
+
+  zcc.rpc.method('schemaMap.resetLayout', (args) => {
+    const p = asRecord(args);
+    store.deleteSchemaMapLayout(
+      requireString(p, 'projectId'),
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE
+    );
+    return { reset: true };
   });
 }
 
@@ -190,7 +237,8 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       dataspace: optionalString(p, 'dataspace'),
       sql: requireString(p, 'sql'),
       pageSize: typeof p.pageSize === 'number' ? p.pageSize : undefined,
-      projectId: optionalString(p, 'projectId')
+      projectId: optionalString(p, 'projectId'),
+      caller: 'ui'
     });
   });
 
@@ -200,7 +248,11 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       requireString(p, 'orgKey'),
       requireString(p, 'queryId'),
       optionalString(p, 'dataspace'),
-      typeof p.pageSize === 'number' ? p.pageSize : undefined
+      typeof p.pageSize === 'number' ? p.pageSize : undefined,
+      {
+        waitTimeMs: typeof p.waitTimeMs === 'number' ? p.waitTimeMs : undefined,
+        caller: 'ui'
+      }
     );
   });
 
@@ -209,7 +261,9 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.getSqlRows(requireString(p, 'orgKey'), requireString(p, 'queryId'), {
       offset: typeof p.offset === 'number' ? p.offset : 0,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      dataspace: optionalString(p, 'dataspace')
+      dataspace: optionalString(p, 'dataspace'),
+      omitSchema: typeof p.omitSchema === 'boolean' ? p.omitSchema : undefined,
+      caller: 'ui'
     });
   });
 
@@ -218,7 +272,8 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.cancelSql(
       requireString(p, 'orgKey'),
       requireString(p, 'queryId'),
-      optionalString(p, 'dataspace')
+      optionalString(p, 'dataspace'),
+      { caller: 'ui' }
     );
   });
 
@@ -425,6 +480,7 @@ export function registerRpcHandlers(
   sessionStore: SqlResultsSessionStore = toolkit.getSqlResultsSession()
 ): void {
   registerOrgRpcHandlers(zcc, toolkit);
+  registerSchemaMapRpcHandlers(zcc, store);
   registerSqlRpcHandlers(zcc, toolkit);
   registerSqlSessionRpcHandlers(zcc, sessionStore);
   registerWorkbenchRpcHandlers(zcc, store, sessionStore);

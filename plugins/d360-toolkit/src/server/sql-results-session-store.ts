@@ -67,6 +67,18 @@ function parseSqlExecutionResult(raw: unknown): SqlExecutionResult | null {
   const warnings = Array.isArray(r.warnings)
     ? r.warnings.filter((w): w is string => typeof w === 'string')
     : [];
+  const progress =
+    typeof r.progress === 'number' && Number.isFinite(r.progress)
+      ? Math.min(1, Math.max(0, r.progress))
+      : undefined;
+  const chunkCount =
+    typeof r.chunkCount === 'number' && Number.isFinite(r.chunkCount) && r.chunkCount >= 0
+      ? Math.floor(r.chunkCount)
+      : undefined;
+  const expirationTime =
+    typeof r.expirationTime === 'string' && r.expirationTime.trim()
+      ? r.expirationTime.trim()
+      : undefined;
   return {
     queryId: r.queryId,
     status: r.status as SqlQueryStatusState,
@@ -85,7 +97,10 @@ function parseSqlExecutionResult(raw: unknown): SqlExecutionResult | null {
     ...(typeof r.dataspacePrefix === 'string' && r.dataspacePrefix ? { dataspacePrefix: r.dataspacePrefix } : {}),
     transportMode: r.transportMode === 'sf-cli-rest' ? 'sf-cli-rest' : 'native-fetch',
     warnings,
-    ...(typeof r.error === 'string' ? { error: r.error } : {})
+    ...(typeof r.error === 'string' ? { error: r.error } : {}),
+    ...(progress !== undefined ? { progress } : {}),
+    ...(chunkCount !== undefined ? { chunkCount } : {}),
+    ...(expirationTime !== undefined ? { expirationTime } : {})
   };
 }
 

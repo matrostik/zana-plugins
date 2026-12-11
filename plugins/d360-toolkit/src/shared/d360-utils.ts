@@ -19,6 +19,9 @@ const EXPLAINABLE_READ_ONLY_VERB = /^(SELECT|WITH|SHOW|DESCRIBE)$/i;
 const EXPLAIN_MODIFIER = /^(ANALYZE|VERBOSE|FORMATTED|EXTENDED|COSTS|BUFFERS|TIMING|SUMMARY|SETTINGS|GENERIC_PLAN)$/i;
 const STATEMENT_WRITE_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|CALL|UPSERT|REPLACE|COPY|INTO|EXECUTE|REFRESH|RENAME|COMMENT|VACUUM|ANALYZE|SET|LOCK|LOAD|UNLOAD)$/i;
 const NESTED_WRITE_VERB = /^(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|CREATE|MERGE|GRANT|REVOKE|UPSERT|VACUUM|INTO)$/i;
+const NON_QUERY_INSPECT_VERB = /^(EXPLAIN|SHOW|DESCRIBE)$/i;
+const AGGREGATE_FUNCTION_NAME = /^(COUNT|SUM|AVG|MIN|MAX|APPROX_COUNT_DISTINCT|APPROX_DISTINCT|STDDEV|STDDEV_POP|STDDEV_SAMP|VARIANCE|VAR_POP|VAR_SAMP)$/i;
+const KEY_QUALIFIER_FIELD_PATTERN = /^(?:[a-z0-9]+__)?kq_[a-z0-9_]+$/i;
 
 const SF_IDENTIFIER_PATTERN = /^[A-Za-z][A-Za-z0-9_]*$/;
 const CSV_FORMULA_PREFIX = /^[\t\r ]*[=+\-@]|^[\t\r]/;
@@ -58,8 +61,8 @@ export function isSystemD360Object(
 }
 
 /**
- * Build a Data-Space-aware starter SQL query using the first discovered object
- * or the Data Space's prefix (falling back to `ssot__Individual__dlm` in `default`).
+ * Build a Data-Space-aware starter SQL header. Returns a comment-only header by default
+ * unless `sampleObjectName` is explicitly provided.
  */
 export function buildStarterSql(
   dataspace: string,
@@ -67,13 +70,14 @@ export function buildStarterSql(
 ): string {
   const ds = dataspace.trim() || DEFAULT_DATASPACE;
   const prefix = options.prefix?.trim().replace(/_+$/, '');
-  const sampleObj =
-    options.sampleObjectName?.trim() ||
-    (prefix && ds.toLowerCase() !== DEFAULT_DATASPACE ? `${prefix}_Individual__dlm` : 'ssot__Individual__dlm');
   const header = prefix
     ? `-- Data 360 Query Studio · Data Space: ${ds} (prefix: ${prefix})`
     : `-- Data 360 Query Studio · Data Space: ${ds}`;
-  return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
+  const sampleObj = options.sampleObjectName?.trim();
+  if (sampleObj) {
+    return `${header}\nSELECT *\nFROM ${sampleObj}\nLIMIT 50`;
+  }
+  return `${header}\n`;
 }
 
 /**
@@ -229,6 +233,221 @@ function readOnlySqlError(): { ok: false; error: string } {
     ok: false,
     error: 'Only one read-only Data 360 SQL statement (SELECT, WITH, EXPLAIN, DESCRIBE, SHOW) is permitted.'
   };
+}
+
+function isStringLiteralToken(text: string): boolean {
+  return text.startsWith("'");
+}
+
+function isQuotedIdentifierToken(text: string): boolean {
+  return text.startsWith('"') && text.endsWith('"');
+}
+
+function unquoteSqlIdentifier(text: string): string {
+  return isQuotedIdentifierToken(text) ? text.slice(1, -1).replace(/""/g, '"') : text;
+}
+
+function isUnquotedKeyword(tokens: readonly SqlToken[], idx: number): string | null {
+  const text = tokens[idx]?.text;
+  if (!text || isStringLiteralToken(text) || isQuotedIdentifierToken(text)) return null;
+  if (tokens[idx - 1]?.text === '.') return null;
+  if (tokens[idx + 1]?.text === '(') return null;
+  return text.toUpperCase();
+}
+
+const SET_OPERATOR_KEYWORDS = new Set(['UNION', 'INTERSECT', 'EXCEPT']);
+
+function findMatchingSelectBeforeFrom(tokens: readonly SqlToken[], fromIndex: number): number {
+  let depth = 0;
+  for (let i = fromIndex - 1; i >= 0; i--) {
+    const tok = tokens[i].text;
+    if (tok === ')') depth++;
+    else if (tok === '(') depth--;
+    else if (depth === 0 && isUnquotedKeyword(tokens, i) === 'SELECT') return i;
+  }
+  return -1;
+}
+
+function hasGroupByInBranch(tokens: readonly SqlToken[], fromIndex: number): boolean {
+  let depth = 0;
+  for (let i = fromIndex + 1; i < tokens.length; i++) {
+    const tok = tokens[i].text;
+    if (tok === '(') depth++;
+    else if (tok === ')') depth--;
+    else if (depth === 0) {
+      const kw = isUnquotedKeyword(tokens, i);
+      if (kw === 'GROUP') return true;
+      if (kw && SET_OPERATOR_KEYWORDS.has(kw)) break;
+    }
+  }
+  return false;
+}
+
+function isAggregateOnlyProjection(tokens: readonly SqlToken[], selectIdx: number, fromIndex: number): boolean {
+  let sawAggregate = false;
+  let itemDepth = 0;
+  let aggItemOpen = false;
+  let expectBareAlias = false;
+  for (let i = selectIdx + 1; i < fromIndex; i++) {
+    const tok = tokens[i].text;
+    if (tok === '(') { itemDepth++; expectBareAlias = false; continue; }
+    if (tok === ')') {
+      itemDepth = Math.max(0, itemDepth - 1);
+      if (itemDepth === 0 && aggItemOpen) { aggItemOpen = false; expectBareAlias = true; }
+      continue;
+    }
+    if (itemDepth > 0) continue;
+    if (tok === '*') return false;
+    if (tok === ',') { expectBareAlias = false; aggItemOpen = false; continue; }
+    if (isStringLiteralToken(tok) || /^\d/.test(tok)) { expectBareAlias = false; continue; }
+    const upper = tok.toUpperCase();
+    if (upper === 'DISTINCT' || upper === 'ALL' || upper === 'AS') {
+      if (upper === 'AS' && i + 1 < fromIndex) i++;
+      expectBareAlias = false;
+      continue;
+    }
+    if (AGGREGATE_FUNCTION_NAME.test(tok) && tokens[i + 1]?.text === '(') {
+      sawAggregate = true; aggItemOpen = true; expectBareAlias = false;
+      continue;
+    }
+    if ((upper === 'FILTER' || upper === 'OVER') && tokens[i + 1]?.text === '(') {
+      aggItemOpen = true; expectBareAlias = false; continue;
+    }
+    if (expectBareAlias && /^[A-Za-z_"`][A-Za-z0-9_$.`"]*$/.test(tok) && (i + 1 === fromIndex || tokens[i + 1]?.text === ',')) {
+      expectBareAlias = false; continue;
+    }
+    if (tokens[i - 1]?.text?.toUpperCase() === 'AS') continue;
+    return false;
+  }
+  return sawAggregate;
+}
+
+function isUngroupedTopLevelAggregate(tokens: readonly SqlToken[], fromIndex: number): boolean {
+  const selectIdx = findMatchingSelectBeforeFrom(tokens, fromIndex);
+  if (selectIdx === -1 || selectIdx + 1 >= fromIndex) return false;
+  if (hasGroupByInBranch(tokens, fromIndex)) return false;
+  return isAggregateOnlyProjection(tokens, selectIdx, fromIndex);
+}
+
+function isKeyQualifierComparison(tokens: readonly SqlToken[], idx: number): boolean {
+  const tok = tokens[idx].text;
+  if (isStringLiteralToken(tok)) return false;
+  if (!KEY_QUALIFIER_FIELD_PATTERN.test(unquoteSqlIdentifier(tok))) return false;
+  if (tokens[idx + 1]?.text === '(') return false;
+
+  const t1 = tokens[idx + 1]?.text;
+  const t2 = tokens[idx + 2]?.text;
+  const rightOpEnd =
+    t1 === '=' ? idx + 1 : (t1 === '!' && t2 === '=') || (t1 === '<' && t2 === '>') ? idx + 2 : -1;
+  if (rightOpEnd !== -1) {
+    const rhs = tokens[rightOpEnd + 1]?.text;
+    if (rhs && !isStringLiteralToken(rhs) && !/^\d/.test(rhs)) return true;
+  }
+
+  const lhsStart = tokens[idx - 1]?.text === '.' && idx >= 2 ? idx - 2 : idx;
+  const prev1 = tokens[lhsStart - 1]?.text;
+  const prev2 = tokens[lhsStart - 2]?.text;
+  const opStartIdx =
+    (prev1 === '=' && prev2 === '!') || (prev1 === '>' && prev2 === '<')
+      ? lhsStart - 2
+      : prev1 === '=' && prev2 !== '<' && prev2 !== '>' && prev2 !== '!'
+        ? lhsStart - 1
+        : -1;
+  if (opStartIdx > 0) {
+    const lhsPrev = tokens[opStartIdx - 1]?.text;
+    if (lhsPrev && !isStringLiteralToken(lhsPrev) && !/^\d/.test(lhsPrev)) return true;
+  }
+  return false;
+}
+
+function isSqlPaginationOffset(tokens: readonly SqlToken[], idx: number): boolean {
+  const nextTok = tokens[idx + 1]?.text ?? '';
+  return /^\d+$/.test(nextTok) || nextTok === '?' || nextTok === '$' || nextTok === ':';
+}
+
+interface SqlAdvisoryScan {
+  topLevelFromIndices: number[];
+  hasTopLevelLimitOrFetch: boolean;
+  hasSqlOffset: boolean;
+  hasKqEqualityJoin: boolean;
+}
+
+function scanSqlAdvisories(tokens: readonly SqlToken[]): SqlAdvisoryScan {
+  let depth = 0;
+  const topLevelFromIndices: number[] = [];
+  let hasTopLevelLimitOrFetch = false;
+  let hasSqlOffset = false;
+  let hasKqEqualityJoin = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i].text;
+    if (tok === '(') { depth++; continue; }
+    if (tok === ')') { depth = Math.max(0, depth - 1); continue; }
+
+    const kw = isUnquotedKeyword(tokens, i);
+    if (depth === 0) {
+      if (kw === 'FROM' && isUnquotedKeyword(tokens, i - 1) !== 'DISTINCT') {
+        topLevelFromIndices.push(i);
+      } else if (kw === 'LIMIT' || kw === 'FETCH') {
+        hasTopLevelLimitOrFetch = true;
+      }
+    }
+    if (kw === 'OFFSET' && isSqlPaginationOffset(tokens, i)) {
+      hasSqlOffset = true;
+    }
+    if (!hasKqEqualityJoin && isKeyQualifierComparison(tokens, i)) {
+      hasKqEqualityJoin = true;
+    }
+  }
+  return { topLevelFromIndices, hasTopLevelLimitOrFetch, hasSqlOffset, hasKqEqualityJoin };
+}
+
+/**
+ * Analyze read-only Data 360 SQL for credit-usage, pagination, and Key Qualifier (`KQ_*`) traps.
+ * Skips comments, string literals, `EXPLAIN`/`SHOW`/`DESCRIBE`, single-value `SELECT 1`,
+ * bounded `LIMIT`/`FETCH` queries, and ungrouped `COUNT(*)` / aggregate checks.
+ */
+export function analyzeData360SqlAdvisories(sql: string): string[] {
+  const trimmed = sql.trim();
+  if (!trimmed) return [];
+  const parsed = tokenizeSql(trimmed);
+  if (!parsed.ok || parsed.tokens.length === 0 || NON_QUERY_INSPECT_VERB.test(parsed.tokens[0].text)) {
+    return [];
+  }
+
+  const scan = scanSqlAdvisories(parsed.tokens);
+  const warnings: string[] = [];
+  const needsLimitAdvisory =
+    scan.topLevelFromIndices.length > 0 &&
+    !scan.hasTopLevelLimitOrFetch &&
+    scan.topLevelFromIndices.some((fromIdx) => !isUngroupedTopLevelAggregate(parsed.tokens, fromIdx));
+
+  if (needsLimitAdvisory) {
+    warnings.push(
+      'Query has no LIMIT/FETCH clause — Data 360 Queries credits bill based on source rows scanned; add LIMIT when exploring large tables.'
+    );
+  }
+  if (scan.hasSqlOffset) {
+    warnings.push(
+      'SQL OFFSET still scans and bills skipped rows on each execution — prefer Query Studio Prev/Next pagination over cached results.'
+    );
+  }
+  if (scan.hasKqEqualityJoin) {
+    warnings.push(
+      'Joining or comparing Key Qualifier (KQ_*) columns with = or != can silently drop NULL rows in Data 360 — use IS NOT DISTINCT FROM.'
+    );
+  }
+  return warnings;
+}
+
+/**
+ * Parse a Salesforce API version string (`v66.0` or `66.0`) into its major integer (e.g. `66`).
+ */
+export function parseApiVersionMajor(version: string): number {
+  const match = /^v?(\d+)(?:\.\d+)?$/i.exec(version.trim());
+  if (!match) return 0;
+  const major = Number.parseInt(match[1], 10);
+  return Number.isFinite(major) ? major : 0;
 }
 
 function isContactFieldPath(fieldPath: string): boolean {
@@ -497,6 +716,10 @@ function mergeDataSpaces(a?: readonly string[], b?: readonly string[]): string[]
   return Array.from(new Set([...(a ?? []), ...(b ?? [])]));
 }
 
+export function isInactiveRelationship(rel: Pick<D360RelationshipInfo, 'status'>): boolean {
+  return Boolean(rel.status && rel.status.trim().toUpperCase() === 'INACTIVE');
+}
+
 export function dedupeRelationships(
   ...lists: ReadonlyArray<readonly D360RelationshipInfo[] | undefined>
 ): D360RelationshipInfo[] | undefined {
@@ -552,7 +775,7 @@ export function mergeCatalogObjects(
       return;
     }
     const mergedSpaces = mergeDataSpaces(existing.dataSpaces, obj.dataSpaces);
-    const mergedRelationships = dedupeRelationships(existing.relationships, obj.relationships);
+    const mergedRelationships = dedupeRelationships(obj.relationships, existing.relationships);
     const preferredDisplay =
       obj.displayName && obj.displayName.toLowerCase() !== obj.name.toLowerCase()
         ? obj.displayName

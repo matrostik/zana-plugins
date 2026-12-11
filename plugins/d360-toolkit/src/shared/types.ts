@@ -12,9 +12,16 @@ export const UI_SQL_PAGE_SIZE = 200;
 export const UI_SQL_MAX_PAGE_SIZE = 1000;
 export const UI_SQL_PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500, 1000] as const;
 export const UI_SQL_EXPORT_MAX_ROWS = 10_000;
+export const SQL_ADAPTIVE_TIMEOUT_DEFAULT_SEC = 10;
+export const SQL_ADAPTIVE_TIMEOUT_MAX_SEC = 15;
+export const SQL_LONG_POLL_DEFAULT_MS = 5_000;
+export const SQL_LONG_POLL_MAX_MS = 10_000;
+export const SQL_AGENT_EXEC_DEADLINE_MS = 60_000;
+export const SQL_CLI_EXEC_DEADLINE_MS = 120_000;
 export const AGENT_SQL_DEFAULT_ROWS = 50;
 export const AGENT_SQL_MAX_ROWS = 200;
 export const AGENT_LIST_MAX_OBJECTS = 150;
+export const AGENT_SCHEMA_GRAPH_MAX_OBJECTS = 100;
 export const AGENT_CELL_MAX_CHARS = 500;
 export const MAX_HISTORY_ENTRIES = 100;
 export const DMO_PAGE_SIZE = 100;
@@ -142,6 +149,77 @@ export interface SchemaCatalog {
   objects: D360ObjectSummary[];
 }
 
+export interface SchemaMapNodePosition {
+  x: number;
+  y: number;
+  pinned?: boolean;
+}
+
+export interface SchemaMapLayoutState {
+  projectId: string;
+  orgKey: string;
+  dataspace: string;
+  positions: Record<string, SchemaMapNodePosition>;
+  updatedAt: number;
+}
+
+export interface SchemaMapSyncSummary {
+  totalDmos: number;
+  syncedDmos: number;
+  failedDmos: number;
+  totalRelationships: number;
+  objects: D360ObjectSummary[];
+}
+
+export interface SchemaGraphSummaryNode {
+  name: string;
+  displayName: string;
+  kind: D360ObjectKind;
+  category?: string;
+  mapped: boolean;
+  primaryKeys: string[];
+  foreignKeys: string[];
+  keyQualifiers: string[];
+  fieldCount: number;
+}
+
+export interface SchemaGraphSummaryResult {
+  org: string;
+  dataspace: string;
+  dataspacePrefix?: string;
+  cachedAt: number;
+  totalObjects: number;
+  returnedObjects: number;
+  truncated: boolean;
+  nodes: SchemaGraphSummaryNode[];
+  edges: D360RelationshipInfo[];
+}
+
+export interface SchemaMapSqlHandoffEdge {
+  fromObject: string;
+  fromField: string;
+  toObject: string;
+  toField: string;
+  cardinality?: string;
+  relationshipName?: string;
+}
+
+export interface SchemaMapSqlHandoff {
+  seq: number;
+  mode: 'sql' | 'join';
+  title?: string;
+  sql?: string;
+  baseObjectName?: string;
+  targetObjectName?: string;
+  edge?: SchemaMapSqlHandoffEdge;
+}
+
+export interface SchemaMapGraphHandoff {
+  seq: number;
+  graphEntityName: string;
+  objectName?: string;
+}
+
 export type CatalogSectionKind = 'dlo' | 'ci' | 'metadata' | 'dmo-page';
 
 export interface CatalogSectionResult {
@@ -187,6 +265,12 @@ export interface SqlExecutionResult {
   transportMode: TransportMode;
   warnings: string[];
   error?: string;
+  /** Execution progress ratio in [0, 1] reported by Data 360 SQL status. */
+  progress?: number;
+  /** Number of result chunks generated for the query. */
+  chunkCount?: number;
+  /** ISO timestamp when cached query results expire in Data 360. */
+  expirationTime?: string;
 }
 
 export interface SqlTabExecutionState {

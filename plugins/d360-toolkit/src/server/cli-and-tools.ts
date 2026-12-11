@@ -1,8 +1,10 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
   AGENT_LIST_MAX_OBJECTS,
+  AGENT_SCHEMA_GRAPH_MAX_OBJECTS,
   AGENT_SQL_DEFAULT_ROWS,
   AGENT_SQL_MAX_ROWS,
+  type D360ObjectKind,
   type DataGraphLookupKey
 } from '../shared/types.ts';
 import type { D360Toolkit } from './d360-toolkit.ts';
@@ -17,6 +19,7 @@ type ToolRegistration = Parameters<ZccPluginApi['agents']['registerTool']>[0] & 
 };
 
 const GRAPH_VALUE_FLAGS = new Set(['--org', '--dataspace', '--id', '--lookup', '--fields', '--filters']);
+const VALID_SCHEMA_KINDS = new Set<string>(['all', 'dmo', 'dlo', 'ci', 'other']);
 
 function parseFlag(argv: readonly string[], name: string): string | undefined {
   for (let i = 0; i < argv.length; i++) {
@@ -276,6 +279,68 @@ function describeObjectTool(toolkit: D360Toolkit): ToolRegistration {
   };
 }
 
+function getSchemaGraphTool(toolkit: D360Toolkit): ToolRegistration {
+  return {
+    name: 'd360_get_schema_graph',
+    description:
+      `Inspect the Salesforce Data 360 entity-relationship schema graph (objects, primary/foreign keys, key qualifiers, and relationships) within a validated Data Space (read-only, capped at ${AGENT_SCHEMA_GRAPH_MAX_OBJECTS} objects). Supports optional focusObject + 1-hop/2-hop neighborhood queries.`,
+    parameters: {
+      type: 'object',
+      properties: {
+        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username.' },
+        dataspace: {
+          type: 'string',
+          description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'
+        },
+        kind: {
+          type: 'string',
+          enum: ['all', 'dmo', 'dlo', 'ci', 'other'],
+          description: 'Object kind filter (default "dmo"). Ignored when focusObject is specified.'
+        },
+        focusObject: {
+          type: 'string',
+          description: 'Optional object API name to center the graph on (hydrates its DMO relationships and returns its 1-hop or 2-hop neighborhood).'
+        },
+        hops: {
+          type: 'number',
+          enum: [1, 2],
+          description: 'Neighborhood depth when focusObject is provided (default 1).'
+        },
+        includeInactive: {
+          type: 'boolean',
+          description: 'Include INACTIVE relationships (default false).'
+        },
+        maxObjects: {
+          type: 'number',
+          description: `Maximum objects to return (default / hard max ${AGENT_SCHEMA_GRAPH_MAX_OBJECTS}).`
+        },
+        refresh: {
+          type: 'boolean',
+          description: 'Bypass SQLite schema cache and fetch fresh metadata from Salesforce.'
+        }
+      }
+    },
+    presentation: {
+      label: { pending: 'Inspecting Data 360 schema graph', completed: 'Inspected Data 360 schema graph' },
+      icon: { glyph: 'database' }
+    },
+    async execute(rawInput, ctx) {
+      const input = (rawInput ?? {}) as Record<string, unknown>;
+      const { orgKey, dataspace: ds } = await resolveDataspace(toolkit, ctx?.projectId, input);
+      const rawKind = typeof input.kind === 'string' ? input.kind.trim().toLowerCase() : 'dmo';
+      const kind = (VALID_SCHEMA_KINDS.has(rawKind) ? rawKind : 'dmo') as 'all' | D360ObjectKind;
+      return toolkit.getSchemaGraphSummary(orgKey, ds, {
+        kind,
+        focusObject: typeof input.focusObject === 'string' && input.focusObject.trim() ? input.focusObject.trim() : undefined,
+        hops: input.hops === 2 ? 2 : 1,
+        includeInactive: Boolean(input.includeInactive),
+        maxObjects: typeof input.maxObjects === 'number' ? input.maxObjects : undefined,
+        refresh: Boolean(input.refresh)
+      });
+    }
+  };
+}
+
 function querySqlTool(toolkit: D360Toolkit): ToolRegistration {
   return {
     name: 'd360_query_sql',
@@ -448,6 +513,7 @@ export function registerCliAndTools(zcc: ZccPluginApi, toolkit: D360Toolkit): vo
   zcc.agents.registerTool(listDataspacesTool(toolkit));
   zcc.agents.registerTool(listObjectsTool(toolkit));
   zcc.agents.registerTool(describeObjectTool(toolkit));
+  zcc.agents.registerTool(getSchemaGraphTool(toolkit));
   zcc.agents.registerTool(querySqlTool(toolkit));
   zcc.agents.registerTool(queryDataGraphTool(toolkit));
 

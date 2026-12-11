@@ -645,4 +645,164 @@ describe('SqlJoinBuilderDrawer & SqlWorkbenchView integration', () => {
       expect((screen.getByLabelText('Base FROM table') as HTMLSelectElement).value).toBe('ssot__Account__dlm')
     );
   });
+
+  it('starts with an empty base table on comment-only SQL, auto-syncs until customized, and supports Reset, Clear joins, and Sync from SQL', async () => {
+    const catalog = makeJoinCatalog();
+    const rpcCall = vi.fn(async (method: string) => {
+      if (method === 'catalog.relationships') return [] as D360RelationshipInfo[];
+      return null;
+    });
+
+    const props = {
+      width: 400,
+      orgKey: 'd360-uat',
+      dataspace: 'default',
+      catalog,
+      rpcCall: rpcCall as unknown as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>,
+      onInsertJoins: vi.fn(),
+      onReplaceQuery: vi.fn(),
+      onClose: vi.fn()
+    };
+
+    const { rerender } = render(
+      <SqlJoinBuilderDrawer {...props} currentSql={"-- Data 360 Query Studio · Data Space: default\n"} />
+    );
+
+    // 1. Blank/comment-only SQL -> no fallback to objects[0]
+    const baseSelect = screen.getByLabelText('Base FROM table') as HTMLSelectElement;
+    const baseAlias = screen.getByLabelText('Base table alias') as HTMLInputElement;
+    const resetBtn = screen.getByRole('button', { name: 'Reset' }) as HTMLButtonElement;
+    const insertBtn = screen.getByRole('button', { name: 'Insert JOIN into Query' }) as HTMLButtonElement;
+    const replaceBtn = screen.getByRole('button', { name: 'Replace Query' }) as HTMLButtonElement;
+
+    expect(baseSelect.value).toBe('');
+    expect(baseAlias.value).toBe('');
+    expect(baseAlias.disabled).toBe(true);
+    expect(resetBtn.disabled).toBe(true);
+    expect(insertBtn.disabled).toBe(true);
+    expect(replaceBtn.disabled).toBe(true);
+    expect(screen.queryByTestId('d360-join-sql-preview')).toBeNull();
+    expect(screen.getByText('Select a base table above to discover related objects.')).toBeTruthy();
+
+    // 2. While untouched, SQL edits auto-sync the base table
+    rerender(<SqlJoinBuilderDrawer {...props} currentSql="SELECT * FROM ssot__Individual__dlm LIMIT 10" />);
+    await waitFor(() => expect(baseSelect.value).toBe('ssot__Individual__dlm'));
+    expect(baseAlias.disabled).toBe(false);
+    expect(baseAlias.value).toBe('ind');
+    expect(resetBtn.disabled).toBe(false);
+
+    rerender(<SqlJoinBuilderDrawer {...props} currentSql="SELECT * FROM ssot__Account__dlm a LIMIT 10" />);
+    await waitFor(() => expect(baseSelect.value).toBe('ssot__Account__dlm'));
+    expect(baseAlias.value).toBe('a');
+
+    // 3. Customize base table -> subsequent SQL edits do not overwrite it; Sync from SQL appears
+    fireEvent.change(baseSelect, { target: { value: 'ssot__Individual__dlm' } });
+    rerender(<SqlJoinBuilderDrawer {...props} currentSql="SELECT * FROM UnifiedssotIndividual__dlm LIMIT 10" />);
+    expect(baseSelect.value).toBe('ssot__Individual__dlm');
+    expect(screen.getByRole('button', { name: 'Sync from SQL' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Use UnifiedssotIndividual__dlm' })).toBeTruthy();
+
+    // 4. Add a join, then click Clear joins -> removes steps while keeping base table
+    fireEvent.click(screen.getByRole('button', { name: /\+ Contact Point Email/i }));
+    expect(screen.getByTestId('d360-join-step-0')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear joins' }));
+    expect(screen.queryByTestId('d360-join-step-0')).toBeNull();
+    expect(baseSelect.value).toBe('ssot__Individual__dlm');
+
+    // 5. Add a join + search text, then click header Reset -> blanks entire config and stays blank despite SQL
+    fireEvent.click(screen.getByRole('button', { name: /\+ Contact Point Email/i }));
+    const searchTable = screen.getByLabelText('Search table to join') as HTMLInputElement;
+    fireEvent.change(searchTable, { target: { value: 'Account' } });
+    expect(searchTable.value).toBe('Account');
+
+    fireEvent.click(resetBtn);
+    expect(baseSelect.value).toBe('');
+    expect(baseAlias.value).toBe('');
+    expect(baseAlias.disabled).toBe(true);
+    expect(searchTable.value).toBe('');
+    expect(screen.queryByTestId('d360-join-step-0')).toBeNull();
+    expect(screen.queryByTestId('d360-join-sql-preview')).toBeNull();
+    expect(resetBtn.disabled).toBe(true);
+
+    // Still stays blank on further SQL edits until user picks a table or clicks Sync from SQL
+    rerender(<SqlJoinBuilderDrawer {...props} currentSql="SELECT * FROM ssot__Account__dlm LIMIT 10" />);
+    expect(baseSelect.value).toBe('');
+
+    // 6. Click Sync from SQL -> adopts SQL base table and re-enables auto-sync
+    fireEvent.click(screen.getByRole('button', { name: 'Sync from SQL' }));
+    expect(baseSelect.value).toBe('ssot__Account__dlm');
+    rerender(<SqlJoinBuilderDrawer {...props} currentSql="SELECT * FROM ssot__Individual__dlm LIMIT 10" />);
+    await waitFor(() => expect(baseSelect.value).toBe('ssot__Individual__dlm'));
+  });
+
+  it('sets clicked object as base table when using Add Any Table or Schema Explorer + Join on an empty query', async () => {
+    const catalog = makeJoinCatalog();
+    const tabs: SqlTabRecord[] = [
+      {
+        id: 'tab-blank',
+        projectId: 'proj-1',
+        title: 'Query 1.sql',
+        sql: '-- Data 360 Query Studio · Data Space: default\n',
+        dataspace: 'default',
+        position: 0,
+        updatedAt: 1000
+      }
+    ];
+    const rpcCall = vi.fn(async (method: string) => {
+      if (method === 'catalog.relationships') return [];
+      if (method === 'workbench.saveTab') return tabs[0];
+      return null;
+    });
+
+    const { container } = render(
+      <SqlWorkbenchView
+        projectId="proj-1"
+        orgKey="d360-uat"
+        dataspace="default"
+        apiVersion="v66.0"
+        catalog={catalog}
+        catalogLoading={false}
+        showUnmappedDmos={false}
+        onToggleUnmappedDmos={vi.fn()}
+        onRefreshCatalog={vi.fn()}
+        onDescribeObject={vi.fn().mockResolvedValue(null)}
+        tabs={tabs}
+        savedQueries={[]}
+        history={[]}
+        rpcCall={rpcCall as unknown as <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>}
+        onWorkbenchChanged={vi.fn()}
+        onSwitchDataspace={vi.fn()}
+        onError={vi.fn()}
+      />
+    );
+
+    // Expand Contact Point Email in Schema Explorer and click + Join on a blank query
+    const emailRow = container.querySelector('[data-object-name="ssot__ContactPointEmail__dlm"]') as HTMLElement;
+    fireEvent.click(emailRow);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Join' }));
+
+    await waitFor(() => expect(screen.getByTestId('d360-join-builder-drawer')).toBeTruthy());
+    await waitFor(() =>
+      expect((screen.getByLabelText('Base FROM table') as HTMLSelectElement).value).toBe(
+        'ssot__ContactPointEmail__dlm'
+      )
+    );
+    expect(screen.queryByTestId('d360-join-step-0')).toBeNull();
+
+    // Second consecutive Schema Explorer + Join click must add a joined table step (monotonic seq)
+    const indivRow = container.querySelector('[data-object-name="ssot__Individual__dlm"]') as HTMLElement;
+    fireEvent.click(indivRow);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Join' }));
+    await waitFor(() => expect(screen.getByTestId('d360-join-step-0')).toBeTruthy());
+    expect(screen.getByTestId('d360-join-sql-preview').textContent).toContain('ssot__Individual__dlm');
+
+    // Reset to empty, then pick Account via Add Any Table -> sets Account as base table
+    fireEvent.click(screen.getByRole('button', { name: 'Reset' }));
+    expect((screen.getByLabelText('Base FROM table') as HTMLSelectElement).value).toBe('');
+
+    fireEvent.change(screen.getByLabelText('Search table to join'), { target: { value: 'Account' } });
+    const pickerList = screen.getByTestId('d360-join-picker-list'); fireEvent.click(pickerList.querySelector('button') as HTMLElement);
+    expect((screen.getByLabelText('Base FROM table') as HTMLSelectElement).value).toBe('ssot__Account__dlm');
+    expect(screen.queryByTestId('d360-join-step-0')).toBeNull();
+  });
 });

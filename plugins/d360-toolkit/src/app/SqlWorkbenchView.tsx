@@ -11,6 +11,8 @@ import {
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
+  type SchemaMapSqlHandoff,
+  type SchemaMapSqlHandoffEdge,
   type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
@@ -79,6 +81,8 @@ export interface SqlWorkbenchViewProps {
   history: QueryHistoryRecord[];
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
+  pendingHandoff?: SchemaMapSqlHandoff | null;
+  onConsumePendingHandoff?: () => void;
   onSwitchDataspace: (nextDs: string, notice?: string) => Promise<boolean | void>;
   onError: (msg: string | null) => void;
 }
@@ -99,6 +103,21 @@ function triggerTextDownload(filename: string, content: string, mime: string): v
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+function resolveHandoffTabSpec(
+  handoff: SchemaMapSqlHandoff,
+  tabCount: number
+): { title: string; sql: string } {
+  const sql = handoff.sql ?? (handoff.baseObjectName ? buildPreviewSql(handoff.baseObjectName, 50) : '');
+  const title =
+    handoff.title ||
+    (handoff.baseObjectName
+      ? handoff.mode === 'join' && handoff.targetObjectName
+        ? `${handoff.baseObjectName}_join.sql`
+        : `${handoff.baseObjectName}.sql`
+      : `Query ${tabCount + 1}.sql`);
+  return { title, sql };
 }
 
 export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
@@ -134,7 +153,13 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [pageSize, setPageSize] = useSqlPageSize(props.pageSize, props.onPageSizeChange);
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
   const [joinDrawerWidth, setJoinDrawerWidth] = useState(DEFAULT_JOIN_DRAWER_WIDTH);
-  const [pendingJoinTarget, setPendingJoinTarget] = useState<{ seq: number; objectName: string } | null>(null);
+  const [pendingJoinTarget, setPendingJoinTarget] = useState<{
+    seq: number;
+    baseObjectName?: string;
+    objectName?: string;
+    edge?: SchemaMapSqlHandoffEdge;
+  } | null>(null);
+  const pendingJoinTargetSeqRef = useRef(0);
 
   const showSystemObjects = props.showSystemObjects ?? localShowSystemObjects;
   const setShowSystemObjects = props.onToggleSystemObjects ?? setLocalShowSystemObjects;
@@ -167,17 +192,43 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   );
 
   const spaceKey = `${projectId}::${dataspace}`;
-  const [localStarterTabs, setLocalStarterTabs] = useState<Record<string, SqlTabRecord>>({});
+  const [optimisticTabsBySpace, setOptimisticTabsBySpace] = useState<Record<string, SqlTabRecord[]>>({});
   const [titleByTab, setTitleByTab] = useState<Record<string, string>>({});
   const [optimisticTabOrderBySpace, setOptimisticTabOrderBySpace] = useState<Record<string, string[]>>({});
   const titleByTabRef = useRef(titleByTab);
   titleByTabRef.current = titleByTab;
 
+  const addOptimisticTab = useCallback((targetSpaceKey: string, created: SqlTabRecord | null | undefined) => {
+    if (!created?.id) return;
+    setOptimisticTabsBySpace((prev) => {
+      const existing = prev[targetSpaceKey] ?? [];
+      if (existing.some((t) => t.id === created.id)) return prev;
+      return { ...prev, [targetSpaceKey]: [...existing, created] };
+    });
+  }, []);
+
   const effectiveTabs = useMemo(() => {
-    const base = spaceTabs.length > 0 ? spaceTabs : localStarterTabs[dataspace] ? [localStarterTabs[dataspace]] : [];
+    const serverIds = new Set(spaceTabs.map((t) => t.id));
+    const pendingTabs = (optimisticTabsBySpace[spaceKey] ?? []).filter((t) => !serverIds.has(t.id));
+    const base = pendingTabs.length > 0 ? [...spaceTabs, ...pendingTabs] : spaceTabs;
     const ordered = applyTabOrder(base, optimisticTabOrderBySpace[spaceKey]);
     return ordered.map((t) => (titleByTab[t.id] ? { ...t, title: titleByTab[t.id] } : t));
-  }, [spaceTabs, localStarterTabs, dataspace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
+  }, [spaceTabs, optimisticTabsBySpace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
+
+  // Prune optimistic tabs once server workbench tabs include them.
+  useEffect(() => {
+    const serverIds = new Set(spaceTabs.map((t) => t.id));
+    setOptimisticTabsBySpace((prev) => {
+      const pending = prev[spaceKey];
+      if (!pending || pending.length === 0) return prev;
+      const remaining = pending.filter((t) => !serverIds.has(t.id));
+      if (remaining.length === pending.length) return prev;
+      const next = { ...prev };
+      if (remaining.length > 0) next[spaceKey] = remaining;
+      else delete next[spaceKey];
+      return next;
+    });
+  }, [spaceTabs, spaceKey]);
   const effectiveTabsRef = useRef(effectiveTabs);
   effectiveTabsRef.current = effectiveTabs;
 
@@ -457,9 +508,11 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     const tabDataspace = tab.dataspace || dataspace;
 
     setTitleByTab((prev) => ({ ...prev, [tab.id]: trimmed }));
-    setLocalStarterTabs((prev) =>
-      prev[dataspace]?.id === tab.id ? { ...prev, [dataspace]: { ...prev[dataspace], title: trimmed } } : prev
-    );
+    setOptimisticTabsBySpace((prev) => {
+      const pending = prev[spaceKey];
+      if (!pending || !pending.some((t) => t.id === tab.id)) return prev;
+      return { ...prev, [spaceKey]: pending.map((t) => (t.id === tab.id ? { ...t, title: trimmed } : t)) };
+    });
 
     await enqueueTabSave(tab.id, trimmed, latestSql, tabDataspace);
   };
@@ -518,18 +571,21 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     onError
   });
 
+  const consumedHandoffSeqRef = useRef<number>(0);
+  const inFlightHandoffSeqRef = useRef<number | null>(null);
+  const failedHandoffSeqRef = useRef<number | null>(null);
+  const handoffSavingSpacesRef = useRef<Set<string>>(new Set());
+  const [failedHandoff, setFailedHandoff] = useState<SchemaMapSqlHandoff | null>(null);
+  const pendingHandoff = props.pendingHandoff ?? null;
+  const onConsumePendingHandoff = props.onConsumePendingHandoff;
+
   // Ensure each visited Data Space has at least one persisted SQL tab with a space-aware starter query.
   useEffect(() => {
     if (spaceTabs.length > 0) {
       ensuringSpaces.delete(spaceKey);
-      setLocalStarterTabs((prev) => {
-        if (!prev[dataspace]) return prev;
-        const next = { ...prev };
-        delete next[dataspace];
-        return next;
-      });
       return;
     }
+    if (pendingHandoff || handoffSavingSpacesRef.current.has(spaceKey) || (optimisticTabsBySpace[spaceKey]?.length ?? 0) > 0) return;
     if (!isSynced || !orgKey || (tabs.length === 0 && !catalog)) return;
     if (ensuringSpaces.has(spaceKey)) return;
     ensuringSpaces.add(spaceKey);
@@ -540,8 +596,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     const starterSql =
       pendingForSpace?.sql ??
       buildStarterSql(targetDataspace, {
-        prefix: effectiveDataspacePrefix,
-        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
+        prefix: effectiveDataspacePrefix
       });
     const pendingSavedQueryId = pendingForSpace?.savedQueryId;
 
@@ -553,8 +608,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     })
       .then((created) => {
         if (!isMountedRef.current) return;
-        if (currentSpaceKeyRef.current === targetSpaceKey) {
-          setLocalStarterTabs((prev) => ({ ...prev, [targetDataspace]: created }));
+        if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
+          addOptimisticTab(targetSpaceKey, created);
           setActiveTabId(created.id);
           if (pendingSavedQueryId) {
             setLinkedSavedQueryForTab(created.id, pendingSavedQueryId);
@@ -575,10 +630,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     spaceKey,
     isSynced,
     effectiveDataspacePrefix,
-    visibleCatalog,
     catalog,
     tabs.length,
     spaceTabs.length,
+    pendingHandoff,
+    optimisticTabsBySpace,
+    addOptimisticTab,
     consumePendingLoadForSpace,
     rpcCall,
     setActiveTabId,
@@ -625,8 +682,82 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
   const handleJoinObjectFromSchema = (objectName: string) => {
     setDrawer('join');
-    setPendingJoinTarget((prev) => ({ seq: (prev?.seq ?? 0) + 1, objectName }));
+    pendingJoinTargetSeqRef.current += 1;
+    setPendingJoinTarget({ seq: pendingJoinTargetSeqRef.current, objectName });
   };
+
+  const openJoinDrawerForHandoff = useCallback((handoff: SchemaMapSqlHandoff) => {
+    setDrawer('join');
+    if (handoff.baseObjectName || handoff.targetObjectName) {
+      pendingJoinTargetSeqRef.current += 1;
+      setPendingJoinTarget({
+        seq: pendingJoinTargetSeqRef.current,
+        baseObjectName: handoff.baseObjectName,
+        objectName: handoff.targetObjectName,
+        edge: handoff.edge
+      });
+    }
+  }, []);
+
+  const applyCreatedHandoffTab = useCallback(
+    (handoff: SchemaMapSqlHandoff, targetSpaceKey: string, created: SqlTabRecord | undefined, sql: string) => {
+      if (!isMountedRef.current) return;
+      consumedHandoffSeqRef.current = handoff.seq;
+      failedHandoffSeqRef.current = null;
+      setFailedHandoff(null);
+      onConsumePendingHandoff?.();
+      if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
+        addOptimisticTab(targetSpaceKey, created);
+        setDraftByTab((prev) => ({ ...prev, [created.id]: sql }));
+        setActiveTabId(created.id);
+        if (handoff.mode === 'join') openJoinDrawerForHandoff(handoff);
+      }
+      onWorkbenchChanged();
+    },
+    [addOptimisticTab, onConsumePendingHandoff, onWorkbenchChanged, openJoinDrawerForHandoff, setActiveTabId, setDraftByTab]
+  );
+
+  const createTabFromHandoff = useCallback(
+    async (handoff: SchemaMapSqlHandoff) => {
+      const { title, sql } = resolveHandoffTabSpec(handoff, effectiveTabsRef.current.length);
+      if (!sql) {
+        consumedHandoffSeqRef.current = handoff.seq;
+        setFailedHandoff(null);
+        onConsumePendingHandoff?.();
+        if (handoff.mode === 'join') openJoinDrawerForHandoff(handoff);
+        return;
+      }
+      const targetSpaceKey = spaceKey;
+      inFlightHandoffSeqRef.current = handoff.seq;
+      handoffSavingSpacesRef.current.add(targetSpaceKey);
+      ensuringSpaces.add(targetSpaceKey);
+      try {
+        const created = await rpcCall<SqlTabRecord>('workbench.saveTab', { projectId, title, sql, dataspace });
+        applyCreatedHandoffTab(handoff, targetSpaceKey, created, sql);
+      } catch (err) {
+        ensuringSpaces.delete(targetSpaceKey);
+        failedHandoffSeqRef.current = handoff.seq;
+        if (isMountedRef.current) setFailedHandoff(handoff);
+        onError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (inFlightHandoffSeqRef.current === handoff.seq) inFlightHandoffSeqRef.current = null;
+        handoffSavingSpacesRef.current.delete(targetSpaceKey);
+      }
+    },
+    [applyCreatedHandoffTab, dataspace, ensuringSpaces, onConsumePendingHandoff, onError, openJoinDrawerForHandoff, projectId, rpcCall, spaceKey]
+  );
+
+  useEffect(() => {
+    if (!pendingHandoff || !isSynced) return;
+    if (
+      consumedHandoffSeqRef.current === pendingHandoff.seq ||
+      inFlightHandoffSeqRef.current === pendingHandoff.seq ||
+      failedHandoffSeqRef.current === pendingHandoff.seq
+    ) {
+      return;
+    }
+    void createTabFromHandoff(pendingHandoff);
+  }, [pendingHandoff, isSynced, createTabFromHandoff]);
 
   const handleEditorDelta = (deltaPx: number) => {
     const measuredHeight = splitContainerRef.current?.getBoundingClientRect().height ?? 0;
@@ -678,8 +809,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const handleNewTab = async () => {
     try {
       const starterSql = buildStarterSql(dataspace, {
-        prefix: effectiveDataspacePrefix,
-        sampleObjectName: visibleCatalog?.objects[0]?.name ?? catalog?.objects[0]?.name
+        prefix: effectiveDataspacePrefix
       });
       const created = await rpcCall<SqlTabRecord>('workbench.saveTab', {
         projectId,
@@ -687,7 +817,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         sql: starterSql,
         dataspace
       });
-      setActiveTabId(created.id);
+      if (created?.id) {
+        addOptimisticTab(spaceKey, created);
+        setActiveTabId(created.id);
+      }
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -723,6 +856,15 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         });
         setLinkedSavedQueryForTab(tabId, null);
       }
+      setOptimisticTabsBySpace((prev) => {
+        const pending = prev[spaceKey];
+        if (!pending || !pending.some((t) => t.id === tabId)) return prev;
+        const remaining = pending.filter((t) => t.id !== tabId);
+        const next = { ...prev };
+        if (remaining.length > 0) next[spaceKey] = remaining;
+        else delete next[spaceKey];
+        return next;
+      });
       deleteCachedEditorState(editorCacheKey(originStateKey, tabId));
       onWorkbenchChanged();
     } catch (err) {
@@ -823,6 +965,37 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
       {/* Main Editor + Results */}
       <div className="d360-main">
+        {failedHandoff && (
+          <div className="d360-setup-banner" role="alert">
+            <span>Could not save tab from Schema Map handoff.</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="d360-btn d360-btn-sm d360-btn-primary"
+                onClick={() => {
+                  failedHandoffSeqRef.current = null;
+                  setFailedHandoff(null);
+                  onError(null);
+                  void createTabFromHandoff(failedHandoff);
+                }}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                className="d360-btn d360-btn-sm"
+                onClick={() => {
+                  consumedHandoffSeqRef.current = failedHandoff.seq;
+                  failedHandoffSeqRef.current = null;
+                  setFailedHandoff(null);
+                  onConsumePendingHandoff?.();
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         <SqlTabStrip
           tabs={effectiveTabs}
           activeTabId={activeTab?.id ?? ''}
@@ -937,6 +1110,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               onClearResults={handleClearResults}
             />
 
+            {result && result.warnings.length > 0 && (
+              <div className="d360-prod-strip" data-testid="d360-sql-warnings" role="status">
+                ⚠ {result.warnings.join(' · ')}
+              </div>
+            )}
+
             <SqlResultsTable
               result={result}
               searchQuery={resultsSearchCtrl.debouncedQuery}
@@ -964,7 +1143,7 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
           />
           {drawer === 'join' ? (
             <SqlJoinBuilderDrawer
-              key={activeTab?.id ?? 'default'}
+              key={`${orgKey ?? ''}::${dataspace}::${activeTab?.id ?? 'default'}`}
               width={joinDrawerWidth}
               orgKey={orgKey}
               dataspace={dataspace}
@@ -1089,6 +1268,13 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
       : result?.status === 'FAILED'
         ? 'd360-badge-danger'
         : 'd360-badge-prod';
+  const statusProgressPct =
+    result &&
+    (result.status === 'PENDING' || result.status === 'RUNNING') &&
+    typeof result.progress === 'number' &&
+    Number.isFinite(result.progress)
+      ? Math.round(Math.min(1, Math.max(0, result.progress)) * 100)
+      : null;
   return (
     <div className="d360-editor-toolbar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1133,7 +1319,11 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
         )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
-        {result && <span className={`d360-badge ${statusClass}`}>{result.status}</span>}
+        {result && (
+          <span className={`d360-badge ${statusClass}`} data-testid="d360-sql-status-badge">
+            {statusProgressPct !== null ? `${result.status} · ${statusProgressPct}%` : result.status}
+          </span>
+        )}
         <code style={{ opacity: 0.7 }}>
           POST /services/data/{apiVersion}/ssot/query-sql?dataspace={dataspace}
         </code>
