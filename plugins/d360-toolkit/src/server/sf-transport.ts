@@ -677,6 +677,32 @@ export class SfSessionTransport implements SfTransport {
     return refreshed;
   }
 
+  private resolveRequestDeadlineMs(timeoutMs: number | undefined): number | undefined {
+    if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) return undefined;
+    return this.now() + Math.floor(timeoutMs);
+  }
+
+  private withRemainingTimeout(req: ConnectRequest, deadlineMs: number | undefined): ConnectRequest {
+    if (deadlineMs === undefined) return req;
+    const remaining = Math.max(1, deadlineMs - this.now());
+    return { ...req, timeoutMs: remaining };
+  }
+
+  private async waitRetryBackoff(
+    attempt: number,
+    retryAfterMs: number | undefined,
+    deadlineMs: number | undefined
+  ): Promise<boolean> {
+    if (attempt >= MAX_HTTP_RETRIES) return false;
+    const delayMs = this.computeRetryDelayMs(attempt, retryAfterMs);
+    if (deadlineMs !== undefined) {
+      const remaining = deadlineMs - this.now();
+      if (remaining <= 0 || delayMs >= remaining) return false;
+    }
+    await this.sleep(delayMs);
+    return true;
+  }
+
   private async executeNativeWithRetry<T>(
     normalizedOrg: string,
     initialSession: CachedSession,
@@ -685,19 +711,22 @@ export class SfSessionTransport implements SfTransport {
     let session = initialSession;
     let refreshedAuth = false;
     let attempt = 0;
+    const deadlineMs = this.resolveRequestDeadlineMs(req.timeoutMs);
     while (true) {
+      const attemptReq = this.withRemainingTimeout(req, deadlineMs);
       try {
-        const res = await this.executeNativeFetch<T>(session, req);
+        const res = await this.executeNativeFetch<T>(session, attemptReq);
         if (res.status !== 401) return res;
         const nextSession = await this.refreshSessionOrFallback(normalizedOrg, refreshedAuth);
-        if (!nextSession) return this.requestViaSfCliRest<T>(normalizedOrg, req);
+        if (!nextSession) return this.requestViaSfCliRest<T>(normalizedOrg, attemptReq);
         refreshedAuth = true;
         session = nextSession;
       } catch (err) {
-        if (err instanceof SalesforceApiError && isRetryableHttpStatus(req.method, err.status) && attempt < MAX_HTTP_RETRIES) {
-          await this.sleep(this.computeRetryDelayMs(attempt, err.retryAfterMs));
-          attempt += 1;
-          continue;
+        if (err instanceof SalesforceApiError && isRetryableHttpStatus(req.method, err.status)) {
+          if (await this.waitRetryBackoff(attempt, err.retryAfterMs, deadlineMs)) {
+            attempt += 1;
+            continue;
+          }
         }
         throw err;
       }
@@ -855,16 +884,19 @@ export class SfSessionTransport implements SfTransport {
     }
 
     let attempt = 0;
+    const deadlineMs = this.resolveRequestDeadlineMs(req.timeoutMs);
     while (true) {
+      const attemptReq = this.withRemainingTimeout(req, deadlineMs);
       const start = this.now();
-      const res = await this.runner(this.sfExecutable(), args, { timeoutMs: req.timeoutMs });
+      const res = await this.runner(this.sfExecutable(), args, { timeoutMs: attemptReq.timeoutMs });
       const latencyMs = Math.max(0, this.now() - start);
       if (res.exitCode !== 0) {
         const apiErr = parseCliRestApiError(res.stdout, res.stderr, cleanPath);
-        if (isRetryableHttpStatus(req.method, apiErr.status) && attempt < MAX_HTTP_RETRIES) {
-          await this.sleep(this.computeRetryDelayMs(attempt, apiErr.retryAfterMs));
-          attempt += 1;
-          continue;
+        if (isRetryableHttpStatus(req.method, apiErr.status)) {
+          if (await this.waitRetryBackoff(attempt, apiErr.retryAfterMs, deadlineMs)) {
+            attempt += 1;
+            continue;
+          }
         }
         throw apiErr;
       }

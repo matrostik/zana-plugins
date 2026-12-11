@@ -821,4 +821,24 @@ describe('Schema Map RPCs and d360_get_schema_graph MCP tool', () => {
     expect(res.edges.map((e) => e.name)).toContain('Rel_Email_Individual');
     expect(res.edges.map((e) => e.name)).toContain('Rel_Order_Email');
   });
+
+  it('normalizes non-finite/non-positive concurrency in runBoundedConcurrency and logs corrupt schema_map_layouts JSON', async () => {
+    const seenNaN = await runBoundedConcurrency(['a', 'b'], Number.NaN, async (v) => v.toUpperCase());
+    expect(seenNaN).toEqual([{ status: 'fulfilled', value: 'A' }, { status: 'fulfilled', value: 'B' }]);
+
+    const seenZero = await runBoundedConcurrency(['x'], 0, async (v) => v + '!');
+    expect(seenZero).toEqual([{ status: 'fulfilled', value: 'x!' }]);
+
+    const db = createMemoryPluginDb();
+    const warnings: string[] = [];
+    const store = new WorkbenchStore(db, () => 1000, { warn: (m) => warnings.push(m) });
+    db.prepare(
+      `INSERT INTO schema_map_layouts (project_id, org_key, dataspace, positions_json, updated_at) VALUES (?, ?, ?, ?, ?)`
+    ).run('proj-corrupt', 'd360-dev', 'retail', '{not-valid-json', 1000);
+    expect(store.getSchemaMapLayout('proj-corrupt', 'd360-dev', 'retail')).toBeNull();
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('proj-corrupt');
+    expect(warnings[0]).toContain('d360-dev');
+    expect(warnings[0]).toContain('retail');
+  });
 });

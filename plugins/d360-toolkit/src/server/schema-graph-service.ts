@@ -164,7 +164,8 @@ export async function runBoundedConcurrency<T, R>(
   concurrency: number,
   worker: (item: T, index: number) => Promise<R>
 ): Promise<Array<{ status: 'fulfilled'; value: R } | { status: 'rejected'; reason: unknown }>> {
-  const limit = Math.max(1, Math.floor(concurrency));
+  const safeConcurrency = Number.isFinite(concurrency) ? Math.floor(concurrency) : 1;
+  const limit = Math.max(1, safeConcurrency);
   const results = new Array<{ status: 'fulfilled'; value: R } | { status: 'rejected'; reason: unknown }>(
     items.length
   );

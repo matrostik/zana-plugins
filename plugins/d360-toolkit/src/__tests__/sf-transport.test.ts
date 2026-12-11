@@ -649,4 +649,45 @@ describe('SfSessionTransport', () => {
     expect(restCalls).toBe(2);
     expect(sleepCalls).toEqual([500]);
   });
+
+  it('enforces req.timeoutMs deadline across retry sleeps and follow-up attempts', async () => {
+    let clock = 0;
+    const sleepCalls: number[] = [];
+    const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+      if (args[0] === 'org' && args[1] === 'display') {
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: 'tok-1' } }) };
+      }
+      return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+    });
+
+    let fetchAttempt = 0;
+    const fetchImpl: FetchLike = vi.fn(async () => {
+      fetchAttempt++;
+      clock += 600;
+      return {
+        ok: false,
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: { get: () => (fetchAttempt === 1 ? '0.4' : '5') },
+        text: async () => 'Rate limited'
+      };
+    });
+
+    const transport = new SfSessionTransport({
+      runner,
+      fetchImpl,
+      now: () => clock,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+        clock += ms;
+      }
+    });
+
+    // Total budget 1500ms: attempt 1 takes 600ms + sleeps 400ms (remaining 500ms); attempt 2 takes 600ms (elapsed 1600ms) -> abort retry immediately
+    await expect(
+      transport.request('d360-prod', { method: 'GET', path: '/services/data/v66.0/ssot/query-sql/qid-dl', timeoutMs: 1500 })
+    ).rejects.toThrow(/Rate limited|429/);
+    expect(fetchAttempt).toBe(2);
+    expect(sleepCalls).toEqual([400]);
+  });
 });

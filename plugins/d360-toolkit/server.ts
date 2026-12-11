@@ -102,7 +102,7 @@ export default async function createPlugin(
       now: deps.now
     });
 
-  const store = new WorkbenchStore(zcc.storage.database(), deps.now);
+  const store = new WorkbenchStore(zcc.storage.database(), deps.now, zcc.log);
   const sqlResultsSession = new SqlResultsSessionStore();
   const toolkit = new D360Toolkit({
     transport,

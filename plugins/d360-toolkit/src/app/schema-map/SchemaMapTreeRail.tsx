@@ -86,6 +86,64 @@ export function SchemaMapTreeRail({
   );
 }
 
+function ObjectTypeFilterChips({
+  filters,
+  onFiltersChange
+}: {
+  filters: SchemaMapFilters;
+  onFiltersChange: (patch: Partial<SchemaMapFilters>) => void;
+}) {
+  return (
+    <div className="d360-sm-filter-row" role="group" aria-label="Object type filters">
+      <button type="button" className={`d360-sm-chip ${filters.includeDmo ? 'active' : ''}`} aria-pressed={filters.includeDmo} onClick={() => onFiltersChange({ includeDmo: !filters.includeDmo })}>DMOs</button>
+      <button type="button" className={`d360-sm-chip ${filters.includeCi ? 'active' : ''}`} aria-pressed={filters.includeCi} onClick={() => onFiltersChange({ includeCi: !filters.includeCi })}>CIs</button>
+      <button type="button" className={`d360-sm-chip ${filters.includeUnmappedDmos ? 'active' : ''}`} aria-pressed={filters.includeUnmappedDmos} onClick={() => onFiltersChange({ includeUnmappedDmos: !filters.includeUnmappedDmos })} title="Include unmapped DMOs">Unmapped</button>
+    </div>
+  );
+}
+
+function RelationshipToggleChecks({
+  filters,
+  isolatedCount,
+  onFiltersChange
+}: {
+  filters: SchemaMapFilters;
+  isolatedCount: number;
+  onFiltersChange: (patch: Partial<SchemaMapFilters>) => void;
+}) {
+  return (
+    <div className="d360-sm-filter-toggles">
+      <label className="d360-sm-check"><input type="checkbox" checked={filters.showInferredLinks} onChange={(e) => onFiltersChange({ showInferredLinks: e.target.checked })} /><span>Inferred UnifiedLink</span></label>
+      <label className="d360-sm-check"><input type="checkbox" checked={filters.hideIsolated} onChange={(e) => onFiltersChange({ hideIsolated: e.target.checked })} /><span>Hide unconnected ({isolatedCount})</span></label>
+      <label className="d360-sm-check"><input type="checkbox" checked={filters.showInactiveRelationships} onChange={(e) => onFiltersChange({ showInactiveRelationships: e.target.checked })} /><span>Inactive relations</span></label>
+      <label className="d360-sm-check"><input type="checkbox" checked={filters.includeSystemObjects} onChange={(e) => onFiltersChange({ includeSystemObjects: e.target.checked })} /><span>System objects</span></label>
+    </div>
+  );
+}
+
+function DataGraphHighlightSelect({
+  graphs,
+  selectedApiName,
+  onChange
+}: {
+  graphs: readonly DataGraphSummary[];
+  selectedApiName: string | null;
+  onChange: (apiName: string | null) => void;
+}) {
+  if (graphs.length === 0) return null;
+  return (
+    <div className="d360-sm-graph-overlay">
+      <label htmlFor="d360-sm-dg-select" className="d360-sm-mini-label">Data Graph Highlight</label>
+      <select id="d360-sm-dg-select" className="d360-input d360-sm-select" value={selectedApiName ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">None</option>
+        {graphs.map((g) => (
+          <option key={g.apiName} value={g.apiName}>{g.label} ({g.type === 'real-time' ? 'RT' : 'STD'})</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function SchemaMapRailFilters({
   filters,
   isolatedCount,
@@ -99,89 +157,9 @@ function SchemaMapRailFilters({
 }) {
   return (
     <div className="d360-sm-rail-filters">
-      <div className="d360-sm-filter-row" role="group" aria-label="Object type filters">
-        <button
-          type="button"
-          className={`d360-sm-chip ${filters.includeDmo ? 'active' : ''}`}
-          aria-pressed={filters.includeDmo}
-          onClick={() => onFiltersChange({ includeDmo: !filters.includeDmo })}
-        >
-          DMOs
-        </button>
-        <button
-          type="button"
-          className={`d360-sm-chip ${filters.includeCi ? 'active' : ''}`}
-          aria-pressed={filters.includeCi}
-          onClick={() => onFiltersChange({ includeCi: !filters.includeCi })}
-        >
-          CIs
-        </button>
-        <button
-          type="button"
-          className={`d360-sm-chip ${filters.includeUnmappedDmos ? 'active' : ''}`}
-          aria-pressed={filters.includeUnmappedDmos}
-          onClick={() => onFiltersChange({ includeUnmappedDmos: !filters.includeUnmappedDmos })}
-          title="Include unmapped DMOs"
-        >
-          Unmapped
-        </button>
-      </div>
-
-      <div className="d360-sm-filter-toggles">
-        <label className="d360-sm-check">
-          <input
-            type="checkbox"
-            checked={filters.showInferredLinks}
-            onChange={(e) => onFiltersChange({ showInferredLinks: e.target.checked })}
-          />
-          <span>Inferred UnifiedLink</span>
-        </label>
-        <label className="d360-sm-check">
-          <input
-            type="checkbox"
-            checked={filters.hideIsolated}
-            onChange={(e) => onFiltersChange({ hideIsolated: e.target.checked })}
-          />
-          <span>Hide unconnected ({isolatedCount})</span>
-        </label>
-        <label className="d360-sm-check">
-          <input
-            type="checkbox"
-            checked={filters.showInactiveRelationships}
-            onChange={(e) => onFiltersChange({ showInactiveRelationships: e.target.checked })}
-          />
-          <span>Inactive relations</span>
-        </label>
-        <label className="d360-sm-check">
-          <input
-            type="checkbox"
-            checked={filters.includeSystemObjects}
-            onChange={(e) => onFiltersChange({ includeSystemObjects: e.target.checked })}
-          />
-          <span>System objects</span>
-        </label>
-      </div>
-
-      {graphs.length > 0 && (
-        <div className="d360-sm-graph-overlay">
-          <label htmlFor="d360-sm-dg-select" className="d360-sm-mini-label">
-            Data Graph Highlight
-          </label>
-          <select
-            id="d360-sm-dg-select"
-            className="d360-input d360-sm-select"
-            value={filters.dataGraphApiName ?? ''}
-            onChange={(e) => onFiltersChange({ dataGraphApiName: e.target.value || null })}
-          >
-            <option value="">None</option>
-            {graphs.map((g) => (
-              <option key={g.apiName} value={g.apiName}>
-                {g.label} ({g.type === 'real-time' ? 'RT' : 'STD'})
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+      <ObjectTypeFilterChips filters={filters} onFiltersChange={onFiltersChange} />
+      <RelationshipToggleChecks filters={filters} isolatedCount={isolatedCount} onFiltersChange={onFiltersChange} />
+      <DataGraphHighlightSelect graphs={graphs} selectedApiName={filters.dataGraphApiName ?? null} onChange={(dataGraphApiName) => onFiltersChange({ dataGraphApiName })} />
     </div>
   );
 }

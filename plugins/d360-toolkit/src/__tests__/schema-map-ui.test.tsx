@@ -44,6 +44,7 @@ import { D360ProjectTab } from '../app/D360ProjectTab.tsx';
 import { resetGraphViewStateStore } from '../app/graphViewStateStore.ts';
 import { resetProjectSessionStore } from '../app/projectSessionStore.ts';
 import { resetSchemaMapStateStore } from '../app/schema-map/schemaMapStateStore.ts';
+import { SchemaMapMinimap } from '../app/schema-map/SchemaMapMinimap.tsx';
 import { SchemaMapView } from '../app/schema-map/SchemaMapView.tsx';
 import { resetSqlWorkbenchStateStore } from '../app/sqlWorkbenchStateStore.ts';
 
@@ -904,5 +905,96 @@ describe('D360ProjectTab Schema Map tab integration', () => {
       expect(editor.value).toContain('FROM ssot__ContactPointEmail__dlm');
     });
     expect(saveTabTitles.filter((t) => t === 'ssot__ContactPointEmail__dlm.sql')).toHaveLength(1);
+  });
+
+  it('maps negative world coordinates accurately in SchemaMapMinimap click and keyboard navigation', () => {
+    const jumps: Array<[number, number]> = [];
+    const layout = {
+      clusters: [{ id: 'profile' as const, label: 'Profile', x: -200, y: -120, width: 320, height: 220 }],
+      nodes: new Map([['n1', { id: 'n1', x: -180, y: -80, width: 220, height: 100, clusterId: 'profile' as const }]]),
+      edges: [],
+      bounds: { width: 400, height: 300 }
+    };
+    render(
+      <SchemaMapMinimap
+        layout={layout}
+        viewport={{ x: 0, y: 0, zoom: 1 }}
+        containerSize={{ width: 200, height: 120 }}
+        selectedNodeId={null}
+        onJumpToPoint={(wx, wy) => jumps.push([wx, wy])}
+      />
+    );
+    const svg = screen.getByRole('button', { name: /Minimap viewport control/i });
+    fireEvent.keyDown(svg, { key: 'ArrowLeft' });
+    expect(jumps[0][0]).toBeGreaterThanOrEqual(-200);
+    expect(jumps[0][0]).toBeLessThan(100);
+    fireEvent.keyDown(svg, { key: 'Home' });
+    // Center of [-200..400] x [-120..300] is (100, 90)
+    expect(jumps[1]).toEqual([100, 90]);
+  });
+
+  it('retains failed Schema Map handoffs and lets users retry workbench.saveTab without repeating the Schema Map action', async () => {
+    const savedTabs: SqlTabRecord[] = [];
+    let failHandoffOnce = true;
+    mockRpcCall.mockImplementation(async (method: string, args?: Record<string, unknown>) => {
+      if (method === 'orgs.list') return SAMPLE_ORGS;
+      if (method === 'workbench.load') {
+        return {
+          projectId: 'proj-sm-ui',
+          projectName: 'Schema Map UI',
+          projectPath: '/repos/sm-ui',
+          binding: {
+            projectId: 'proj-sm-ui',
+            orgKey: 'd360-dev',
+            dataspace: 'default',
+            dataspaceSelected: true,
+            dataspaceByOrg: { 'd360-dev': 'default' }
+          },
+          tabs: savedTabs.length > 0 ? savedTabs : [{ id: 'tab-init', projectId: 'proj-sm-ui', title: 'Query 1.sql', sql: 'SELECT 1', dataspace: 'default', updatedAt: 1 }],
+          savedQueries: [],
+          history: [],
+          graphPresets: []
+        } satisfies ProjectWorkbenchState;
+      }
+      if (method === 'dataspaces.list') return [{ name: 'default', label: 'Default', status: 'Active' }];
+      if (method === 'catalog.getCached') return makeUiCatalog();
+      if (method === 'graphs.list') return [];
+      if (method === 'schemaMap.getLayout') return null;
+      if (method === 'workbench.saveTab') {
+        const p = args ?? {};
+        if (String(p.title ?? '') === 'ssot__ContactPointEmail__dlm.sql' && failHandoffOnce) {
+          failHandoffOnce = false;
+          throw new Error('SQLite busy during handoff');
+        }
+        const created: SqlTabRecord = {
+          id: 'tab-retried',
+          projectId: 'proj-sm-ui',
+          title: String(p.title ?? 'Query.sql'),
+          sql: String(p.sql ?? ''),
+          dataspace: 'default',
+          updatedAt: Date.now()
+        };
+        savedTabs.push(created);
+        return created;
+      }
+      return null;
+    });
+
+    render(<D360ProjectTab />);
+    fireEvent.click(await screen.findByRole('button', { name: /Schema Map/i }));
+    fireEvent.click(await screen.findByTestId('d360-sm-node-ssot__ContactPointEmail__dlm'));
+    await screen.findByTestId('d360-sm-inspector');
+    fireEvent.click(screen.getByRole('button', { name: 'Preview SQL' }));
+
+    // Failure keeps Retry banner visible and avoids infinite loop
+    const retryBtn = await screen.findByRole('button', { name: 'Retry' });
+    expect(screen.getByText(/Could not save tab from Schema Map handoff/i)).toBeTruthy();
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      const editor = screen.getByLabelText('SQL Editor') as HTMLTextAreaElement;
+      expect(editor.value).toContain('FROM ssot__ContactPointEmail__dlm');
+    });
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   });
 });

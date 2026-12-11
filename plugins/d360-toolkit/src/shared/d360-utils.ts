@@ -286,22 +286,35 @@ function hasGroupByInBranch(tokens: readonly SqlToken[], fromIndex: number): boo
 function isAggregateOnlyProjection(tokens: readonly SqlToken[], selectIdx: number, fromIndex: number): boolean {
   let sawAggregate = false;
   let itemDepth = 0;
+  let aggItemOpen = false;
+  let expectBareAlias = false;
   for (let i = selectIdx + 1; i < fromIndex; i++) {
     const tok = tokens[i].text;
-    if (tok === '(') { itemDepth++; continue; }
-    if (tok === ')') { itemDepth = Math.max(0, itemDepth - 1); continue; }
+    if (tok === '(') { itemDepth++; expectBareAlias = false; continue; }
+    if (tok === ')') {
+      itemDepth = Math.max(0, itemDepth - 1);
+      if (itemDepth === 0 && aggItemOpen) { aggItemOpen = false; expectBareAlias = true; }
+      continue;
+    }
     if (itemDepth > 0) continue;
     if (tok === '*') return false;
-    if (tok === ',' || isStringLiteralToken(tok) || /^\d/.test(tok)) continue;
-
+    if (tok === ',') { expectBareAlias = false; aggItemOpen = false; continue; }
+    if (isStringLiteralToken(tok) || /^\d/.test(tok)) { expectBareAlias = false; continue; }
     const upper = tok.toUpperCase();
     if (upper === 'DISTINCT' || upper === 'ALL' || upper === 'AS') {
       if (upper === 'AS' && i + 1 < fromIndex) i++;
+      expectBareAlias = false;
       continue;
     }
     if (AGGREGATE_FUNCTION_NAME.test(tok) && tokens[i + 1]?.text === '(') {
-      sawAggregate = true;
+      sawAggregate = true; aggItemOpen = true; expectBareAlias = false;
       continue;
+    }
+    if ((upper === 'FILTER' || upper === 'OVER') && tokens[i + 1]?.text === '(') {
+      aggItemOpen = true; expectBareAlias = false; continue;
+    }
+    if (expectBareAlias && /^[A-Za-z_"`][A-Za-z0-9_$.`"]*$/.test(tok) && (i + 1 === fromIndex || tokens[i + 1]?.text === ',')) {
+      expectBareAlias = false; continue;
     }
     if (tokens[i - 1]?.text?.toUpperCase() === 'AS') continue;
     return false;

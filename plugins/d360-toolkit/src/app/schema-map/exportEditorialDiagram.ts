@@ -201,9 +201,9 @@ function renderEdgeSvg(
   ].join('\n');
 }
 
-function renderLegendSvg(legendY: number, palette: ExportPalette): string {
+function renderLegendSvg(legendX: number, legendY: number, palette: ExportPalette): string {
   return [
-    `<g data-legend="true" transform="translate(24, ${legendY})">`,
+    `<g data-legend="true" transform="translate(${legendX}, ${legendY})">`,
     `<line x1="0" y1="14" x2="24" y2="14" stroke="${palette.edgeOfficial}" stroke-width="1.5"/>`,
     `<text x="30" y="18" font-size="10.5" fill="${palette.textSec}" font-family="system-ui, -apple-system, sans-serif">Official Relationship</text>`,
     `<line x1="168" y1="14" x2="192" y2="14" stroke="${palette.edgeInferred}" stroke-width="1.5" stroke-dasharray="5 4"/>`,
@@ -218,6 +218,41 @@ function renderLegendSvg(legendY: number, palette: ExportPalette): string {
   ].join('\n');
 }
 
+function computeEditorialExportBox(layout: EditorialExportInput['layout'], legendHeight: number) {
+  const pad = 16;
+  let minX = 0;
+  let minY = 0;
+  let maxX = layout.bounds.width;
+  let maxY = layout.bounds.height;
+  for (const c of layout.clusters) {
+    minX = Math.min(minX, c.x - pad);
+    minY = Math.min(minY, c.y - pad);
+    maxX = Math.max(maxX, c.x + c.width + pad);
+    maxY = Math.max(maxY, c.y + c.height + pad);
+  }
+  for (const b of layout.nodes.values()) {
+    minX = Math.min(minX, b.x - pad);
+    minY = Math.min(minY, b.y - pad);
+    maxX = Math.max(maxX, b.x + b.width + pad);
+    maxY = Math.max(maxY, b.y + b.height + pad);
+  }
+  for (const e of layout.edges) {
+    minX = Math.min(minX, e.labelX - 20 - pad);
+    minY = Math.min(minY, e.labelY - 12 - pad);
+    maxX = Math.max(maxX, e.labelX + 20 + pad);
+    maxY = Math.max(maxY, e.labelY + 12 + pad);
+    for (const pt of e.points) {
+      minX = Math.min(minX, pt.x - pad);
+      minY = Math.min(minY, pt.y - pad);
+      maxX = Math.max(maxX, pt.x + pad);
+      maxY = Math.max(maxY, pt.y + pad);
+    }
+  }
+  const width = Math.max(880, maxX - minX);
+  const height = Math.max(520, maxY - minY + legendHeight);
+  return { minX, minY, width, height };
+}
+
 /**
  * Generate a clean, print-ready editorial SVG diagram (4px grid, hairline borders,
  * orthogonal `r=8` connectors, masked cardinality pills, accessible `<title>`/`<desc>`,
@@ -226,8 +261,7 @@ function renderLegendSvg(legendY: number, palette: ExportPalette): string {
 export function buildEditorialSvg(input: EditorialExportInput): string {
   const palette = input.mode === 'dark' ? DARK_PALETTE : LIGHT_PALETTE;
   const legendHeight = 44;
-  const width = Math.max(880, input.layout.bounds.width);
-  const height = Math.max(520, input.layout.bounds.height + legendHeight);
+  const box = computeEditorialExportBox(input.layout, legendHeight);
   const edgeById = new Map(input.model.edges.map((e) => [e.id, e]));
 
   const title = `Data 360 Schema Map — ${input.dataspace} (${input.orgKey})`;
@@ -237,20 +271,20 @@ export function buildEditorialSvg(input: EditorialExportInput): string {
   const edgeSvg = input.layout.edges.map((geom) => renderEdgeSvg(geom, edgeById.get(geom.edgeId), palette)).join('\n');
   const nodeSvg = input.model.nodes
     .map((node) => {
-      const box = input.layout.nodes.get(node.id);
-      return box ? renderNodeSvg(node, box, input.lod, palette) : '';
+      const nBox = input.layout.nodes.get(node.id);
+      return nBox ? renderNodeSvg(node, nBox, input.lod, palette) : '';
     })
     .join('\n');
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${box.width}" height="${box.height}" viewBox="${box.minX} ${box.minY} ${box.width} ${box.height}" role="img">`,
     `<title>${escapeXml(title)}</title>`,
     `<desc>${escapeXml(desc)}</desc>`,
-    `<rect width="${width}" height="${height}" fill="${palette.canvasBg}"/>`,
+    `<rect x="${box.minX}" y="${box.minY}" width="${box.width}" height="${box.height}" fill="${palette.canvasBg}"/>`,
     clusterSvg,
     edgeSvg,
     nodeSvg,
-    renderLegendSvg(height - legendHeight + 8, palette),
+    renderLegendSvg(box.minX + 24, box.minY + box.height - legendHeight + 8, palette),
     '</svg>'
   ].join('\n');
 }

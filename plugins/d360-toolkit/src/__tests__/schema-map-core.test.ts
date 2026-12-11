@@ -696,4 +696,27 @@ describe('elkLayout and exportEditorialDiagram', () => {
     const fit = computeFitViewportForNodes(elk.nodes, { width: 1200, height: 640 });
     expect(fit.zoom).toBeGreaterThanOrEqual(0.8);
   });
+
+  it('includes negative cluster headers and dragged nodes in buildEditorialSvg viewBox', () => {
+    const catalog = makeRichCatalog();
+    const model = buildSchemaMapModel({ catalog, filters: DEFAULT_SCHEMA_MAP_FILTERS, lod: 'overview' });
+    const layout = computeFallbackGridLayout(model, 'overview', {
+      ssot__Individual__dlm: { x: -120, y: -40, pinned: true }
+    });
+    const svg = buildEditorialSvg({
+      orgKey: 'd360-dev',
+      dataspace: 'default',
+      model,
+      layout,
+      lod: 'overview',
+      mode: 'light'
+    });
+    const match = svg.match(/viewBox="(-?\d+) (-?\d+) (\d+) (\d+)"/);
+    expect(match).not.toBeNull();
+    const minX = Number(match![1]);
+    const minY = Number(match![2]);
+    expect(minX).toBeLessThanOrEqual(-136);
+    expect(minY).toBeLessThanOrEqual(-72);
+    expect(svg).toContain(`<rect x="${minX}" y="${minY}"`);
+  });
 });

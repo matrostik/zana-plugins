@@ -105,6 +105,21 @@ function triggerTextDownload(filename: string, content: string, mime: string): v
   URL.revokeObjectURL(url);
 }
 
+function resolveHandoffTabSpec(
+  handoff: SchemaMapSqlHandoff,
+  tabCount: number
+): { title: string; sql: string } {
+  const sql = handoff.sql ?? (handoff.baseObjectName ? buildPreviewSql(handoff.baseObjectName, 50) : '');
+  const title =
+    handoff.title ||
+    (handoff.baseObjectName
+      ? handoff.mode === 'join' && handoff.targetObjectName
+        ? `${handoff.baseObjectName}_join.sql`
+        : `${handoff.baseObjectName}.sql`
+      : `Query ${tabCount + 1}.sql`);
+  return { title, sql };
+}
+
 export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const {
     projectId,
@@ -557,7 +572,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   });
 
   const consumedHandoffSeqRef = useRef<number>(0);
+  const inFlightHandoffSeqRef = useRef<number | null>(null);
+  const failedHandoffSeqRef = useRef<number | null>(null);
   const handoffSavingSpacesRef = useRef<Set<string>>(new Set());
+  const [failedHandoff, setFailedHandoff] = useState<SchemaMapSqlHandoff | null>(null);
   const pendingHandoff = props.pendingHandoff ?? null;
   const onConsumePendingHandoff = props.onConsumePendingHandoff;
 
@@ -681,74 +699,65 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     }
   }, []);
 
-  useEffect(() => {
-    if (!pendingHandoff || !isSynced || consumedHandoffSeqRef.current === pendingHandoff.seq) return;
-    consumedHandoffSeqRef.current = pendingHandoff.seq;
+  const applyCreatedHandoffTab = useCallback(
+    (handoff: SchemaMapSqlHandoff, targetSpaceKey: string, created: SqlTabRecord | undefined, sql: string) => {
+      if (!isMountedRef.current) return;
+      consumedHandoffSeqRef.current = handoff.seq;
+      failedHandoffSeqRef.current = null;
+      setFailedHandoff(null);
+      onConsumePendingHandoff?.();
+      if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
+        addOptimisticTab(targetSpaceKey, created);
+        setDraftByTab((prev) => ({ ...prev, [created.id]: sql }));
+        setActiveTabId(created.id);
+        if (handoff.mode === 'join') openJoinDrawerForHandoff(handoff);
+      }
+      onWorkbenchChanged();
+    },
+    [addOptimisticTab, onConsumePendingHandoff, onWorkbenchChanged, openJoinDrawerForHandoff, setActiveTabId, setDraftByTab]
+  );
 
-    const targetSpaceKey = spaceKey;
-    const targetSql =
-      pendingHandoff.sql ??
-      (pendingHandoff.baseObjectName ? buildPreviewSql(pendingHandoff.baseObjectName, 50) : '');
-    const title =
-      pendingHandoff.title ||
-      (pendingHandoff.baseObjectName
-        ? pendingHandoff.mode === 'join' && pendingHandoff.targetObjectName
-          ? `${pendingHandoff.baseObjectName}_join.sql`
-          : `${pendingHandoff.baseObjectName}.sql`
-        : `Query ${effectiveTabsRef.current.length + 1}.sql`);
-
-    if (targetSql) {
+  const createTabFromHandoff = useCallback(
+    async (handoff: SchemaMapSqlHandoff) => {
+      const { title, sql } = resolveHandoffTabSpec(handoff, effectiveTabsRef.current.length);
+      if (!sql) {
+        consumedHandoffSeqRef.current = handoff.seq;
+        setFailedHandoff(null);
+        onConsumePendingHandoff?.();
+        if (handoff.mode === 'join') openJoinDrawerForHandoff(handoff);
+        return;
+      }
+      const targetSpaceKey = spaceKey;
+      inFlightHandoffSeqRef.current = handoff.seq;
       handoffSavingSpacesRef.current.add(targetSpaceKey);
       ensuringSpaces.add(targetSpaceKey);
-      onConsumePendingHandoff?.();
-      void rpcCall<SqlTabRecord>('workbench.saveTab', {
-        projectId,
-        title,
-        sql: targetSql,
-        dataspace
-      })
-        .then((created) => {
-          if (!isMountedRef.current) return;
-          if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
-            addOptimisticTab(targetSpaceKey, created);
-            setDraftByTab((prev) => ({ ...prev, [created.id]: targetSql }));
-            setActiveTabId(created.id);
-            if (pendingHandoff.mode === 'join') {
-              openJoinDrawerForHandoff(pendingHandoff);
-            }
-          }
-          onWorkbenchChanged();
-        })
-        .catch((err) => {
-          ensuringSpaces.delete(targetSpaceKey);
-          onError(err instanceof Error ? err.message : String(err));
-        })
-        .finally(() => {
-          handoffSavingSpacesRef.current.delete(targetSpaceKey);
-        });
-    } else {
-      onConsumePendingHandoff?.();
-      if (pendingHandoff.mode === 'join') {
-        openJoinDrawerForHandoff(pendingHandoff);
+      try {
+        const created = await rpcCall<SqlTabRecord>('workbench.saveTab', { projectId, title, sql, dataspace });
+        applyCreatedHandoffTab(handoff, targetSpaceKey, created, sql);
+      } catch (err) {
+        ensuringSpaces.delete(targetSpaceKey);
+        failedHandoffSeqRef.current = handoff.seq;
+        if (isMountedRef.current) setFailedHandoff(handoff);
+        onError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (inFlightHandoffSeqRef.current === handoff.seq) inFlightHandoffSeqRef.current = null;
+        handoffSavingSpacesRef.current.delete(targetSpaceKey);
       }
+    },
+    [applyCreatedHandoffTab, dataspace, ensuringSpaces, onConsumePendingHandoff, onError, openJoinDrawerForHandoff, projectId, rpcCall, spaceKey]
+  );
+
+  useEffect(() => {
+    if (!pendingHandoff || !isSynced) return;
+    if (
+      consumedHandoffSeqRef.current === pendingHandoff.seq ||
+      inFlightHandoffSeqRef.current === pendingHandoff.seq ||
+      failedHandoffSeqRef.current === pendingHandoff.seq
+    ) {
+      return;
     }
-  }, [
-    pendingHandoff,
-    isSynced,
-    onConsumePendingHandoff,
-    openJoinDrawerForHandoff,
-    ensuringSpaces,
-    projectId,
-    dataspace,
-    spaceKey,
-    addOptimisticTab,
-    rpcCall,
-    setDraftByTab,
-    setActiveTabId,
-    setDrawer,
-    onWorkbenchChanged,
-    onError
-  ]);
+    void createTabFromHandoff(pendingHandoff);
+  }, [pendingHandoff, isSynced, createTabFromHandoff]);
 
   const handleEditorDelta = (deltaPx: number) => {
     const measuredHeight = splitContainerRef.current?.getBoundingClientRect().height ?? 0;
@@ -956,6 +965,37 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
 
       {/* Main Editor + Results */}
       <div className="d360-main">
+        {failedHandoff && (
+          <div className="d360-setup-banner" role="alert">
+            <span>Could not save tab from Schema Map handoff.</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="d360-btn d360-btn-sm d360-btn-primary"
+                onClick={() => {
+                  failedHandoffSeqRef.current = null;
+                  setFailedHandoff(null);
+                  onError(null);
+                  void createTabFromHandoff(failedHandoff);
+                }}
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                className="d360-btn d360-btn-sm"
+                onClick={() => {
+                  consumedHandoffSeqRef.current = failedHandoff.seq;
+                  failedHandoffSeqRef.current = null;
+                  setFailedHandoff(null);
+                  onConsumePendingHandoff?.();
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
         <SqlTabStrip
           tabs={effectiveTabs}
           activeTabId={activeTab?.id ?? ''}

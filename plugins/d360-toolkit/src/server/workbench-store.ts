@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { PluginDatabase } from '@zana-ai/zcc-plugin-sdk/server';
+import type { PluginDatabase, ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import { buildStarterSql, dedupeRelationships } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
@@ -331,13 +331,17 @@ function toGraphHistoryRecord(
   };
 }
 
+export type StoreLogger = Pick<ZccPluginApi['log'], 'warn'>;
+
 export class WorkbenchStore {
   private readonly db: PluginDatabase;
   private readonly now: () => number;
+  private readonly logger?: StoreLogger;
 
-  constructor(db: PluginDatabase, now: () => number = () => Date.now()) {
+  constructor(db: PluginDatabase, now: () => number = () => Date.now(), logger?: StoreLogger) {
     this.db = db;
     this.now = now;
+    this.logger = logger;
     this.db.migrate(MIGRATIONS);
   }
 
@@ -608,7 +612,12 @@ export class WorkbenchStore {
         positions: sanitizeSchemaMapPositions(parsed),
         updatedAt: row.updated_at
       };
-    } catch {
+    } catch (err) {
+      this.logger?.warn(
+        `[WorkbenchStore] Failed to parse schema_map_layouts JSON (project=${projectId}, org=${cleanOrg}, dataspace=${cleanDs}): ${
+          err instanceof Error ? err.message : String(err)
+        }`
+      );
       return null;
     }
   }

@@ -409,6 +409,17 @@ describe('d360-utils', () => {
         analyzeData360SqlAdvisories('WITH s AS (SELECT * FROM a__dlm LIMIT 10) SELECT offset FROM s LIMIT 10')
       ).toEqual([]);
 
+      // Bare aliases on ungrouped aggregate projections must not emit missing-LIMIT warnings
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt FROM ssot__Individual__dlm')
+      ).toEqual([]);
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt, SUM(amount__c) total FROM sales__dlm')
+      ).toEqual([]);
+      expect(
+        analyzeData360SqlAdvisories('SELECT COUNT(*) cnt, region__c FROM sales__dlm')
+      ).toHaveLength(1);
+
       // Range operators >= and <= on KQ_* must not trigger equality advisory
       expect(
         analyzeData360SqlAdvisories('SELECT id FROM a__dlm WHERE row_num >= a__dlm.KQ_Id__c AND row_num <= b__dlm.KQ_Id__c LIMIT 10')
