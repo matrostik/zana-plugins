@@ -237,7 +237,8 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       dataspace: optionalString(p, 'dataspace'),
       sql: requireString(p, 'sql'),
       pageSize: typeof p.pageSize === 'number' ? p.pageSize : undefined,
-      projectId: optionalString(p, 'projectId')
+      projectId: optionalString(p, 'projectId'),
+      caller: 'ui'
     });
   });
 
@@ -247,7 +248,11 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
       requireString(p, 'orgKey'),
       requireString(p, 'queryId'),
       optionalString(p, 'dataspace'),
-      typeof p.pageSize === 'number' ? p.pageSize : undefined
+      typeof p.pageSize === 'number' ? p.pageSize : undefined,
+      {
+        waitTimeMs: typeof p.waitTimeMs === 'number' ? p.waitTimeMs : undefined,
+        caller: 'ui'
+      }
     );
   });
 
@@ -256,7 +261,9 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.getSqlRows(requireString(p, 'orgKey'), requireString(p, 'queryId'), {
       offset: typeof p.offset === 'number' ? p.offset : 0,
       limit: typeof p.limit === 'number' ? p.limit : undefined,
-      dataspace: optionalString(p, 'dataspace')
+      dataspace: optionalString(p, 'dataspace'),
+      omitSchema: typeof p.omitSchema === 'boolean' ? p.omitSchema : undefined,
+      caller: 'ui'
     });
   });
 
@@ -265,7 +272,8 @@ function registerSqlRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.cancelSql(
       requireString(p, 'orgKey'),
       requireString(p, 'queryId'),
-      optionalString(p, 'dataspace')
+      optionalString(p, 'dataspace'),
+      { caller: 'ui' }
     );
   });
 

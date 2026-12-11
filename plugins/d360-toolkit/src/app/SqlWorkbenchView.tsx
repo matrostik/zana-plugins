@@ -1070,6 +1070,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
               onClearResults={handleClearResults}
             />
 
+            {result && result.warnings.length > 0 && (
+              <div className="d360-prod-strip" data-testid="d360-sql-warnings" role="status">
+                ⚠ {result.warnings.join(' · ')}
+              </div>
+            )}
+
             <SqlResultsTable
               result={result}
               searchQuery={resultsSearchCtrl.debouncedQuery}
@@ -1222,6 +1228,13 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
       : result?.status === 'FAILED'
         ? 'd360-badge-danger'
         : 'd360-badge-prod';
+  const statusProgressPct =
+    result &&
+    (result.status === 'PENDING' || result.status === 'RUNNING') &&
+    typeof result.progress === 'number' &&
+    Number.isFinite(result.progress)
+      ? Math.round(Math.min(1, Math.max(0, result.progress)) * 100)
+      : null;
   return (
     <div className="d360-editor-toolbar">
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1266,7 +1279,11 @@ function SqlEditorToolbar(props: SqlEditorToolbarProps) {
         )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5 }}>
-        {result && <span className={`d360-badge ${statusClass}`}>{result.status}</span>}
+        {result && (
+          <span className={`d360-badge ${statusClass}`} data-testid="d360-sql-status-badge">
+            {statusProgressPct !== null ? `${result.status} · ${statusProgressPct}%` : result.status}
+          </span>
+        )}
         <code style={{ opacity: 0.7 }}>
           POST /services/data/{apiVersion}/ssot/query-sql?dataspace={dataspace}
         </code>

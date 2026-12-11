@@ -1,5 +1,6 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
+  analyzeData360SqlAdvisories,
   assertResolvedRoute,
   buildDataGraphQueryPath,
   dedupeRelationships,
@@ -8,6 +9,7 @@ import {
   isValidApiVersion,
   mergeCatalogObjects,
   normalizeDataGraphResult,
+  parseApiVersionMajor,
   parseApiVersionsResponse,
   truncateCellForAgent,
   validateReadOnlySql,
@@ -25,6 +27,12 @@ import {
   MAX_DATASPACE_PAGES,
   MAX_HISTORY_ENTRIES,
   MAX_UNMAPPED_DMO_PAGES,
+  SQL_ADAPTIVE_TIMEOUT_DEFAULT_SEC,
+  SQL_ADAPTIVE_TIMEOUT_MAX_SEC,
+  SQL_AGENT_EXEC_DEADLINE_MS,
+  SQL_CLI_EXEC_DEADLINE_MS,
+  SQL_LONG_POLL_DEFAULT_MS,
+  SQL_LONG_POLL_MAX_MS,
   UI_SQL_EXPORT_MAX_ROWS,
   UI_SQL_MAX_PAGE_SIZE,
   UI_SQL_PAGE_SIZE,
@@ -55,7 +63,7 @@ import {
   type SqlQueryStatusState,
   type TransportMode
 } from '../shared/types.ts';
-import type { SfTransport } from './sf-transport.ts';
+import { SalesforceApiError, type SfTransport } from './sf-transport.ts';
 import { paginateSsotPages } from './ssot-pagination.ts';
 import { SqlResultsSessionStore } from './sql-results-session-store.ts';
 import {
@@ -67,9 +75,18 @@ import type { WorkbenchStore } from './workbench-store.ts';
 
 const MAX_SQL_QUERY_META_CACHE_ENTRIES = 50;
 
+type SqlCallerKind = 'ui' | 'agent' | 'cli';
+
+function resolveWorkloadName(caller?: SqlCallerKind): string {
+  if (caller === 'agent') return 'zana-d360-agent';
+  if (caller === 'cli') return 'zana-d360-cli';
+  return 'zana-d360-studio';
+}
+
 interface CachedSqlQueryMeta {
   columns?: SqlColumnInfo[];
   totalRowCount?: number;
+  expirationTime?: string;
 }
 
 export type LoggerLike = Pick<ZccPluginApi['log'], 'debug' | 'info' | 'warn' | 'error'>;
@@ -112,8 +129,8 @@ export class DataspaceSelectionRequiredError extends Error {
   }
 }
 
-const SQL_POLL_MAX_ATTEMPTS = 40;
-const SQL_POLL_INTERVAL_MS = 350;
+const SQL_MIN_POLL_CADENCE_MS = 1000;
+const SQL_POLL_SAFETY_EXTRA_ATTEMPTS = 10;
 const API_VERSIONS_WARMUP_TIMEOUT_MS = 1500;
 const CATALOG_SECTION_TIMEOUT_MS = 30_000;
 const CATALOG_DLO_TIMEOUT_MS = 15_000;
@@ -569,8 +586,16 @@ function filterDlosForDataspace(
   return out;
 }
 
-function parseSqlStatusState(rawStatus: unknown): SqlQueryStatusState {
+function parseSqlStatusState(
+  rawStatus: unknown,
+  progress?: number,
+  hasFinalRowCount = false
+): SqlQueryStatusState {
   const text = String(rawStatus ?? '').toUpperCase();
+  if (text.includes('RESULTSPRODUCED')) {
+    if (progress !== undefined) return progress >= 1 ? 'FINISHED' : 'RUNNING';
+    return hasFinalRowCount ? 'FINISHED' : 'RUNNING';
+  }
   if (text.includes('FINISH') || text === 'DONE' || text === 'SUCCEEDED' || text === 'COMPLETED') return 'FINISHED';
   if (text.includes('FAIL') || text.includes('ERROR')) return 'FAILED';
   if (text.includes('CANCEL')) return 'CANCELLED';
@@ -616,8 +641,21 @@ function parseSqlResponse(
   const rec = (raw ?? {}) as Record<string, unknown>;
   const statusObj = (rec.status && typeof rec.status === 'object' ? rec.status : {}) as Record<string, unknown>;
   const queryId = String(rec.queryId ?? statusObj.queryId ?? fallbackQueryId);
-  const rawCompletion = statusObj.completionStatus ?? rec.completionStatus ?? (Array.isArray(rec.data) ? 'FINISHED' : 'PENDING');
-  const status = parseSqlStatusState(rawCompletion);
+  const rawProgress = statusObj.progress ?? rec.progress;
+  const progress =
+    typeof rawProgress === 'number' && Number.isFinite(rawProgress)
+      ? Math.min(1, Math.max(0, rawProgress))
+      : undefined;
+  const rawChunkCount = statusObj.chunkCount ?? rec.chunkCount;
+  const chunkCount =
+    typeof rawChunkCount === 'number' && Number.isFinite(rawChunkCount) && rawChunkCount >= 0
+      ? Math.floor(rawChunkCount)
+      : undefined;
+  const rawExpirationTime = statusObj.expirationTime ?? rec.expirationTime;
+  const expirationTime =
+    typeof rawExpirationTime === 'string' && rawExpirationTime.trim()
+      ? rawExpirationTime.trim()
+      : undefined;
   const columns = normalizeSqlColumns(rec.metadata ?? rec.columns);
   const rows = normalizeSqlRows(rec.data ?? rec.rows, columns);
   const returnedRowCount = rows.length;
@@ -641,6 +679,8 @@ function parseSqlResponse(
   ) {
     totalRowCount = Math.floor(rec.rowCount);
   }
+  const rawCompletion = statusObj.completionStatus ?? rec.completionStatus ?? (Array.isArray(rec.data) ? 'FINISHED' : 'PENDING');
+  const status = parseSqlStatusState(rawCompletion, progress, totalRowCount !== null);
   const hasMore =
     totalRowCount !== null
       ? offset + returnedRowCount < totalRowCount
@@ -666,7 +706,10 @@ function parseSqlResponse(
     ...(dataspacePrefix ? { dataspacePrefix } : {}),
     transportMode,
     warnings: [],
-    error
+    error,
+    ...(progress !== undefined ? { progress } : {}),
+    ...(chunkCount !== undefined ? { chunkCount } : {}),
+    ...(expirationTime !== undefined ? { expirationTime } : {})
   };
 }
 
@@ -2182,75 +2225,117 @@ export class D360Toolkit {
     return buildSchemaGraphSummary(catalog, options);
   }
 
+  private buildSubmitSqlRequest(
+    version: string,
+    ds: string,
+    normalizedSql: string,
+    params: { pageSize?: number; caller?: SqlCallerKind; adaptiveTimeout?: number; querySettings?: Record<string, string>; timeoutMs?: number }
+  ): { path: string; body: Record<string, unknown>; pageSize: number; timeoutMs: number } {
+    const versionMajor = parseApiVersionMajor(version);
+    const pageSize = clampPositiveInt(params.pageSize, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const workload = resolveWorkloadName(params.caller);
+    const adaptiveTimeoutSec =
+      typeof params.adaptiveTimeout === 'number' && Number.isFinite(params.adaptiveTimeout)
+        ? Math.max(0, Math.min(SQL_ADAPTIVE_TIMEOUT_MAX_SEC, Math.floor(params.adaptiveTimeout)))
+        : SQL_ADAPTIVE_TIMEOUT_DEFAULT_SEC;
+    const body: Record<string, unknown> = { sql: normalizedSql, rowLimit: pageSize };
+    if (versionMajor >= 63) body.adaptiveTimeout = adaptiveTimeoutSec;
+    if (versionMajor >= 62 && params.querySettings && Object.keys(params.querySettings).length > 0) {
+      body.querySettings = params.querySettings;
+    }
+    const defaultTimeoutMs = Math.max(30_000, adaptiveTimeoutSec * 1000 + 20_000);
+    const timeoutMs =
+      typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+        ? Math.floor(params.timeoutMs)
+        : defaultTimeoutMs;
+    return {
+      path: `/services/data/${version}/ssot/query-sql?dataspace=${encodeURIComponent(ds)}&workloadName=${encodeURIComponent(workload)}`,
+      body,
+      pageSize,
+      timeoutMs
+    };
+  }
+
+  private recordSqlSubmitHistory(
+    projectId: string | undefined,
+    orgKey: string,
+    ds: string,
+    sql: string,
+    result: Pick<SqlExecutionResult, 'status' | 'totalRowCount' | 'returnedRowCount' | 'latencyMs' | 'error'> & { queryId?: string }
+  ): void {
+    if (!projectId) return;
+    this.store.recordHistory(
+      {
+        projectId,
+        orgKey,
+        dataspace: ds,
+        sql,
+        status: result.status,
+        rowCount: result.totalRowCount ?? result.returnedRowCount,
+        latencyMs: result.latencyMs,
+        error: result.error
+      },
+      result.queryId && result.queryId !== 'sync' ? result.queryId : undefined
+    );
+  }
+
   async submitSql(params: {
     orgKey: string;
     dataspace?: string;
     sql: string;
     pageSize?: number;
     projectId?: string;
+    caller?: SqlCallerKind;
+    adaptiveTimeout?: number;
+    querySettings?: Record<string, string>;
+    timeoutMs?: number;
   }): Promise<SqlExecutionResult> {
     const validation = validateReadOnlySql(params.sql);
-    if (!validation.ok) {
-      throw new Error(validation.error);
-    }
+    if (!validation.ok) throw new Error(validation.error);
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
     const dsPrefix = this.findCachedDataspaceInfo(params.orgKey, ds)?.prefix;
     const version = await this.resolveApiVersion(params.orgKey);
-    const pageSize = clampPositiveInt(params.pageSize, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const reqSpec = this.buildSubmitSqlRequest(version, ds, validation.normalizedSql, params);
+    const advisories = analyzeData360SqlAdvisories(validation.normalizedSql);
 
     let result: SqlExecutionResult;
     try {
       const res = await this.transport.request(params.orgKey, {
-        method: 'POST',
-        path: `/services/data/${version}/ssot/query-sql?dataspace=${encodeURIComponent(ds)}`,
-        body: { sql: validation.normalizedSql, rowLimit: pageSize }
+        method: 'POST', path: reqSpec.path, body: reqSpec.body, timeoutMs: reqSpec.timeoutMs
       });
-      result = this.applySqlQueryMetaCache(
-        params.orgKey,
-        ds,
-        parseSqlResponse(
-          res.data,
-          'sync',
-          0,
-          pageSize,
-          res.latencyMs,
-          ds,
-          dsPrefix,
-          res.transportMode
-        ),
-        pageSize,
-        false
-      );
+      const parsed = parseSqlResponse(res.data, 'sync', 0, reqSpec.pageSize, res.latencyMs, ds, dsPrefix, res.transportMode);
+      result = this.applySqlQueryMetaCache(params.orgKey, ds, parsed, reqSpec.pageSize, false);
+      if (advisories.length > 0) result = { ...result, warnings: [...result.warnings, ...advisories] };
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (params.projectId) {
-        this.store.recordHistory({
-          projectId: params.projectId,
-          orgKey: params.orgKey,
-          dataspace: ds,
-          sql: validation.normalizedSql,
-          status: 'FAILED',
-          rowCount: 0,
-          latencyMs: 0,
-          error: message
-        });
-      }
+      const error = err instanceof Error ? err.message : String(err);
+      this.recordSqlSubmitHistory(params.projectId, params.orgKey, ds, validation.normalizedSql, {
+        status: 'FAILED', totalRowCount: 0, returnedRowCount: 0, latencyMs: 0, error
+      });
       throw err;
     }
-
-    if (params.projectId) {
-      this.store.recordHistory({
-        projectId: params.projectId,
-        orgKey: params.orgKey,
-        dataspace: ds,
-        sql: validation.normalizedSql,
-        status: result.status,
-        rowCount: result.totalRowCount ?? result.returnedRowCount,
-        latencyMs: result.latencyMs,
-        error: result.error
-      }, result.queryId === 'sync' ? undefined : result.queryId);
-    }
+    this.recordSqlSubmitHistory(params.projectId, params.orgKey, ds, validation.normalizedSql, result);
     return result;
+  }
+
+  private evictSqlQueryMetaCache(orgKey: string, ds: string, queryId: string): void {
+    if (!queryId || queryId === 'sync') return;
+    this.sqlQueryMetaCache.delete(`${orgKey}::${ds}::${queryId}`);
+  }
+
+  private rethrowSqlQueryError(orgKey: string, ds: string, queryId: string, err: unknown): never {
+    if (err instanceof SalesforceApiError) {
+      if (err.errorCode === '42704' || err.status === 410) {
+        this.evictSqlQueryMetaCache(orgKey, ds, queryId);
+        throw new Error('Query result cache expired — re-run the query to fetch fresh results.', { cause: err });
+      }
+      this.logger?.warn(
+        `SQL query "${queryId}" failed in org "${orgKey}" (${ds}) with HTTP ${err.status}${err.errorCode ? ` (${err.errorCode})` : ''}: ${err.message}`
+      );
+      throw err;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    this.logger?.warn(`SQL query "${queryId}" failed in org "${orgKey}" (${ds}): ${msg}`);
+    throw err;
   }
 
   private applySqlQueryMetaCache(
@@ -2266,6 +2351,7 @@ export class D360Toolkit {
 
     const columns =
       result.columns.length > 0 ? result.columns : cached?.columns?.length ? cached.columns : result.columns;
+    const expirationTime = result.expirationTime ?? cached?.expirationTime;
 
     let totalRowCount = result.totalRowCount;
     if (
@@ -2284,14 +2370,15 @@ export class D360Toolkit {
       totalRowCount = result.offset + result.returnedRowCount;
     }
 
-    if (canCache && (columns.length > 0 || totalRowCount !== null)) {
+    if (canCache && (columns.length > 0 || totalRowCount !== null || expirationTime !== undefined)) {
       const nextMeta: CachedSqlQueryMeta = {
         ...(columns.length > 0 ? { columns } : cached?.columns ? { columns: cached.columns } : {}),
         ...(totalRowCount !== null
           ? { totalRowCount }
           : cached?.totalRowCount !== undefined
             ? { totalRowCount: cached.totalRowCount }
-            : {})
+            : {}),
+        ...(expirationTime !== undefined ? { expirationTime } : {})
       };
       if (this.sqlQueryMetaCache.has(key)) this.sqlQueryMetaCache.delete(key);
       this.sqlQueryMetaCache.set(key, nextMeta);
@@ -2310,27 +2397,52 @@ export class D360Toolkit {
     if (
       columns === result.columns &&
       totalRowCount === result.totalRowCount &&
-      hasMore === result.hasMore
+      hasMore === result.hasMore &&
+      expirationTime === result.expirationTime
     ) {
       return result;
     }
-    return { ...result, columns, totalRowCount, hasMore };
+    return {
+      ...result,
+      columns,
+      totalRowCount,
+      hasMore,
+      ...(expirationTime !== undefined ? { expirationTime } : {})
+    };
   }
 
   async getSqlStatus(
     orgKey: string,
     queryId: string,
     dataspace = DEFAULT_DATASPACE,
-    pageSize?: number
+    pageSize?: number,
+    options: { waitTimeMs?: number; caller?: SqlCallerKind; timeoutMs?: number } = {}
   ): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const dsPrefix = this.findCachedDataspaceInfo(orgKey, ds)?.prefix;
     const effectivePageSize = clampPositiveInt(pageSize, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
-    const res = await this.transport.request(orgKey, {
-      method: 'GET',
-      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
-    });
+    const rawWait =
+      typeof options.waitTimeMs === 'number' && Number.isFinite(options.waitTimeMs)
+        ? options.waitTimeMs
+        : SQL_LONG_POLL_DEFAULT_MS;
+    const waitTimeMs = Math.max(0, Math.min(SQL_LONG_POLL_MAX_MS, Math.floor(rawWait)));
+    const workload = resolveWorkloadName(options.caller);
+    const waitParam = waitTimeMs > 0 ? `&waitTimeMs=${waitTimeMs}` : '';
+    const requestTimeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? Math.floor(options.timeoutMs)
+        : Math.max(20_000, waitTimeMs + 15_000);
+    let res;
+    try {
+      res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}&workloadName=${encodeURIComponent(workload)}${waitParam}`,
+        timeoutMs: requestTimeoutMs
+      });
+    } catch (err) {
+      this.rethrowSqlQueryError(orgKey, ds, queryId, err);
+    }
     const result = this.applySqlQueryMetaCache(
       orgKey,
       ds,
@@ -2356,7 +2468,14 @@ export class D360Toolkit {
   async getSqlRows(
     orgKey: string,
     queryId: string,
-    options: { offset?: number; limit?: number; dataspace?: string } = {}
+    options: {
+      offset?: number;
+      limit?: number;
+      dataspace?: string;
+      omitSchema?: boolean;
+      caller?: SqlCallerKind;
+      timeoutMs?: number;
+    } = {}
   ): Promise<SqlExecutionResult> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = options.dataspace?.trim() || DEFAULT_DATASPACE;
@@ -2364,11 +2483,24 @@ export class D360Toolkit {
     const rawOffset = typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0;
     const offset = Math.max(0, Math.floor(rawOffset));
     const limit = clampPositiveInt(options.limit, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const hasCachedColumns = Boolean(this.sqlQueryMetaCache.get(`${orgKey}::${ds}::${queryId}`)?.columns?.length);
+    const omitSchema = options.omitSchema === true || (options.omitSchema !== false && hasCachedColumns);
+    const workload = resolveWorkloadName(options.caller);
+    const timeoutMs =
+      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+        ? Math.floor(options.timeoutMs)
+        : undefined;
 
-    const res = await this.transport.request(orgKey, {
-      method: 'GET',
-      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}`
-    });
+    let res;
+    try {
+      res = await this.transport.request(orgKey, {
+        method: 'GET',
+        path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}&workloadName=${encodeURIComponent(workload)}${omitSchema ? '&omitSchema=true' : ''}`,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {})
+      });
+    } catch (err) {
+      this.rethrowSqlQueryError(orgKey, ds, queryId, err);
+    }
     return this.applySqlQueryMetaCache(
       orgKey,
       ds,
@@ -2380,12 +2512,18 @@ export class D360Toolkit {
     );
   }
 
-  async cancelSql(orgKey: string, queryId: string, dataspace = DEFAULT_DATASPACE): Promise<{ cancelled: true }> {
+  async cancelSql(
+    orgKey: string,
+    queryId: string,
+    dataspace = DEFAULT_DATASPACE,
+    options: { caller?: SqlCallerKind } = {}
+  ): Promise<{ cancelled: true }> {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const workload = resolveWorkloadName(options.caller);
     const response = await this.transport.request(orgKey, {
       method: 'DELETE',
-      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}`
+      path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}&workloadName=${encodeURIComponent(workload)}`
     });
     this.store.finishQueryHistory(orgKey, ds, queryId, {
       status: 'CANCELLED',
@@ -2396,6 +2534,169 @@ export class D360Toolkit {
     return { cancelled: true };
   }
 
+  private async cancelTimedOutSql(params: {
+    orgKey: string;
+    dataspace: string;
+    caller: SqlCallerKind;
+    result: SqlExecutionResult;
+    elapsedMs: number;
+    polls: number;
+    submitWarnings: string[];
+  }): Promise<SqlExecutionResult> {
+    const elapsedSec = Math.max(0, Math.round(params.elapsedMs / 1000));
+    let cancelConfirmed = true;
+    let cancelErrMsg = '';
+    if (params.result.queryId && params.result.queryId !== 'sync') {
+      try {
+        await this.cancelSql(params.orgKey, params.result.queryId, params.dataspace, { caller: params.caller });
+      } catch (err) {
+        cancelConfirmed = false;
+        cancelErrMsg = err instanceof Error ? err.message : String(err);
+        this.logger?.warn(
+          `Failed to cancel timed-out SQL query "${params.result.queryId}" in org "${params.orgKey}" (${params.dataspace}): ${cancelErrMsg}`
+        );
+      }
+    }
+    const timeoutMsg = cancelConfirmed
+      ? `Query did not complete within execution deadline (${elapsedSec}s elapsed, ${params.polls} polls) and was cancelled. Add filters or a smaller LIMIT to narrow the scan.`
+      : `Query did not complete within execution deadline (${elapsedSec}s elapsed, ${params.polls} polls) and server-side cancellation could not be confirmed (${cancelErrMsg}); query "${params.result.queryId}" may still be running.`;
+    if (!cancelConfirmed && params.result.queryId && params.result.queryId !== 'sync') {
+      this.store.finishQueryHistory(params.orgKey, params.dataspace, params.result.queryId, {
+        status: 'FAILED',
+        totalRowCount: params.result.totalRowCount,
+        returnedRowCount: params.result.returnedRowCount,
+        latencyMs: params.elapsedMs,
+        error: timeoutMsg
+      });
+    }
+    return {
+      ...params.result,
+      status: cancelConfirmed ? 'CANCELLED' : 'FAILED',
+      latencyMs: Math.max(params.result.latencyMs, params.elapsedMs),
+      warnings: [...new Set([...params.submitWarnings, ...params.result.warnings, timeoutMsg])],
+      error: timeoutMsg
+    };
+  }
+
+  private async pollSqlUntilTerminal(params: {
+    orgKey: string;
+    dataspace: string;
+    caller: SqlCallerKind;
+    limit: number;
+    startMs: number;
+    deadlineMs: number;
+    initialResult: SqlExecutionResult;
+  }): Promise<{ result: SqlExecutionResult; polls: number }> {
+    let result = params.initialResult;
+    let polls = 0;
+    const maxPolls = Math.max(1, Math.ceil(params.deadlineMs / SQL_MIN_POLL_CADENCE_MS)) + SQL_POLL_SAFETY_EXTRA_ATTEMPTS;
+    while (
+      (result.status === 'PENDING' || result.status === 'RUNNING') &&
+      this.now() - params.startMs < params.deadlineMs &&
+      polls < maxPolls
+    ) {
+      polls++;
+      const pollStarted = this.now();
+      const remaining = Math.max(1, params.deadlineMs - (pollStarted - params.startMs));
+      const waitTimeMs = Math.min(SQL_LONG_POLL_DEFAULT_MS, remaining);
+      result = await this.getSqlStatus(params.orgKey, result.queryId, params.dataspace, params.limit, {
+        waitTimeMs,
+        caller: params.caller,
+        timeoutMs: Math.max(1, remaining)
+      });
+      const backoffMs = SQL_MIN_POLL_CADENCE_MS - (this.now() - pollStarted);
+      if ((result.status === 'PENDING' || result.status === 'RUNNING') && backoffMs > 0) {
+        const remainingBudget = Math.max(0, params.deadlineMs - (this.now() - params.startMs));
+        if (remainingBudget > 0) await this.sleep(Math.min(backoffMs, remainingBudget));
+      }
+    }
+    return { result, polls };
+  }
+
+  private shouldCollectRemainingSqlRows(result: SqlExecutionResult, limit: number): boolean {
+    if (result.status !== 'FINISHED' || result.queryId === 'sync' || result.rows.length >= limit) return false;
+    if (result.rows.length === 0) return (result.totalRowCount ?? 1) > 0;
+    return (
+      (result.totalRowCount !== null && result.rows.length < result.totalRowCount) ||
+      result.hasMore ||
+      (result.totalRowCount === null && result.rows.length >= UI_SQL_PAGE_SIZE && limit > UI_SQL_PAGE_SIZE)
+    );
+  }
+
+  private async collectRemainingSqlRows(params: {
+    orgKey: string;
+    dataspace: string;
+    caller: SqlCallerKind;
+    limit: number;
+    startMs: number;
+    deadlineMs: number;
+    result: SqlExecutionResult;
+  }): Promise<{ result: SqlExecutionResult; deadlineExceeded: boolean }> {
+    let result = params.result;
+    if (!this.shouldCollectRemainingSqlRows(result, params.limit)) return { result, deadlineExceeded: false };
+
+    const collectedRows: unknown[][] = [...result.rows];
+    let deadlineExceeded = false;
+    while (collectedRows.length < params.limit) {
+      const remaining = params.deadlineMs - (this.now() - params.startMs);
+      if (remaining <= 0) {
+        deadlineExceeded = true;
+        break;
+      }
+      const page = await this.getSqlRows(params.orgKey, result.queryId, {
+        offset: collectedRows.length,
+        limit: Math.min(UI_SQL_MAX_PAGE_SIZE, params.limit - collectedRows.length),
+        dataspace: params.dataspace,
+        caller: params.caller,
+        timeoutMs: remaining
+      });
+      result = page;
+      if (page.rows.length === 0) break;
+      collectedRows.push(...page.rows);
+      if (!page.hasMore) break;
+    }
+    return {
+      deadlineExceeded,
+      result: {
+        ...result,
+        rows: collectedRows,
+        returnedRowCount: collectedRows.length,
+        offset: 0,
+        hasMore:
+          result.totalRowCount !== null
+            ? collectedRows.length < result.totalRowCount
+            : collectedRows.length >= params.limit && result.hasMore
+      }
+    };
+  }
+
+  private finalizeCompletedSqlResult(
+    collected: SqlExecutionResult,
+    caller: SqlCallerKind,
+    limit: number,
+    elapsedMs: number,
+    submitWarnings: string[],
+    deadlineExceeded: boolean
+  ): SqlExecutionResult {
+    const trimmed = collected.rows.slice(0, limit);
+    const finalRows =
+      caller === 'agent' ? trimmed.map((row) => row.map((cell) => truncateCellForAgent(cell))) : trimmed;
+    const warnings = [...new Set([...submitWarnings, ...collected.warnings])];
+    if (deadlineExceeded) {
+      warnings.push(`Row retrieval stopped after ${Math.round(elapsedMs / 1000)}s execution deadline.`);
+    }
+    if (collected.totalRowCount !== null && collected.totalRowCount > finalRows.length) {
+      warnings.push(`Showing ${finalRows.length} of ${collected.totalRowCount} rows (caller cap: ${limit}).`);
+    }
+    return {
+      ...collected,
+      rows: finalRows,
+      returnedRowCount: finalRows.length,
+      latencyMs: Math.max(collected.latencyMs, elapsedMs),
+      warnings
+    };
+  }
+
   /**
    * Poll an async query to completion; enforces caller row/cell caps for MCP agents & CLI.
    */
@@ -2403,63 +2704,47 @@ export class D360Toolkit {
     orgKey: string;
     dataspace?: string;
     sql: string;
-    caller: 'ui' | 'agent' | 'cli';
+    caller: SqlCallerKind;
     maxRows?: number;
     projectId?: string;
+    timeoutMs?: number;
   }): Promise<SqlExecutionResult> {
     const ds = params.dataspace?.trim() || DEFAULT_DATASPACE;
     const limit =
       params.caller === 'agent'
         ? clampPositiveInt(params.maxRows, AGENT_SQL_MAX_ROWS, AGENT_SQL_DEFAULT_ROWS)
         : clampPositiveInt(params.maxRows, UI_SQL_MAX_PAGE_SIZE, UI_SQL_PAGE_SIZE);
+    const defaultDeadlineMs = params.caller === 'cli' ? SQL_CLI_EXEC_DEADLINE_MS : SQL_AGENT_EXEC_DEADLINE_MS;
+    const deadlineMs =
+      typeof params.timeoutMs === 'number' && Number.isFinite(params.timeoutMs) && params.timeoutMs > 0
+        ? Math.floor(params.timeoutMs)
+        : defaultDeadlineMs;
 
     const start = this.now();
-    let result = await this.submitSql({
-      orgKey: params.orgKey,
-      dataspace: ds,
-      sql: params.sql,
-      pageSize: limit,
-      projectId: params.projectId
+    const initial = await this.submitSql({
+      orgKey: params.orgKey, dataspace: ds, sql: params.sql, pageSize: limit,
+      projectId: params.projectId, caller: params.caller,
+      adaptiveTimeout: Math.min(SQL_ADAPTIVE_TIMEOUT_DEFAULT_SEC, Math.floor(deadlineMs / 1000)),
+      timeoutMs: deadlineMs
     });
-
-    let attempts = 0;
-    while ((result.status === 'PENDING' || result.status === 'RUNNING') && attempts < SQL_POLL_MAX_ATTEMPTS) {
-      attempts++;
-      await this.sleep(SQL_POLL_INTERVAL_MS);
-      result = await this.getSqlStatus(params.orgKey, result.queryId, ds, limit);
+    const polled = await this.pollSqlUntilTerminal({
+      orgKey: params.orgKey, dataspace: ds, caller: params.caller,
+      limit, startMs: start, deadlineMs, initialResult: initial
+    });
+    if (polled.result.status === 'PENDING' || polled.result.status === 'RUNNING') {
+      return this.cancelTimedOutSql({
+        orgKey: params.orgKey, dataspace: ds, caller: params.caller,
+        result: polled.result, elapsedMs: this.now() - start, polls: polled.polls,
+        submitWarnings: [...initial.warnings]
+      });
     }
-
-    const needsMoreInlineRows =
-      result.status === 'FINISHED' &&
-      result.queryId !== 'sync' &&
-      result.rows.length < limit &&
-      (result.rows.length === 0
-        ? (result.totalRowCount ?? 1) > 0
-        : (result.totalRowCount !== null && result.rows.length < result.totalRowCount) ||
-          result.hasMore ||
-          (result.totalRowCount === null && result.rows.length >= UI_SQL_PAGE_SIZE && limit > UI_SQL_PAGE_SIZE));
-    if (needsMoreInlineRows) {
-      result = await this.getSqlRows(params.orgKey, result.queryId, { offset: 0, limit, dataspace: ds });
-    }
-
-    const trimmedRows = result.rows.slice(0, limit);
-    const finalRows =
-      params.caller === 'agent'
-        ? trimmedRows.map((row) => row.map((cell) => truncateCellForAgent(cell)))
-        : trimmedRows;
-
-    const warnings = [...result.warnings];
-    if (result.totalRowCount !== null && result.totalRowCount > finalRows.length) {
-      warnings.push(`Showing ${finalRows.length} of ${result.totalRowCount} rows (caller cap: ${limit}).`);
-    }
-
-    return {
-      ...result,
-      rows: finalRows,
-      returnedRowCount: finalRows.length,
-      latencyMs: Math.max(result.latencyMs, this.now() - start),
-      warnings
-    };
+    const { result: collected, deadlineExceeded } = await this.collectRemainingSqlRows({
+      orgKey: params.orgKey, dataspace: ds, caller: params.caller,
+      limit, startMs: start, deadlineMs, result: polled.result
+    });
+    return this.finalizeCompletedSqlResult(
+      collected, params.caller, limit, this.now() - start, [...initial.warnings], deadlineExceeded
+    );
   }
 
   async exportSqlRows(params: {
@@ -2480,8 +2765,10 @@ export class D360Toolkit {
       const remaining = cap - allRows.length;
       const page = await this.getSqlRows(params.orgKey, params.queryId, {
         offset,
-        limit: Math.min(UI_SQL_PAGE_SIZE, remaining),
-        dataspace: ds
+        limit: Math.min(UI_SQL_MAX_PAGE_SIZE, remaining),
+        dataspace: ds,
+        omitSchema: columns.length > 0,
+        caller: 'ui'
       });
       if (columns.length === 0) columns = page.columns;
       allRows.push(...page.rows);

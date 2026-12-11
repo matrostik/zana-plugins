@@ -12,6 +12,12 @@ export const UI_SQL_PAGE_SIZE = 200;
 export const UI_SQL_MAX_PAGE_SIZE = 1000;
 export const UI_SQL_PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500, 1000] as const;
 export const UI_SQL_EXPORT_MAX_ROWS = 10_000;
+export const SQL_ADAPTIVE_TIMEOUT_DEFAULT_SEC = 10;
+export const SQL_ADAPTIVE_TIMEOUT_MAX_SEC = 15;
+export const SQL_LONG_POLL_DEFAULT_MS = 5_000;
+export const SQL_LONG_POLL_MAX_MS = 10_000;
+export const SQL_AGENT_EXEC_DEADLINE_MS = 60_000;
+export const SQL_CLI_EXEC_DEADLINE_MS = 120_000;
 export const AGENT_SQL_DEFAULT_ROWS = 50;
 export const AGENT_SQL_MAX_ROWS = 200;
 export const AGENT_LIST_MAX_OBJECTS = 150;
@@ -259,6 +265,12 @@ export interface SqlExecutionResult {
   transportMode: TransportMode;
   warnings: string[];
   error?: string;
+  /** Execution progress ratio in [0, 1] reported by Data 360 SQL status. */
+  progress?: number;
+  /** Number of result chunks generated for the query. */
+  chunkCount?: number;
+  /** ISO timestamp when cached query results expire in Data 360. */
+  expirationTime?: string;
 }
 
 export interface SqlTabExecutionState {

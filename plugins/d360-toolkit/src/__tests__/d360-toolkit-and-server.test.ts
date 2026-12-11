@@ -102,12 +102,17 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(host.logs).toContainEqual({ level: 'warn', message: expect.stringMatching(/missing-project.*Host unavailable/) });
   });
 
-  it('keeps a single history entry when polling reaches its limit and the query later finishes', async () => {
+  it('cancels agent query on deadline/poll limit and keeps a single history entry when UI polling finishes later', async () => {
     const host = createFakeHost({ projects: [{ id: 'proj-sql', name: 'SQL', path: '/repos/sql' }] });
     let finished = false;
+    const deletedPaths: string[] = [];
     const transport = createFakeTransport((_org, req) => {
       if (req.path.includes('/ssot/data-spaces')) {
         return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
+      if (req.method === 'DELETE') {
+        deletedPaths.push(req.path);
+        return ok(null);
       }
       return ok({
         queryId: 'slow-query',
@@ -115,14 +120,50 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       });
     });
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
-    const tool = host.agentTools.get('d360_query_sql')!;
-    await expect(tool.execute({ sql: 'SELECT 1' }, { projectId: 'proj-sql' })).resolves.toMatchObject({ status: 'RUNNING' });
     const loadHistory = async () => (await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-sql' })).history;
+
+    // 1. UI submit stays RUNNING and concurrent status polls update the single history entry cleanly.
+    await expect(
+      host.callRpc('sql.submit', { orgKey: 'd360-uat', sql: 'SELECT 1', projectId: 'proj-sql' })
+    ).resolves.toMatchObject({ status: 'RUNNING' });
     expect(await loadHistory()).toMatchObject([{ sql: 'SELECT 1', status: 'RUNNING' }]);
     finished = true;
     const poll = () => host.callRpc('sql.status', { orgKey: 'd360-uat', queryId: 'slow-query' });
     await Promise.all([poll(), poll()]);
     expect(await loadHistory()).toMatchObject([{ sql: 'SELECT 1', status: 'FINISHED', rowCount: 12 }]);
+
+    // 2. Agent execution hitting the poll/deadline limit issues best-effort cancelSql.
+    finished = false;
+    const tool = host.agentTools.get('d360_query_sql')!;
+    const timedOut = (await tool.execute({ sql: 'SELECT 2' }, { projectId: 'proj-sql' })) as SqlExecutionResult;
+    expect(timedOut.status).toBe('CANCELLED');
+    expect(timedOut.warnings.some((w) => w.includes('execution deadline'))).toBe(true);
+    expect(deletedPaths.some((p) => p.includes('/ssot/query-sql/slow-query?'))).toBe(true);
+  });
+
+  it('logs and reports unconfirmed cancellation when cancelSql fails after deadline', async () => {
+    const host = createFakeHost({ projects: [{ id: 'proj-sql', name: 'SQL', path: '/repos/sql' }] });
+    const transport = createFakeTransport((_org, req) => {
+      if (req.path.includes('/ssot/data-spaces')) {
+        return ok({ dataSpaces: [{ name: 'default', label: 'Default' }] });
+      }
+      if (req.method === 'DELETE') {
+        throw new Error('Cancel endpoint 503');
+      }
+      return ok({
+        queryId: 'stuck-query',
+        status: { completionStatus: 'RUNNING', rowCount: 0 }
+      });
+    });
+    await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    const tool = host.agentTools.get('d360_query_sql')!;
+    const res = (await tool.execute({ sql: 'SELECT 1 LIMIT 1' }, { projectId: 'proj-sql' })) as SqlExecutionResult;
+    expect(res.status).toBe('FAILED');
+    expect(res.error).toContain('could not be confirmed');
+    expect(res.warnings.some((w) => w.includes('Cancel endpoint 503'))).toBe(true);
+    expect(host.logs.some((l) => l.level === 'warn' && l.message.includes('stuck-query') && l.message.includes('d360-uat'))).toBe(true);
+    const state = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-sql' });
+    expect(state.history).toMatchObject([{ sql: 'SELECT 1 LIMIT 1', status: 'FAILED', error: expect.stringMatching(/could not be confirmed/i) }]);
   });
 
   it('wires project workbench, org prefs, fast-load catalog cache, and lazy unmapped DMOs', async () => {
@@ -785,7 +826,7 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
     await host.callRpc('workbench.deleteSavedQuery', { projectId: 'proj-sql', queryId: saved.id });
 
-    // Agent MCP tool `d360_query_sql` enforces cell truncation & 200 max row cap
+    // Agent MCP tool `d360_query_sql` fetches multi-chunk rows, enforces cell truncation & caller cap
     statusPolls = 1;
     const sqlTool = host.agentTools.get('d360_query_sql');
     expect(sqlTool).toBeDefined();
@@ -794,8 +835,17 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       { projectId: 'proj-sql' }
     )) as SqlExecutionResult;
     expect(agentRes.status).toBe('FINISHED');
+    expect(agentRes.rows).toHaveLength(3);
     expect(String(agentRes.rows[0][1])).toContain('… [truncated]');
-    expect(agentRes.warnings.some((w) => w.includes('caller cap: 200'))).toBe(true);
+    expect(agentRes.warnings.some((w) => w.includes('LIMIT/FETCH'))).toBe(true);
+
+    statusPolls = 1;
+    const cappedAgentRes = (await sqlTool!.execute(
+      { sql: 'SELECT ssot__Id__c, payload FROM ssot__Individual__dlm LIMIT 10', maxRows: 2 },
+      { projectId: 'proj-sql' }
+    )) as SqlExecutionResult;
+    expect(cappedAgentRes.rows).toHaveLength(2);
+    expect(cappedAgentRes.warnings.some((w) => w.includes('caller cap: 2'))).toBe(true);
 
     // Verify strictly 6 read-only MCP agent tools (including d360_get_schema_graph & d360_list_dataspaces; no refresh, no connect)
     expect(Array.from(host.agentTools.keys()).sort()).toEqual([

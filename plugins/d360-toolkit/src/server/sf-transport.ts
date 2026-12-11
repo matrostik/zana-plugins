@@ -26,15 +26,18 @@ export type CommandRunner = (
   options?: { cwd?: string; timeoutMs?: number }
 ) => Promise<CommandResult>;
 
-export type FetchLike = (
-  url: string,
-  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }
-) => Promise<{
+export interface FetchResponseLike {
   ok: boolean;
   status: number;
   statusText: string;
+  headers?: { get(name: string): string | null };
   text(): Promise<string>;
-}>;
+}
+
+export type FetchLike = (
+  url: string,
+  init?: { method?: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }
+) => Promise<FetchResponseLike>;
 
 export interface ConnectRequest {
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -49,6 +52,28 @@ export interface ConnectResponse<T = unknown> {
   latencyMs: number;
   byteLength: number;
   transportMode: TransportMode;
+}
+
+export class SalesforceApiError extends Error {
+  readonly status: number;
+  readonly errorCode?: string;
+  readonly retryAfterMs?: number;
+  readonly bodyText: string;
+
+  constructor(params: {
+    status: number;
+    message: string;
+    errorCode?: string;
+    retryAfterMs?: number;
+    bodyText: string;
+  }) {
+    super(params.message);
+    this.name = 'SalesforceApiError';
+    this.status = params.status;
+    this.errorCode = params.errorCode;
+    this.retryAfterMs = params.retryAfterMs;
+    this.bodyText = params.bodyText;
+  }
 }
 
 export interface SfTransport {
@@ -74,11 +99,16 @@ export interface SfSessionTransportOptions {
   tokenTtlMs?: number;
   defaultApiVersion?: () => string;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
 }
 
 const DEFAULT_TOKEN_TTL_MS = 15 * 60 * 1000;
 const DEFAULT_CLI_TIMEOUT_MS = 45_000;
 const LOGIN_CLI_TIMEOUT_MS = 180_000;
+const MAX_HTTP_RETRIES = 3;
+const BASE_RETRY_DELAY_MS = 500;
+const MAX_RETRY_DELAY_MS = 10_000;
 
 function stripSurroundingQuotes(value: string): string {
   return value.trim().replace(/^(['"])(.*)\1$/, '$2').trim();
@@ -309,7 +339,7 @@ function extractSfErrorMessage(stdout: string, stderr: string, fallback: string)
   const parsed = parseJsonSafe<{ message?: string; name?: string }>(stdout) ??
     parseJsonSafe<{ message?: string; name?: string }>(stderr);
   if (parsed?.message) return parsed.message;
-  const raw = (stderr || stdout).trim();
+  const raw = [stderr.trim(), stdout.trim()].filter(Boolean).join("\n");
   return raw ? raw.slice(0, 600) : fallback;
 }
 
@@ -372,23 +402,95 @@ function parseOrgListResult(raw: unknown, defaultApiVersion: string): SfOrgSumma
   });
 }
 
-function formatSalesforceHttpError(status: number, bodyText: string): string {
+function parseSalesforceHttpErrorDetails(
+  status: number,
+  bodyText: string
+): { message: string; errorCode?: string } {
   const parsed = parseJsonSafe<unknown>(bodyText);
   if (Array.isArray(parsed) && parsed.length > 0) {
     const first = parsed[0] as Record<string, unknown>;
-    const code = typeof first.errorCode === 'string' ? `${first.errorCode}: ` : '';
+    const rawCode = typeof first.errorCode === 'string' ? first.errorCode.trim() : '';
+    const codePrefix = rawCode ? `${rawCode}: ` : '';
     const msg = typeof first.message === 'string' ? first.message : bodyText.slice(0, 400);
-    return `Salesforce API ${status} — ${code}${msg}`;
+    return {
+      message: `Salesforce API ${status} — ${codePrefix}${msg}`,
+      ...(rawCode ? { errorCode: rawCode } : {})
+    };
   }
   if (parsed && typeof parsed === 'object') {
     const obj = parsed as Record<string, unknown>;
+    const rawCode =
+      (typeof obj.errorCode === 'string' && obj.errorCode.trim()) ||
+      (typeof obj.sqlState === 'string' && obj.sqlState.trim()) ||
+      (typeof obj.error === 'string' && !obj.message && obj.error.trim()) ||
+      '';
     const msg =
       (typeof obj.message === 'string' && obj.message) ||
       (typeof obj.error_description === 'string' && obj.error_description) ||
       (typeof obj.error === 'string' && obj.error);
-    if (msg) return `Salesforce API ${status} — ${msg}`;
+    if (msg) {
+      return {
+        message: `Salesforce API ${status} — ${msg}`,
+        ...(rawCode ? { errorCode: rawCode } : {})
+      };
+    }
   }
-  return `Salesforce API ${status}: ${bodyText.slice(0, 400) || 'Request failed'}`;
+  return {
+    message: `Salesforce API ${status}: ${bodyText.slice(0, 400) || 'Request failed'}`
+  };
+}
+
+function parseRetryAfterMs(headerValue: string | null | undefined, nowMs: number): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number.parseFloat(trimmed);
+    return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : undefined;
+  }
+  const timestamp = Date.parse(trimmed);
+  if (!Number.isNaN(timestamp)) {
+    return Math.max(0, timestamp - nowMs);
+  }
+  return undefined;
+}
+
+function isRetryableHttpStatus(method: ConnectRequest['method'], status: number): boolean {
+  if (status === 429) return true;
+  // Never auto-retry POST/PATCH on 408 or 5xx because Data 360 bills Data Services credits per execution.
+  if (method === 'GET' || method === 'DELETE' || method === 'PUT') {
+    return status === 502 || status === 503 || status === 504;
+  }
+  return false;
+}
+
+function parseCliRestApiError(stdout: string, stderr: string, cleanPath: string): SalesforceApiError {
+  const rawBody = [stdout.trim(), stderr.trim()].filter(Boolean).join('\n');
+  const message = extractSfErrorMessage(stdout, stderr, `sf api request rest failed for ${cleanPath}`);
+  const parsed = parseJsonSafe<unknown>(stdout) ?? parseJsonSafe<unknown>(stderr);
+  let status = 500;
+  let errorCode: string | undefined;
+
+  if (Array.isArray(parsed) && parsed.length > 0 && parsed[0] && typeof parsed[0] === 'object') {
+    const first = parsed[0] as Record<string, unknown>;
+    if (typeof first.errorCode === 'string' && first.errorCode.trim()) errorCode = first.errorCode.trim();
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as Record<string, unknown>;
+    const rawStatus = obj.statusCode ?? obj.httpStatus ?? obj.status;
+    if (typeof rawStatus === 'number' && rawStatus >= 100 && rawStatus <= 599) status = Math.floor(rawStatus);
+    const code =
+      (typeof obj.errorCode === 'string' && obj.errorCode.trim()) ||
+      (typeof obj.sqlState === 'string' && obj.sqlState.trim()) ||
+      (typeof obj.name === 'string' && /^[A-Z0-9_]+$/.test(obj.name) ? obj.name : '');
+    if (code) errorCode = code;
+  }
+
+  if (status === 500) {
+    const m = /(?:HTTP(?:\s+status)?|status(?:Code)?)\s*[:=]?\s*([45]\d{2})\b|\(\s*(404|410|429|502|503|504)\s*\)/i.exec(rawBody);
+    if (m) status = Number.parseInt(m[1] ?? m[2], 10);
+  }
+  if (!errorCode && /\b42704\b/.test(rawBody)) errorCode = '42704';
+  return new SalesforceApiError({ status, errorCode, message, bodyText: rawBody.slice(0, 1000) });
 }
 
 function validateLoginAlias(alias: string): string {
@@ -426,6 +528,8 @@ export class SfSessionTransport implements SfTransport {
   private readonly tokenTtlMs: number;
   private readonly defaultApiVersion: () => string;
   private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
 
   /** Strictly in-memory session cache; never persisted to SQLite or disk. */
   private readonly sessions = new Map<string, CachedSession>();
@@ -442,6 +546,8 @@ export class SfSessionTransport implements SfTransport {
     this.tokenTtlMs = options.tokenTtlMs ?? DEFAULT_TOKEN_TTL_MS;
     this.defaultApiVersion = options.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
     this.now = options.now ?? (() => Date.now());
+    this.sleep = options.sleep ?? ((ms) => (ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve()));
+    this.random = options.random ?? (() => Math.random());
   }
 
   getCliStatus(): SfCliStatus {
@@ -548,43 +654,68 @@ export class SfSessionTransport implements SfTransport {
     return this.listOrgs(options.cwd);
   }
 
-  async request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
-    const normalizedOrg = orgKey.trim();
-    if (!normalizedOrg) {
-      throw new Error('Target Salesforce org is required.');
+  private computeRetryDelayMs(attempt: number, retryAfterMs?: number): number {
+    if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
+      return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, Math.round(retryAfterMs)));
     }
-    if (normalizedOrg.startsWith('-')) {
-      throw new Error('Invalid target Salesforce org identifier.');
-    }
+    const exponential = BASE_RETRY_DELAY_MS * 2 ** attempt;
+    const jitterMultiplier = 0.75 + 0.5 * Math.min(1, Math.max(0, this.random()));
+    return Math.min(MAX_RETRY_DELAY_MS, Math.round(exponential * jitterMultiplier));
+  }
 
-    if (this.fallbackOrgs.has(normalizedOrg)) {
-      return this.requestViaSfCliRest<T>(normalizedOrg, req);
-    }
-
-    const session = await this.acquireSession(normalizedOrg, false);
-    if (!session) {
-      this.fallbackOrgs.add(normalizedOrg);
-      return this.requestViaSfCliRest<T>(normalizedOrg, req);
-    }
-
-    const first = await this.executeNativeFetch<T>(session, req);
-    if (first.status !== 401) {
-      return first;
-    }
-
-    // Token expired: force refresh via sf CLI once and retry.
-    const refreshed = await this.acquireSession(normalizedOrg, true);
-    if (!refreshed) {
-      this.fallbackOrgs.add(normalizedOrg);
-      return this.requestViaSfCliRest<T>(normalizedOrg, req);
-    }
-    const retry = await this.executeNativeFetch<T>(refreshed, req);
-    if (retry.status === 401) {
+  private async refreshSessionOrFallback(orgKey: string, alreadyRefreshed: boolean): Promise<CachedSession | null> {
+    if (alreadyRefreshed) {
       throw new Error(
-        `Session for "${normalizedOrg}" is unauthorized (401). Re-authenticate with "Connect Org" (sf org login web).`
+        `Session for "${orgKey}" is unauthorized (401). Re-authenticate with "Connect Org" (sf org login web).`
       );
     }
-    return retry;
+    const refreshed = await this.acquireSession(orgKey, true);
+    if (!refreshed) {
+      this.fallbackOrgs.add(orgKey);
+      return null;
+    }
+    return refreshed;
+  }
+
+  private async executeNativeWithRetry<T>(
+    normalizedOrg: string,
+    initialSession: CachedSession,
+    req: ConnectRequest
+  ): Promise<ConnectResponse<T>> {
+    let session = initialSession;
+    let refreshedAuth = false;
+    let attempt = 0;
+    while (true) {
+      try {
+        const res = await this.executeNativeFetch<T>(session, req);
+        if (res.status !== 401) return res;
+        const nextSession = await this.refreshSessionOrFallback(normalizedOrg, refreshedAuth);
+        if (!nextSession) return this.requestViaSfCliRest<T>(normalizedOrg, req);
+        refreshedAuth = true;
+        session = nextSession;
+      } catch (err) {
+        if (err instanceof SalesforceApiError && isRetryableHttpStatus(req.method, err.status) && attempt < MAX_HTTP_RETRIES) {
+          await this.sleep(this.computeRetryDelayMs(attempt, err.retryAfterMs));
+          attempt += 1;
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  async request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+    const normalizedOrg = orgKey.trim();
+    if (!normalizedOrg) throw new Error('Target Salesforce org is required.');
+    if (normalizedOrg.startsWith('-')) throw new Error('Invalid target Salesforce org identifier.');
+    if (this.fallbackOrgs.has(normalizedOrg)) return this.requestViaSfCliRest<T>(normalizedOrg, req);
+
+    const activeSession = await this.acquireSession(normalizedOrg, false);
+    if (!activeSession) {
+      this.fallbackOrgs.add(normalizedOrg);
+      return this.requestViaSfCliRest<T>(normalizedOrg, req);
+    }
+    return this.executeNativeWithRetry<T>(normalizedOrg, activeSession, req);
   }
 
   private async acquireSession(orgKey: string, forceRefresh: boolean): Promise<CachedSession | null> {
@@ -692,7 +823,15 @@ export class SfSessionTransport implements SfTransport {
         return { status: 401, data: null as T, latencyMs, byteLength, transportMode: 'native-fetch' };
       }
       if (!res.ok) {
-        throw new Error(formatSalesforceHttpError(res.status, text));
+        const details = parseSalesforceHttpErrorDetails(res.status, text);
+        const retryAfterMs = parseRetryAfterMs(res.headers?.get?.('retry-after'), this.now());
+        throw new SalesforceApiError({
+          status: res.status,
+          message: details.message,
+          errorCode: details.errorCode,
+          retryAfterMs,
+          bodyText: text
+        });
       }
       const parsed = text.trim() ? (parseJsonSafe<T>(text) ?? (text as unknown as T)) : (null as T);
       return {
@@ -715,22 +854,25 @@ export class SfSessionTransport implements SfTransport {
       args.push('--body', serialized);
     }
 
-    const start = this.now();
-    const res = await this.runner(this.sfExecutable(), args, { timeoutMs: req.timeoutMs });
-    const latencyMs = Math.max(0, this.now() - start);
-    if (res.exitCode !== 0) {
-      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, `sf api request rest failed for ${cleanPath}`));
+    let attempt = 0;
+    while (true) {
+      const start = this.now();
+      const res = await this.runner(this.sfExecutable(), args, { timeoutMs: req.timeoutMs });
+      const latencyMs = Math.max(0, this.now() - start);
+      if (res.exitCode !== 0) {
+        const apiErr = parseCliRestApiError(res.stdout, res.stderr, cleanPath);
+        if (isRetryableHttpStatus(req.method, apiErr.status) && attempt < MAX_HTTP_RETRIES) {
+          await this.sleep(this.computeRetryDelayMs(attempt, apiErr.retryAfterMs));
+          attempt += 1;
+          continue;
+        }
+        throw apiErr;
+      }
+      const byteLength = Buffer.byteLength(res.stdout, 'utf8');
+      const parsed = res.stdout.trim()
+        ? (parseJsonSafe<T>(res.stdout) ?? (res.stdout as unknown as T))
+        : (null as T);
+      return { status: 200, data: parsed, latencyMs, byteLength, transportMode: 'sf-cli-rest' };
     }
-    const byteLength = Buffer.byteLength(res.stdout, 'utf8');
-    const parsed = res.stdout.trim()
-      ? (parseJsonSafe<T>(res.stdout) ?? (res.stdout as unknown as T))
-      : (null as T);
-    return {
-      status: 200,
-      data: parsed,
-      latencyMs,
-      byteLength,
-      transportMode: 'sf-cli-rest'
-    };
   }
 }

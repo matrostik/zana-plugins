@@ -168,10 +168,19 @@ describe('SqlResultsSessionStore', () => {
       makeEntry({
         running: true,
         submitting: false,
-        result: makeResult({ status: 'RUNNING', queryId: 'q-run' })
+        result: makeResult({
+          status: 'RUNNING',
+          queryId: 'q-run',
+          progress: 0.65,
+          chunkCount: 3,
+          expirationTime: '2026-12-11T20:00:00Z'
+        })
       })
     );
     expect(activeRunning?.running).toBe(true);
+    expect(activeRunning?.result?.progress).toBe(0.65);
+    expect(activeRunning?.result?.chunkCount).toBe(3);
+    expect(activeRunning?.result?.expirationTime).toBe('2026-12-11T20:00:00Z');
 
     const store = new SqlResultsSessionStore();
     for (let i = 0; i < MAX_SQL_SESSION_TABS_PER_CONTEXT + 3; i++) {
