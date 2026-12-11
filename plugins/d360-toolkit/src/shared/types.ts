@@ -15,6 +15,7 @@ export const UI_SQL_EXPORT_MAX_ROWS = 10_000;
 export const AGENT_SQL_DEFAULT_ROWS = 50;
 export const AGENT_SQL_MAX_ROWS = 200;
 export const AGENT_LIST_MAX_OBJECTS = 150;
+export const AGENT_SCHEMA_GRAPH_MAX_OBJECTS = 100;
 export const AGENT_CELL_MAX_CHARS = 500;
 export const MAX_HISTORY_ENTRIES = 100;
 export const DMO_PAGE_SIZE = 100;
@@ -140,6 +141,77 @@ export interface SchemaCatalog {
   cachedAt: number;
   includesUnmappedDmos: boolean;
   objects: D360ObjectSummary[];
+}
+
+export interface SchemaMapNodePosition {
+  x: number;
+  y: number;
+  pinned?: boolean;
+}
+
+export interface SchemaMapLayoutState {
+  projectId: string;
+  orgKey: string;
+  dataspace: string;
+  positions: Record<string, SchemaMapNodePosition>;
+  updatedAt: number;
+}
+
+export interface SchemaMapSyncSummary {
+  totalDmos: number;
+  syncedDmos: number;
+  failedDmos: number;
+  totalRelationships: number;
+  objects: D360ObjectSummary[];
+}
+
+export interface SchemaGraphSummaryNode {
+  name: string;
+  displayName: string;
+  kind: D360ObjectKind;
+  category?: string;
+  mapped: boolean;
+  primaryKeys: string[];
+  foreignKeys: string[];
+  keyQualifiers: string[];
+  fieldCount: number;
+}
+
+export interface SchemaGraphSummaryResult {
+  org: string;
+  dataspace: string;
+  dataspacePrefix?: string;
+  cachedAt: number;
+  totalObjects: number;
+  returnedObjects: number;
+  truncated: boolean;
+  nodes: SchemaGraphSummaryNode[];
+  edges: D360RelationshipInfo[];
+}
+
+export interface SchemaMapSqlHandoffEdge {
+  fromObject: string;
+  fromField: string;
+  toObject: string;
+  toField: string;
+  cardinality?: string;
+  relationshipName?: string;
+}
+
+export interface SchemaMapSqlHandoff {
+  seq: number;
+  mode: 'sql' | 'join';
+  title?: string;
+  sql?: string;
+  baseObjectName?: string;
+  targetObjectName?: string;
+  edge?: SchemaMapSqlHandoffEdge;
+}
+
+export interface SchemaMapGraphHandoff {
+  seq: number;
+  graphEntityName: string;
+  objectName?: string;
 }
 
 export type CatalogSectionKind = 'dlo' | 'ci' | 'metadata' | 'dmo-page';

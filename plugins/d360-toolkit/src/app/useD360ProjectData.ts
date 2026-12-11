@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { mergeCatalogObjects } from '../shared/d360-utils.ts';
+import { dedupeRelationships, mergeCatalogObjects } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
   type CatalogLoadProgress,
   type D360ObjectKind,
   type D360ObjectSummary,
+  type D360RelationshipInfo,
   type DataGraphSummary,
   type DataSpaceInfo,
   type DataspacePhase,
@@ -522,6 +523,60 @@ export function useD360ProjectData(
     [projectId, activeOrgKey, activeDataspace, dataspacePhase, rpcCall, isProjectOpCurrent, updateDataForProject]
   );
 
+  const mergeCatalogRelationships = useCallback(
+    (objectName: string, relationships: readonly D360RelationshipInfo[]) => {
+      if (!activeOrgKey || !activeDataspace) return;
+      const scopeKey = `${activeOrgKey}::${activeDataspace}`;
+      const targetLower = objectName.toLowerCase();
+      updateDataForProject(projectId, (prev) => {
+        if (prev.catalogState.scopeKey !== scopeKey || !prev.catalogState.data) return prev;
+        let changed = false;
+        const nextObjects = prev.catalogState.data.objects.map((obj) => {
+          if (obj.name.toLowerCase() !== targetLower) return obj;
+          const reconciled = dedupeRelationships(relationships);
+          const hadPrev = Boolean(obj.relationships?.length);
+          if (!reconciled && !hadPrev) return obj;
+          changed = true;
+          if (!reconciled) {
+            const { relationships: _removed, ...rest } = obj;
+            return rest;
+          }
+          return { ...obj, relationships: reconciled };
+        });
+        if (!changed) return prev;
+        return {
+          ...prev,
+          catalogState: {
+            ...prev.catalogState,
+            data: { ...prev.catalogState.data, objects: nextObjects }
+          }
+        };
+      });
+    },
+    [projectId, activeOrgKey, activeDataspace, updateDataForProject]
+  );
+
+  const replaceCatalogObjects = useCallback(
+    (objects: readonly D360ObjectSummary[]) => {
+      if (!activeOrgKey || !activeDataspace || objects.length === 0) return;
+      const scopeKey = `${activeOrgKey}::${activeDataspace}`;
+      updateDataForProject(projectId, (prev) => {
+        if (prev.catalogState.scopeKey !== scopeKey || !prev.catalogState.data) return prev;
+        return {
+          ...prev,
+          catalogState: {
+            ...prev.catalogState,
+            data: {
+              ...prev.catalogState.data,
+              objects: [...objects]
+            }
+          }
+        };
+      });
+    },
+    [projectId, activeOrgKey, activeDataspace, updateDataForProject]
+  );
+
   const loadGraphs = useCallback(
     async (orgKey: string, ds: string) => {
       const targetProjectId = projectId;
@@ -638,8 +693,11 @@ export function useD360ProjectData(
     expandedSchemaObj,
     setExpandedSchemaObj,
     describeCatalogObject,
+    mergeCatalogRelationships,
+    replaceCatalogObjects,
     graphs: graphsState.scopeKey === activeScopeKey ? graphsState.items : [],
     graphsLoading,
+    graphsLoaded: graphsState.loaded,
     error,
     setError,
     contextNotice,

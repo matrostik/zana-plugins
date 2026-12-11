@@ -3,6 +3,7 @@ import {
   assertResolvedRoute,
   buildDataGraphQueryPath,
   dedupeRelationships,
+  isInactiveRelationship,
   formatRowsAsCsv,
   isValidApiVersion,
   mergeCatalogObjects,
@@ -46,6 +47,8 @@ import {
   type ProjectWorkbenchState,
   type ResolvedDataspaceContext,
   type SchemaCatalog,
+  type SchemaGraphSummaryResult,
+  type SchemaMapSyncSummary,
   type SfOrgSummary,
   type SqlColumnInfo,
   type SqlExecutionResult,
@@ -55,6 +58,11 @@ import {
 import type { SfTransport } from './sf-transport.ts';
 import { paginateSsotPages } from './ssot-pagination.ts';
 import { SqlResultsSessionStore } from './sql-results-session-store.ts';
+import {
+  buildSchemaGraphSummary,
+  runBoundedConcurrency,
+  type SchemaGraphSummaryOptions
+} from './schema-graph-service.ts';
 import type { WorkbenchStore } from './workbench-store.ts';
 
 const MAX_SQL_QUERY_META_CACHE_ENTRIES = 50;
@@ -302,14 +310,18 @@ function extractObjectOrFieldName(raw: unknown): string {
   return '';
 }
 
-function parseRelationshipList(rawList: unknown, fallbackFromObject?: string): D360RelationshipInfo[] {
+function parseRelationshipList(
+  rawList: unknown,
+  fallbackFromObject?: string,
+  options: { includeInactive?: boolean } = {}
+): D360RelationshipInfo[] {
   if (!Array.isArray(rawList)) return [];
   const parsed: D360RelationshipInfo[] = [];
   for (const item of rawList) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Record<string, unknown>;
     const status = typeof rec.status === 'string' && rec.status.trim() ? rec.status.trim() : undefined;
-    if (status && status.toUpperCase() === 'INACTIVE') continue;
+    if (!options.includeInactive && status && status.toUpperCase() === 'INACTIVE') continue;
     const fromObject = extractObjectOrFieldName(rec.fromEntity ?? rec.sourceObject ?? rec.fromObject) || (fallbackFromObject ?? '');
     const fromField = extractObjectOrFieldName(rec.fromEntityAttribute ?? rec.sourceField ?? rec.fromField);
     const toObject = extractObjectOrFieldName(rec.toEntity ?? rec.targetObject ?? rec.toObject);
@@ -330,7 +342,10 @@ function parseRelationshipList(rawList: unknown, fallbackFromObject?: string): D
   return dedupeRelationships(parsed) ?? [];
 }
 
-function parseDmoRelationshipsResponse(raw: unknown): D360RelationshipInfo[] {
+function parseDmoRelationshipsResponse(
+  raw: unknown,
+  options: { includeInactive?: boolean } = {}
+): D360RelationshipInfo[] {
   if (!raw || typeof raw !== 'object') return [];
   const rec = raw as Record<string, unknown>;
   const list = Array.isArray(raw)
@@ -340,7 +355,7 @@ function parseDmoRelationshipsResponse(raw: unknown): D360RelationshipInfo[] {
       : Array.isArray(rec.records)
         ? rec.records
         : [];
-  return parseRelationshipList(list);
+  return parseRelationshipList(list, undefined, options);
 }
 
 function parseMetadataEntities(raw: unknown, dataspace?: string): D360ObjectSummary[] {
@@ -1963,6 +1978,8 @@ export class D360Toolkit {
           ]
         : parseFieldsList(rec.fields);
 
+    const parsedRels = parseRelationshipList(rec.relationships, cleanName, { includeInactive: true });
+    const mergedRels = dedupeRelationships(fromCache?.relationships, parsedRels);
     return {
       name: String(rec.name ?? rec.apiName ?? cleanName),
       displayName: String(rec.label ?? rec.displayName ?? cleanName),
@@ -1970,56 +1987,199 @@ export class D360Toolkit {
       category: typeof rec.category === 'string' ? rec.category : fromCache?.category,
       mapped: fromCache?.mapped ?? true,
       fields,
+      ...(mergedRels && mergedRels.length > 0 ? { relationships: mergedRels } : {}),
       dataSpaces: declaredSpaces ?? [ds]
     };
+  }
+
+  private async fetchLiveDmoRelationships(
+    orgKey: string,
+    ds: string,
+    version: string,
+    objectName: string
+  ): Promise<D360RelationshipInfo[]> {
+    const encoded = encodeURIComponent(objectName);
+    const collected: D360RelationshipInfo[] = [];
+    await paginateSsotPages({
+      initialPath: `/services/data/${version}/ssot/data-model-objects/${encoded}/relationships?dataspace=${encodeURIComponent(ds)}&limit=500`,
+      maxPages: 10,
+      now: this.now,
+      fetchPage: async (path) => {
+        const res = await this.transport.request(orgKey, {
+          method: 'GET',
+          path
+        });
+        if (res.status === 204 || res.data === null || res.data === undefined || res.data === '') {
+          return {};
+        }
+        return res.data;
+      },
+      onPage: (data) => {
+        const batch = parseDmoRelationshipsResponse(data, { includeInactive: true });
+        collected.push(...batch);
+        return true;
+      }
+    });
+    return dedupeRelationships(collected) ?? [];
   }
 
   async getObjectRelationships(
     orgKey: string,
     dataspace: string,
-    objectName: string
+    objectName: string,
+    options: { includeInactive?: boolean; persistToCache?: boolean; throwOnFetchError?: boolean } = {}
   ): Promise<D360RelationshipInfo[]> {
     const cleanName = validateSalesforceIdentifier(objectName, 'Object name');
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const includeInactive = Boolean(options.includeInactive);
     const cached = this.store.getCachedCatalog(orgKey, ds);
     const cachedObj = cached?.objects.find((o) => o.name.toLowerCase() === cleanName.toLowerCase());
     const cachedRels = cachedObj?.relationships ?? [];
     const kind = cachedObj?.kind ?? inferObjectKind(cleanName);
+    const filterResult = (rels: readonly D360RelationshipInfo[]) =>
+      includeInactive ? [...rels] : rels.filter((r) => !isInactiveRelationship(r));
 
     if (kind !== 'dmo') {
-      return cachedRels;
+      return filterResult(cachedRels);
     }
 
     const version = await this.resolveApiVersion(orgKey);
-    const encoded = encodeURIComponent(cleanName);
-    const collected: D360RelationshipInfo[] = [];
+    let reconciled: D360RelationshipInfo[];
     try {
-      await paginateSsotPages({
-        initialPath: `/services/data/${version}/ssot/data-model-objects/${encoded}/relationships?dataspace=${encodeURIComponent(ds)}&limit=500`,
-        maxPages: 10,
-        now: this.now,
-        fetchPage: async (path) => {
-          const res = await this.transport.request(orgKey, {
-            method: 'GET',
-            path
-          });
-          if (res.status === 204 || res.data === null || res.data === undefined || res.data === '') {
-            return {};
-          }
-          return res.data;
-        },
-        onPage: (data) => {
-          const batch = parseDmoRelationshipsResponse(data);
-          collected.push(...batch);
-          return true;
-        }
-      });
+      reconciled = await this.fetchLiveDmoRelationships(orgKey, ds, version, cleanName);
     } catch (err) {
       this.logger?.debug(`Unable to fetch DMO relationships for ${cleanName} (${ds}): ${String(err)}`);
-      return cachedRels;
+      if (options.throwOnFetchError) throw err;
+      return filterResult(cachedRels);
     }
 
-    return dedupeRelationships(cachedRels, collected) ?? [];
+    if (options.persistToCache) {
+      this.store.mergeObjectRelationshipsIntoCatalogCache(
+        orgKey,
+        ds,
+        new Map([[cleanName.toLowerCase(), reconciled]]),
+        { replace: true }
+      );
+    }
+    return filterResult(reconciled);
+  }
+
+  /**
+   * Batch-hydrate relationships for all mapped DMOs in a Data Space using bounded concurrency,
+   * reconciling each successful response (including empty lists) into SQLite `schema_cache`
+   * while retaining cached relationships for DMOs whose fetch failed.
+   */
+  async syncAllDmoRelationships(
+    orgKey: string,
+    dataspace = DEFAULT_DATASPACE,
+    options: { concurrency?: number } = {}
+  ): Promise<SchemaMapSyncSummary> {
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    const catalog = this.store.getCachedCatalog(orgKey, ds) ?? (await this.getCatalog(orgKey, ds));
+    const targetDmos = catalog.objects.filter((o) => o.kind === 'dmo' && o.mapped);
+    const version = await this.resolveApiVersion(orgKey);
+    const concurrency = Math.min(8, Math.max(1, Math.floor(options.concurrency ?? 4)));
+    const updates = new Map<string, D360RelationshipInfo[]>();
+    let syncedDmos = 0;
+    let failedDmos = 0;
+
+    const settled = await runBoundedConcurrency(targetDmos, concurrency, async (dmo) => {
+      const cleanName = validateSalesforceIdentifier(dmo.name, 'Object name');
+      const rels = await this.fetchLiveDmoRelationships(orgKey, ds, version, cleanName);
+      return { name: cleanName, rels };
+    });
+
+    for (const outcome of settled) {
+      if (outcome.status === 'fulfilled') {
+        syncedDmos += 1;
+        updates.set(outcome.value.name.toLowerCase(), outcome.value.rels);
+      } else {
+        failedDmos += 1;
+      }
+    }
+
+    const updatedCatalog =
+      updates.size > 0
+        ? (this.store.mergeObjectRelationshipsIntoCatalogCache(orgKey, ds, updates, { replace: true }) ?? catalog)
+        : catalog;
+    const allRels = dedupeRelationships(...updatedCatalog.objects.map((o) => o.relationships)) ?? [];
+    return {
+      totalDmos: targetDmos.length,
+      syncedDmos,
+      failedDmos,
+      totalRelationships: allRels.length,
+      objects: updatedCatalog.objects
+    };
+  }
+
+  /**
+   * Read-only schema graph summary (nodes, keys, and relationships) for agent tooling.
+   * For 2-hop focus queries, also hydrates immediate first-hop DMO neighbors with bounded
+   * concurrency so second-hop edges are discovered even on a cold catalog cache.
+   */
+  async getSchemaGraphSummary(
+    orgKey: string,
+    dataspace = DEFAULT_DATASPACE,
+    options: SchemaGraphSummaryOptions & { refresh?: boolean } = {}
+  ): Promise<SchemaGraphSummaryResult> {
+    const ds = dataspace.trim() || DEFAULT_DATASPACE;
+    let catalog = await this.getCatalog(orgKey, ds, { refresh: Boolean(options.refresh) });
+    if (options.focusObject?.trim()) {
+      const cleanFocus = options.focusObject.trim();
+      const focusLower = cleanFocus.toLowerCase();
+      try {
+        const focusRels = await this.getObjectRelationships(orgKey, ds, cleanFocus, {
+          includeInactive: true,
+          persistToCache: true
+        });
+        catalog = this.store.getCachedCatalog(orgKey, ds) ?? catalog;
+
+        if (options.hops === 2) {
+          const includeInactive = Boolean(options.includeInactive);
+          const objByLower = new Map(catalog.objects.map((o) => [o.name.toLowerCase(), o]));
+          const allEdges = dedupeRelationships(
+            focusRels,
+            ...catalog.objects.map((o) => o.relationships)
+          ) ?? [];
+          const neighborNames = new Set<string>();
+          for (const rel of allEdges) {
+            if (!includeInactive && isInactiveRelationship(rel)) continue;
+            const fromLower = rel.fromObject.toLowerCase();
+            const toLower = rel.toObject.toLowerCase();
+            const peerLower = fromLower === focusLower ? toLower : toLower === focusLower ? fromLower : null;
+            if (!peerLower || peerLower === focusLower) continue;
+            const peerObj = objByLower.get(peerLower);
+            if (!peerObj || peerObj.kind !== 'dmo') continue;
+            if (options.refresh || !peerObj.relationships?.length) {
+              neighborNames.add(peerObj.name);
+            }
+          }
+          if (neighborNames.size > 0) {
+            const version = await this.resolveApiVersion(orgKey);
+            const targets = Array.from(neighborNames).slice(0, 24);
+            const settled = await runBoundedConcurrency(targets, 4, async (name) => {
+              const cleanPeer = validateSalesforceIdentifier(name, 'Object name');
+              const rels = await this.fetchLiveDmoRelationships(orgKey, ds, version, cleanPeer);
+              return { name: cleanPeer, rels };
+            });
+            const neighborUpdates = new Map<string, D360RelationshipInfo[]>();
+            for (const outcome of settled) {
+              if (outcome.status === 'fulfilled') {
+                neighborUpdates.set(outcome.value.name.toLowerCase(), outcome.value.rels);
+              }
+            }
+            if (neighborUpdates.size > 0) {
+              catalog =
+                this.store.mergeObjectRelationshipsIntoCatalogCache(orgKey, ds, neighborUpdates, { replace: true }) ??
+                catalog;
+            }
+          }
+        }
+      } catch (err) {
+        this.logger?.debug(`Unable to enrich focus object ${cleanFocus} for schema graph: ${String(err)}`);
+      }
+    }
+    return buildSchemaGraphSummary(catalog, options);
   }
 
   async submitSql(params: {

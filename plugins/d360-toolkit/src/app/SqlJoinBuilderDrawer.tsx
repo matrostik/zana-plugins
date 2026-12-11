@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { D360ObjectSummary, D360RelationshipInfo, SchemaCatalog } from '../shared/types.ts';
+import type { D360ObjectSummary, D360RelationshipInfo, SchemaCatalog, SchemaMapSqlHandoffEdge } from '../shared/types.ts';
 import { SearchInput } from './SearchInput.tsx';
 import {
   buildJoinedSelectSql,
@@ -12,6 +12,7 @@ import {
   injectJoinsIntoSql,
   resolveIncludeKeyQualifier,
   resolveKeyQualifierPair,
+  reverseGraphEdge,
   SQL_JOIN_TYPES,
   suggestRelatedObjects,
   type JoinGraphEdge,
@@ -27,7 +28,7 @@ export interface SqlJoinBuilderDrawerProps {
   dataspace: string;
   catalog: SchemaCatalog | null;
   currentSql: string;
-  pendingTarget?: { seq: number; objectName: string } | null;
+  pendingTarget?: { seq: number; baseObjectName?: string; objectName?: string; edge?: SchemaMapSqlHandoffEdge } | null;
   onConsumePendingTarget?: () => void;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onDescribeObject?: (objectName: string) => Promise<D360ObjectSummary | null | void>;
@@ -366,6 +367,41 @@ function useBaseTableSync(detectedSqlBase: DetectedSqlBase) {
   return { baseTable, setManualBase, updateBaseAlias, markDetached, syncBaseFromSql };
 }
 
+export function buildPrecomputedHandoffEdge(
+  edge: SchemaMapSqlHandoffEdge,
+  resolvedBase: string,
+  resolvedTarget: string
+): JoinGraphEdge | null {
+  const edgeFromLower = edge.fromObject.toLowerCase();
+  const edgeToLower = edge.toObject.toLowerCase();
+  const baseLower = resolvedBase.toLowerCase();
+  const targetLower = resolvedTarget.toLowerCase();
+
+  if (edgeFromLower === baseLower && edgeToLower === targetLower) {
+    return {
+      fromObject: resolvedBase,
+      fromField: edge.fromField,
+      toObject: resolvedTarget,
+      toField: edge.toField,
+      cardinality: edge.cardinality,
+      relationshipName: edge.relationshipName,
+      source: 'relationship'
+    };
+  }
+  if (edgeToLower === baseLower && edgeFromLower === targetLower) {
+    return reverseGraphEdge({
+      fromObject: resolvedTarget,
+      fromField: edge.fromField,
+      toObject: resolvedBase,
+      toField: edge.toField,
+      cardinality: edge.cardinality,
+      relationshipName: edge.relationshipName,
+      source: 'relationship'
+    });
+  }
+  return null;
+}
+
 function useJoinChain(params: {
   objects: readonly D360ObjectSummary[];
   objByLower: ReadonlyMap<string, D360ObjectSummary>;
@@ -494,6 +530,61 @@ function useJoinChain(params: {
     [baseTable, steps, objects, graph, objByLower, setManualBase, markDetached]
   );
 
+  const applyJoinHandoff = useCallback(
+    (handoff: { baseObjectName?: string; objectName?: string; edge?: SchemaMapSqlHandoffEdge }) => {
+      const baseLower = handoff.baseObjectName?.toLowerCase();
+      const resolvedBase = handoff.baseObjectName
+        ? (objByLower.get(baseLower!)?.name ?? handoff.baseObjectName)
+        : baseTable.objectName;
+      if (!resolvedBase) {
+        if (handoff.objectName) addObjectToChain(handoff.objectName);
+        return;
+      }
+
+      const baseChanged = baseTable.objectName.toLowerCase() !== resolvedBase.toLowerCase();
+      const effectiveBase: JoinTableNode = baseChanged
+        ? { objectName: resolvedBase, alias: generateTableAlias(resolvedBase, new Set()) }
+        : baseTable;
+      if (baseChanged) setManualBase(effectiveBase);
+
+      const targetName = handoff.objectName;
+      const existingSteps = baseChanged ? [] : steps;
+      const skipTarget =
+        !targetName ||
+        targetName.toLowerCase() === resolvedBase.toLowerCase() ||
+        existingSteps.some((s) => s.rightObjectName.toLowerCase() === targetName.toLowerCase());
+      if (skipTarget) {
+        if (baseChanged) setSteps([]);
+        return;
+      }
+
+      const resolvedTarget = objByLower.get(targetName.toLowerCase())?.name ?? targetName;
+      const precomputedEdge = handoff.edge
+        ? buildPrecomputedHandoffEdge(handoff.edge, resolvedBase, resolvedTarget)
+        : null;
+      const precomputed = precomputedEdge
+        ? { anchorAlias: effectiveBase.alias, edges: [precomputedEdge] }
+        : undefined;
+
+      markDetached();
+      const newSteps = buildStepsForAddedObject({
+        baseTable: effectiveBase,
+        steps: existingSteps,
+        targetObjectName: resolvedTarget,
+        precomputed,
+        objects,
+        graph,
+        objByLower,
+        nextStepId: () => {
+          stepSeqRef.current += 1;
+          return `join-${stepSeqRef.current}`;
+        }
+      });
+      setSteps(baseChanged ? newSteps : (prev) => [...prev, ...newSteps]);
+    },
+    [addObjectToChain, baseTable, graph, markDetached, objByLower, objects, setManualBase, steps]
+  );
+
   const clearSteps = () => setSteps([]);
 
   const resetAll = () => {
@@ -519,7 +610,8 @@ function useJoinChain(params: {
     clearSteps,
     resetAll,
     syncFromSql,
-    addObjectToChain
+    addObjectToChain,
+    applyJoinHandoff
   };
 }
 
@@ -931,15 +1023,11 @@ export function SqlJoinBuilderDrawer({
   useEffect(() => {
     if (!pendingTarget || pendingTarget.seq <= handledTargetSeqRef.current) return;
     handledTargetSeqRef.current = pendingTarget.seq;
-    const targetName = pendingTarget.objectName;
-    if (targetName) {
-      const alreadyActive = chain.activeTables.some(
-        (t) => t.objectName.toLowerCase() === targetName.toLowerCase()
-      );
-      if (!alreadyActive) chain.addObjectToChain(targetName);
+    if (pendingTarget.baseObjectName || pendingTarget.objectName) {
+      chain.applyJoinHandoff(pendingTarget);
     }
     onConsumePendingTarget?.();
-  }, [pendingTarget, chain.activeTables, chain.addObjectToChain, onConsumePendingTarget]);
+  }, [pendingTarget, chain.applyJoinHandoff, onConsumePendingTarget]);
 
   const suggestions = useMemo(
     () => suggestRelatedObjects(chain.activeTables, objects, graph, 10),

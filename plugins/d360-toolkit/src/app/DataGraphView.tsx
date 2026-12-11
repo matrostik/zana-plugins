@@ -8,7 +8,8 @@ import {
   type DataGraphPresetRecord,
   type DataGraphQueryResult,
   type DataGraphSummary,
-  type SchemaCatalog
+  type SchemaCatalog,
+  type SchemaMapGraphHandoff
 } from '../shared/types.ts';
 import { GraphHistoryDrawer } from './GraphHistoryDrawer.tsx';
 import { GraphPayloadViewer } from './GraphPayloadViewer.tsx';
@@ -44,10 +45,13 @@ export interface DataGraphViewProps {
   apiVersion: string;
   graphs: DataGraphSummary[];
   graphsLoading: boolean;
+  graphsLoaded?: boolean;
   catalog?: SchemaCatalog | null;
   onDescribeObject?: (objectName: string) => Promise<D360ObjectSummary | null | void>;
   presets: DataGraphPresetRecord[];
   history?: DataGraphHistoryRecord[];
+  pendingHandoff?: SchemaMapGraphHandoff | null;
+  onConsumePendingHandoff?: () => void;
   sidebarWidth?: number;
   onSidebarWidthChange?: (updater: number | ((prev: number) => number)) => void;
   onRefreshGraphs: () => void;
@@ -87,6 +91,29 @@ function GraphNodeTree({
       ))}
     </div>
   );
+}
+
+function findGraphNodeKeyField(node: DataGraphNode | null | undefined, targetLower: string): string | null {
+  if (!node) return null;
+  if (node.objectName.toLowerCase() === targetLower && node.keyFields.length > 0) {
+    return `${node.objectName}.${node.keyFields[0]}`;
+  }
+  for (const child of node.children ?? []) {
+    const match = findGraphNodeKeyField(child, targetLower);
+    if (match) return match;
+  }
+  return null;
+}
+
+function resolveGraphLookupFieldForObject(graph: DataGraphSummary, objectName?: string): string {
+  if (objectName) {
+    const targetLower = objectName.toLowerCase();
+    const candidateMatch = graph.lookupCandidates.find((c) => c.toLowerCase().startsWith(`${targetLower}.`));
+    if (candidateMatch) return candidateMatch;
+    const nodeKey = findGraphNodeKeyField(graph.rootNode, targetLower);
+    if (nodeKey) return nodeKey;
+  }
+  return graph.lookupCandidates[0] ?? '';
 }
 
 function confirmProdAction(message: string): boolean {
@@ -671,9 +698,12 @@ export function DataGraphView(props: DataGraphViewProps) {
     apiVersion,
     graphs,
     graphsLoading,
+    graphsLoaded,
     catalog = null,
     presets,
     history = [],
+    pendingHandoff = null,
+    onConsumePendingHandoff,
     onRefreshGraphs,
     onSwitchDataspace,
     rpcCall,
@@ -733,6 +763,37 @@ export function DataGraphView(props: DataGraphViewProps) {
     () => graphs.filter((g) => viewState.typeFilter === 'all' || g.type === viewState.typeFilter),
     [graphs, viewState.typeFilter]
   );
+  const consumedGraphHandoffSeqRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingHandoff || consumedGraphHandoffSeqRef.current === pendingHandoff.seq) return;
+    if (graphs.length === 0 && (graphsLoading || graphsLoaded === false)) return;
+    const targetLower = pendingHandoff.graphEntityName.toLowerCase();
+    const matched = graphs.find(
+      (g) => g.entityName.toLowerCase() === targetLower || g.apiName.toLowerCase() === targetLower
+    );
+    consumedGraphHandoffSeqRef.current = pendingHandoff.seq;
+    onConsumePendingHandoff?.();
+    if (!matched) {
+      setStatusNotice(`Data Graph "${pendingHandoff.graphEntityName}" was not found in Data Space "${dataspace}".`);
+      return;
+    }
+    const bestFieldPath = resolveGraphLookupFieldForObject(matched, pendingHandoff.objectName);
+    patchViewState((prev) => ({
+      ...prev,
+      selectedName: matched.entityName,
+      typeFilter: prev.typeFilter !== 'all' && prev.typeFilter !== matched.type ? 'all' : prev.typeFilter,
+      mode: 'lookup',
+      lookupKeys: [{ fieldPath: bestFieldPath, value: '' }],
+      activePresetId: null,
+      presetName: ''
+    }));
+    setStatusNotice(
+      pendingHandoff.objectName
+        ? `Opened "${matched.entityName}" for ${pendingHandoff.objectName}.`
+        : `Opened "${matched.entityName}".`
+    );
+  }, [pendingHandoff, graphs, graphsLoading, graphsLoaded, dataspace, patchViewState, onConsumePendingHandoff]);
+
   const selectedGraph = useMemo(
     () => graphs.find((g) => g.entityName === viewState.selectedName) ?? graphs[0] ?? null,
     [graphs, viewState.selectedName]

@@ -11,6 +11,8 @@ import {
   type QueryHistoryRecord,
   type SavedQueryRecord,
   type SchemaCatalog,
+  type SchemaMapSqlHandoff,
+  type SchemaMapSqlHandoffEdge,
   type SqlExecutionResult,
   type SqlTabRecord
 } from '../shared/types.ts';
@@ -79,6 +81,8 @@ export interface SqlWorkbenchViewProps {
   history: QueryHistoryRecord[];
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onWorkbenchChanged: () => void;
+  pendingHandoff?: SchemaMapSqlHandoff | null;
+  onConsumePendingHandoff?: () => void;
   onSwitchDataspace: (nextDs: string, notice?: string) => Promise<boolean | void>;
   onError: (msg: string | null) => void;
 }
@@ -134,7 +138,12 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   const [pageSize, setPageSize] = useSqlPageSize(props.pageSize, props.onPageSizeChange);
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_DRAWER_WIDTH);
   const [joinDrawerWidth, setJoinDrawerWidth] = useState(DEFAULT_JOIN_DRAWER_WIDTH);
-  const [pendingJoinTarget, setPendingJoinTarget] = useState<{ seq: number; objectName: string } | null>(null);
+  const [pendingJoinTarget, setPendingJoinTarget] = useState<{
+    seq: number;
+    baseObjectName?: string;
+    objectName?: string;
+    edge?: SchemaMapSqlHandoffEdge;
+  } | null>(null);
   const pendingJoinTargetSeqRef = useRef(0);
 
   const showSystemObjects = props.showSystemObjects ?? localShowSystemObjects;
@@ -168,17 +177,43 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
   );
 
   const spaceKey = `${projectId}::${dataspace}`;
-  const [localStarterTabs, setLocalStarterTabs] = useState<Record<string, SqlTabRecord>>({});
+  const [optimisticTabsBySpace, setOptimisticTabsBySpace] = useState<Record<string, SqlTabRecord[]>>({});
   const [titleByTab, setTitleByTab] = useState<Record<string, string>>({});
   const [optimisticTabOrderBySpace, setOptimisticTabOrderBySpace] = useState<Record<string, string[]>>({});
   const titleByTabRef = useRef(titleByTab);
   titleByTabRef.current = titleByTab;
 
+  const addOptimisticTab = useCallback((targetSpaceKey: string, created: SqlTabRecord | null | undefined) => {
+    if (!created?.id) return;
+    setOptimisticTabsBySpace((prev) => {
+      const existing = prev[targetSpaceKey] ?? [];
+      if (existing.some((t) => t.id === created.id)) return prev;
+      return { ...prev, [targetSpaceKey]: [...existing, created] };
+    });
+  }, []);
+
   const effectiveTabs = useMemo(() => {
-    const base = spaceTabs.length > 0 ? spaceTabs : localStarterTabs[dataspace] ? [localStarterTabs[dataspace]] : [];
+    const serverIds = new Set(spaceTabs.map((t) => t.id));
+    const pendingTabs = (optimisticTabsBySpace[spaceKey] ?? []).filter((t) => !serverIds.has(t.id));
+    const base = pendingTabs.length > 0 ? [...spaceTabs, ...pendingTabs] : spaceTabs;
     const ordered = applyTabOrder(base, optimisticTabOrderBySpace[spaceKey]);
     return ordered.map((t) => (titleByTab[t.id] ? { ...t, title: titleByTab[t.id] } : t));
-  }, [spaceTabs, localStarterTabs, dataspace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
+  }, [spaceTabs, optimisticTabsBySpace, spaceKey, titleByTab, optimisticTabOrderBySpace]);
+
+  // Prune optimistic tabs once server workbench tabs include them.
+  useEffect(() => {
+    const serverIds = new Set(spaceTabs.map((t) => t.id));
+    setOptimisticTabsBySpace((prev) => {
+      const pending = prev[spaceKey];
+      if (!pending || pending.length === 0) return prev;
+      const remaining = pending.filter((t) => !serverIds.has(t.id));
+      if (remaining.length === pending.length) return prev;
+      const next = { ...prev };
+      if (remaining.length > 0) next[spaceKey] = remaining;
+      else delete next[spaceKey];
+      return next;
+    });
+  }, [spaceTabs, spaceKey]);
   const effectiveTabsRef = useRef(effectiveTabs);
   effectiveTabsRef.current = effectiveTabs;
 
@@ -458,9 +493,11 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     const tabDataspace = tab.dataspace || dataspace;
 
     setTitleByTab((prev) => ({ ...prev, [tab.id]: trimmed }));
-    setLocalStarterTabs((prev) =>
-      prev[dataspace]?.id === tab.id ? { ...prev, [dataspace]: { ...prev[dataspace], title: trimmed } } : prev
-    );
+    setOptimisticTabsBySpace((prev) => {
+      const pending = prev[spaceKey];
+      if (!pending || !pending.some((t) => t.id === tab.id)) return prev;
+      return { ...prev, [spaceKey]: pending.map((t) => (t.id === tab.id ? { ...t, title: trimmed } : t)) };
+    });
 
     await enqueueTabSave(tab.id, trimmed, latestSql, tabDataspace);
   };
@@ -519,18 +556,18 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     onError
   });
 
+  const consumedHandoffSeqRef = useRef<number>(0);
+  const handoffSavingSpacesRef = useRef<Set<string>>(new Set());
+  const pendingHandoff = props.pendingHandoff ?? null;
+  const onConsumePendingHandoff = props.onConsumePendingHandoff;
+
   // Ensure each visited Data Space has at least one persisted SQL tab with a space-aware starter query.
   useEffect(() => {
     if (spaceTabs.length > 0) {
       ensuringSpaces.delete(spaceKey);
-      setLocalStarterTabs((prev) => {
-        if (!prev[dataspace]) return prev;
-        const next = { ...prev };
-        delete next[dataspace];
-        return next;
-      });
       return;
     }
+    if (pendingHandoff || handoffSavingSpacesRef.current.has(spaceKey) || (optimisticTabsBySpace[spaceKey]?.length ?? 0) > 0) return;
     if (!isSynced || !orgKey || (tabs.length === 0 && !catalog)) return;
     if (ensuringSpaces.has(spaceKey)) return;
     ensuringSpaces.add(spaceKey);
@@ -553,8 +590,8 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     })
       .then((created) => {
         if (!isMountedRef.current) return;
-        if (currentSpaceKeyRef.current === targetSpaceKey) {
-          setLocalStarterTabs((prev) => ({ ...prev, [targetDataspace]: created }));
+        if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
+          addOptimisticTab(targetSpaceKey, created);
           setActiveTabId(created.id);
           if (pendingSavedQueryId) {
             setLinkedSavedQueryForTab(created.id, pendingSavedQueryId);
@@ -578,6 +615,9 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     catalog,
     tabs.length,
     spaceTabs.length,
+    pendingHandoff,
+    optimisticTabsBySpace,
+    addOptimisticTab,
     consumePendingLoadForSpace,
     rpcCall,
     setActiveTabId,
@@ -627,6 +667,88 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
     pendingJoinTargetSeqRef.current += 1;
     setPendingJoinTarget({ seq: pendingJoinTargetSeqRef.current, objectName });
   };
+
+  const openJoinDrawerForHandoff = useCallback((handoff: SchemaMapSqlHandoff) => {
+    setDrawer('join');
+    if (handoff.baseObjectName || handoff.targetObjectName) {
+      pendingJoinTargetSeqRef.current += 1;
+      setPendingJoinTarget({
+        seq: pendingJoinTargetSeqRef.current,
+        baseObjectName: handoff.baseObjectName,
+        objectName: handoff.targetObjectName,
+        edge: handoff.edge
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingHandoff || !isSynced || consumedHandoffSeqRef.current === pendingHandoff.seq) return;
+    consumedHandoffSeqRef.current = pendingHandoff.seq;
+
+    const targetSpaceKey = spaceKey;
+    const targetSql =
+      pendingHandoff.sql ??
+      (pendingHandoff.baseObjectName ? buildPreviewSql(pendingHandoff.baseObjectName, 50) : '');
+    const title =
+      pendingHandoff.title ||
+      (pendingHandoff.baseObjectName
+        ? pendingHandoff.mode === 'join' && pendingHandoff.targetObjectName
+          ? `${pendingHandoff.baseObjectName}_join.sql`
+          : `${pendingHandoff.baseObjectName}.sql`
+        : `Query ${effectiveTabsRef.current.length + 1}.sql`);
+
+    if (targetSql) {
+      handoffSavingSpacesRef.current.add(targetSpaceKey);
+      ensuringSpaces.add(targetSpaceKey);
+      onConsumePendingHandoff?.();
+      void rpcCall<SqlTabRecord>('workbench.saveTab', {
+        projectId,
+        title,
+        sql: targetSql,
+        dataspace
+      })
+        .then((created) => {
+          if (!isMountedRef.current) return;
+          if (currentSpaceKeyRef.current === targetSpaceKey && created?.id) {
+            addOptimisticTab(targetSpaceKey, created);
+            setDraftByTab((prev) => ({ ...prev, [created.id]: targetSql }));
+            setActiveTabId(created.id);
+            if (pendingHandoff.mode === 'join') {
+              openJoinDrawerForHandoff(pendingHandoff);
+            }
+          }
+          onWorkbenchChanged();
+        })
+        .catch((err) => {
+          ensuringSpaces.delete(targetSpaceKey);
+          onError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          handoffSavingSpacesRef.current.delete(targetSpaceKey);
+        });
+    } else {
+      onConsumePendingHandoff?.();
+      if (pendingHandoff.mode === 'join') {
+        openJoinDrawerForHandoff(pendingHandoff);
+      }
+    }
+  }, [
+    pendingHandoff,
+    isSynced,
+    onConsumePendingHandoff,
+    openJoinDrawerForHandoff,
+    ensuringSpaces,
+    projectId,
+    dataspace,
+    spaceKey,
+    addOptimisticTab,
+    rpcCall,
+    setDraftByTab,
+    setActiveTabId,
+    setDrawer,
+    onWorkbenchChanged,
+    onError
+  ]);
 
   const handleEditorDelta = (deltaPx: number) => {
     const measuredHeight = splitContainerRef.current?.getBoundingClientRect().height ?? 0;
@@ -686,7 +808,10 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         sql: starterSql,
         dataspace
       });
-      setActiveTabId(created.id);
+      if (created?.id) {
+        addOptimisticTab(spaceKey, created);
+        setActiveTabId(created.id);
+      }
       onWorkbenchChanged();
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err));
@@ -722,6 +847,15 @@ export function SqlWorkbenchView(props: SqlWorkbenchViewProps) {
         });
         setLinkedSavedQueryForTab(tabId, null);
       }
+      setOptimisticTabsBySpace((prev) => {
+        const pending = prev[spaceKey];
+        if (!pending || !pending.some((t) => t.id === tabId)) return prev;
+        const remaining = pending.filter((t) => t.id !== tabId);
+        const next = { ...prev };
+        if (remaining.length > 0) next[spaceKey] = remaining;
+        else delete next[spaceKey];
+        return next;
+      });
       deleteCachedEditorState(editorCacheKey(originStateKey, tabId));
       onWorkbenchChanged();
     } catch (err) {

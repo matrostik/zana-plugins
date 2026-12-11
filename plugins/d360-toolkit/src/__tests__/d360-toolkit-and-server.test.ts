@@ -797,9 +797,10 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     expect(String(agentRes.rows[0][1])).toContain('… [truncated]');
     expect(agentRes.warnings.some((w) => w.includes('caller cap: 200'))).toBe(true);
 
-    // Verify strictly 5 read-only MCP agent tools (including d360_list_dataspaces; no refresh, no connect)
+    // Verify strictly 6 read-only MCP agent tools (including d360_get_schema_graph & d360_list_dataspaces; no refresh, no connect)
     expect(Array.from(host.agentTools.keys()).sort()).toEqual([
       'd360_describe_object',
+      'd360_get_schema_graph',
       'd360_list_dataspaces',
       'd360_list_objects',
       'd360_query_data_graph',

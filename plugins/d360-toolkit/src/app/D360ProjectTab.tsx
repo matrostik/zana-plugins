@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRpc, useZccContext, type PluginDetachedTabProps } from '@zana-ai/zcc-plugin-sdk/app';
-import { DEFAULT_DATASPACE, type DataSpaceInfo, type DataspacePhase, type SfOrgSummary } from '../shared/types.ts';
+import {
+  DEFAULT_DATASPACE,
+  type DataSpaceInfo,
+  type DataspacePhase,
+  type SchemaMapGraphHandoff,
+  type SchemaMapSqlHandoff,
+  type SchemaMapSqlHandoffEdge,
+  type SfOrgSummary
+} from '../shared/types.ts';
 import { DataGraphView } from './DataGraphView.tsx';
 import { ErrorAlert } from './ErrorAlert.tsx';
 import { ensureStylesInjected } from './injectStyles.ts';
 import { ProjectOrgView } from './ProjectOrgView.tsx';
+import { SchemaMapView } from './schema-map/SchemaMapView.tsx';
 import { SqlWorkbenchView } from './SqlWorkbenchView.tsx';
 import {
   DEFAULT_EDITOR_HEIGHT_PCT,
@@ -70,6 +79,39 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
     readStoredBoolean(SHOW_SYSTEM_OBJECTS_STORAGE_KEY, false)
   );
   const [sqlPageSize, setSqlPageSize] = useSqlPageSize();
+  const [pendingSqlHandoff, setPendingSqlHandoff] = useState<SchemaMapSqlHandoff | null>(null);
+  const [pendingGraphHandoff, setPendingGraphHandoff] = useState<SchemaMapGraphHandoff | null>(null);
+  const handoffSeqRef = useRef(0);
+  const handleOpenSqlFromSchemaMap = useCallback(
+    (sql: string, title: string) => {
+      handoffSeqRef.current += 1;
+      setPendingSqlHandoff({ seq: handoffSeqRef.current, mode: 'sql', sql, title });
+      setActiveView('sql');
+    },
+    [setActiveView]
+  );
+  const handleOpenJoinFromSchemaMap = useCallback(
+    (baseObjectName: string, targetObjectName?: string, edge?: SchemaMapSqlHandoffEdge) => {
+      handoffSeqRef.current += 1;
+      setPendingSqlHandoff({
+        seq: handoffSeqRef.current,
+        mode: 'join',
+        baseObjectName,
+        targetObjectName,
+        edge
+      });
+      setActiveView('sql');
+    },
+    [setActiveView]
+  );
+  const handleOpenDataGraphFromSchemaMap = useCallback(
+    (graphEntityName: string, objectName?: string) => {
+      handoffSeqRef.current += 1;
+      setPendingGraphHandoff({ seq: handoffSeqRef.current, graphEntityName, objectName });
+      setActiveView('graphs');
+    },
+    [setActiveView]
+  );
 
   const setShowSystemObjects = useCallback((next: boolean) => {
     setShowSystemObjectsState(next);
@@ -200,6 +242,14 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
       <ProjectWorkspaceBody
         projectId={projectId}
         activeView={activeView}
+        resolvedThemeMode={resolvedMode}
+        pendingSqlHandoff={pendingSqlHandoff}
+        onConsumePendingSqlHandoff={() => setPendingSqlHandoff(null)}
+        pendingGraphHandoff={pendingGraphHandoff}
+        onConsumePendingGraphHandoff={() => setPendingGraphHandoff(null)}
+        onOpenSqlFromSchemaMap={handleOpenSqlFromSchemaMap}
+        onOpenJoinFromSchemaMap={handleOpenJoinFromSchemaMap}
+        onOpenDataGraphFromSchemaMap={handleOpenDataGraphFromSchemaMap}
         sidebarWidth={sidebarWidth}
         onSidebarWidthChange={setSidebarWidth}
         editorHeightPct={editorHeightPct}
@@ -353,6 +403,14 @@ function DataSpaceGate({
 function ProjectWorkspaceBody({
   projectId,
   activeView,
+  resolvedThemeMode,
+  pendingSqlHandoff,
+  onConsumePendingSqlHandoff,
+  pendingGraphHandoff,
+  onConsumePendingGraphHandoff,
+  onOpenSqlFromSchemaMap,
+  onOpenJoinFromSchemaMap,
+  onOpenDataGraphFromSchemaMap,
   sidebarWidth,
   onSidebarWidthChange,
   editorHeightPct,
@@ -366,6 +424,14 @@ function ProjectWorkspaceBody({
 }: {
   projectId: string;
   activeView: ActiveView;
+  resolvedThemeMode: 'light' | 'dark';
+  pendingSqlHandoff: SchemaMapSqlHandoff | null;
+  onConsumePendingSqlHandoff: () => void;
+  pendingGraphHandoff: SchemaMapGraphHandoff | null;
+  onConsumePendingGraphHandoff: () => void;
+  onOpenSqlFromSchemaMap: (sql: string, title: string) => void;
+  onOpenJoinFromSchemaMap: (baseObjectName: string, targetObjectName?: string, edge?: SchemaMapSqlHandoffEdge) => void;
+  onOpenDataGraphFromSchemaMap: (graphEntityName: string, objectName?: string) => void;
   sidebarWidth: number;
   onSidebarWidthChange: (updater: number | ((prev: number) => number)) => void;
   editorHeightPct: number;
@@ -465,9 +531,38 @@ function ProjectWorkspaceBody({
         tabs={state.workbench?.tabs ?? []}
         savedQueries={state.workbench?.savedQueries ?? []}
         history={state.workbench?.history ?? []}
+        pendingHandoff={pendingSqlHandoff}
+        onConsumePendingHandoff={onConsumePendingSqlHandoff}
         rpcCall={rpcCall}
         onWorkbenchChanged={() => void state.loadWorkbench()}
         onSwitchDataspace={state.switchDataspace}
+        onError={state.setError}
+      />
+    );
+  }
+
+  if (activeView === 'schema') {
+    return (
+      <SchemaMapView
+        projectId={projectId}
+        orgKey={state.activeOrgKey}
+        dataspace={effectiveDataspace}
+        dataspacePrefix={state.activeDataspaceInfo?.prefix ?? state.catalog?.dataspacePrefix}
+        resolvedThemeMode={resolvedThemeMode}
+        catalog={state.catalog}
+        catalogLoading={state.catalogLoading}
+        graphs={state.graphs}
+        showUnmappedDmos={state.showUnmappedDmos}
+        onToggleUnmappedDmos={state.setShowUnmappedDmos}
+        showSystemObjects={showSystemObjects}
+        onToggleSystemObjects={onToggleSystemObjects}
+        onRefreshCatalog={state.refreshCatalog}
+        onMergeCatalogRelationships={state.mergeCatalogRelationships}
+        onReplaceCatalogObjects={state.replaceCatalogObjects}
+        rpcCall={rpcCall}
+        onOpenSqlInWorkbench={onOpenSqlFromSchemaMap}
+        onOpenJoinBuilder={onOpenJoinFromSchemaMap}
+        onOpenDataGraphs={onOpenDataGraphFromSchemaMap}
         onError={state.setError}
       />
     );
@@ -490,10 +585,13 @@ function ProjectWorkspaceBody({
       apiVersion={state.apiVersion}
       graphs={state.graphs}
       graphsLoading={state.graphsLoading}
+      graphsLoaded={state.graphsLoaded}
       catalog={state.catalog}
       onDescribeObject={state.describeCatalogObject}
       presets={state.workbench?.graphPresets ?? []}
       history={state.workbench?.graphHistory ?? []}
+      pendingHandoff={pendingGraphHandoff}
+      onConsumePendingHandoff={onConsumePendingGraphHandoff}
       sidebarWidth={sidebarWidth}
       onSidebarWidthChange={onSidebarWidthChange}
       onRefreshGraphs={state.refreshGraphs}
@@ -560,6 +658,12 @@ function ProjectToolbar(props: {
             onClick={() => props.setActiveView('sql')}
           >
             Query Studio
+          </button>
+          <button
+            className={`d360-nav-btn ${props.activeView === 'schema' ? 'active' : ''}`}
+            onClick={() => props.setActiveView('schema')}
+          >
+            Schema Map
           </button>
           <button
             className={`d360-nav-btn ${props.activeView === 'graphs' ? 'active' : ''}`}

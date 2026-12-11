@@ -498,6 +498,10 @@ function mergeDataSpaces(a?: readonly string[], b?: readonly string[]): string[]
   return Array.from(new Set([...(a ?? []), ...(b ?? [])]));
 }
 
+export function isInactiveRelationship(rel: Pick<D360RelationshipInfo, 'status'>): boolean {
+  return Boolean(rel.status && rel.status.trim().toUpperCase() === 'INACTIVE');
+}
+
 export function dedupeRelationships(
   ...lists: ReadonlyArray<readonly D360RelationshipInfo[] | undefined>
 ): D360RelationshipInfo[] | undefined {
@@ -553,7 +557,7 @@ export function mergeCatalogObjects(
       return;
     }
     const mergedSpaces = mergeDataSpaces(existing.dataSpaces, obj.dataSpaces);
-    const mergedRelationships = dedupeRelationships(existing.relationships, obj.relationships);
+    const mergedRelationships = dedupeRelationships(obj.relationships, existing.relationships);
     const preferredDisplay =
       obj.displayName && obj.displayName.toLowerCase() !== obj.name.toLowerCase()
         ? obj.displayName

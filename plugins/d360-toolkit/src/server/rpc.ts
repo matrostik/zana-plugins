@@ -12,7 +12,7 @@ import {
   sqlResultContextKey,
   type SqlResultsSessionStore
 } from './sql-results-session-store.ts';
-import type { WorkbenchStore } from './workbench-store.ts';
+import { sanitizeSchemaMapPositions, type WorkbenchStore } from './workbench-store.ts';
 
 const VALID_CATALOG_SECTIONS = new Set<CatalogSectionKind>(['dlo', 'ci', 'metadata', 'dmo-page']);
 
@@ -177,8 +177,55 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.getObjectRelationships(
       requireString(p, 'orgKey'),
       optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
-      requireString(p, 'objectName')
+      requireString(p, 'objectName'),
+      {
+        includeInactive: Boolean(p.includeInactive),
+        persistToCache: Boolean(p.persistToCache)
+      }
     );
+  });
+
+  zcc.rpc.method('catalog.syncAllRelationships', async (args) => {
+    const p = asRecord(args);
+    return toolkit.syncAllDmoRelationships(
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      { concurrency: typeof p.concurrency === 'number' ? p.concurrency : undefined }
+    );
+  });
+}
+
+function registerSchemaMapRpcHandlers(zcc: ZccPluginApi, store: WorkbenchStore): void {
+  zcc.rpc.method('schemaMap.getLayout', (args) => {
+    const p = asRecord(args);
+    return store.getSchemaMapLayout(
+      requireString(p, 'projectId'),
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE
+    );
+  });
+
+  zcc.rpc.method('schemaMap.saveLayout', (args) => {
+    const p = asRecord(args);
+    if (!p.positions || typeof p.positions !== 'object' || Array.isArray(p.positions)) {
+      throw new Error('Invalid positions: expected a map of objectName to { x, y }.');
+    }
+    return store.saveSchemaMapLayout({
+      projectId: requireString(p, 'projectId'),
+      orgKey: requireString(p, 'orgKey'),
+      dataspace: optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE,
+      positions: sanitizeSchemaMapPositions(p.positions)
+    });
+  });
+
+  zcc.rpc.method('schemaMap.resetLayout', (args) => {
+    const p = asRecord(args);
+    store.deleteSchemaMapLayout(
+      requireString(p, 'projectId'),
+      requireString(p, 'orgKey'),
+      optionalString(p, 'dataspace') ?? DEFAULT_DATASPACE
+    );
+    return { reset: true };
   });
 }
 
@@ -425,6 +472,7 @@ export function registerRpcHandlers(
   sessionStore: SqlResultsSessionStore = toolkit.getSqlResultsSession()
 ): void {
   registerOrgRpcHandlers(zcc, toolkit);
+  registerSchemaMapRpcHandlers(zcc, store);
   registerSqlRpcHandlers(zcc, toolkit);
   registerSqlSessionRpcHandlers(zcc, sessionStore);
   registerWorkbenchRpcHandlers(zcc, store, sessionStore);

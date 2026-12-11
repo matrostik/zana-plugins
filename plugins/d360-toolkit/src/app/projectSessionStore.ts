@@ -7,7 +7,7 @@ import type {
   SfOrgSummary
 } from '../shared/types.ts';
 
-export type ActiveProjectView = 'sql' | 'graphs' | 'orgs';
+export type ActiveProjectView = 'sql' | 'schema' | 'graphs' | 'orgs';
 
 export interface DataSpacesLoadState {
   orgKey: string | null;
