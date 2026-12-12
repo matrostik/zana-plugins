@@ -22,7 +22,6 @@ import {
 import {
   JsonPayloadTree,
   payloadHasBranches,
-  type FlatJsonLine,
   type JsonTreeCommand
 } from './JsonPayloadTree.tsx';
 import {
@@ -134,50 +133,35 @@ function useActiveSearchMark(
   }, [payloadRef, searchKey, displayPayload, effectiveSearch, activeMatchIndex, totalMatches]);
 }
 
-function formatTreeNodeValue(line: FlatJsonLine, indentSize: 2 | 4): string {
-  if (line.isBranch) return JSON.stringify(line.rawValue, null, indentSize);
-  if (typeof line.rawValue === 'string') return line.rawValue;
-  if (line.rawValue === null) return 'null';
-  return String(line.rawValue);
-}
-
 function buildPayloadMenuItems(options: {
   selectedText: string;
-  payloadView: 'tree' | 'raw';
-  rowLine?: FlatJsonLine;
   formattedJson: string;
-  indentSize: 2 | 4;
   onCopy: (text: string, label: string) => void;
-  onSelectAllRaw: () => void;
 }): ContextMenuItem[] {
-  const { selectedText, payloadView, rowLine, formattedJson, indentSize, onCopy, onSelectAllRaw } = options;
-  const items: ContextMenuItem[] = [];
-
-  if (selectedText) {
-    items.push({ id: 'copy-selection', label: 'Copy', onSelect: () => onCopy(selectedText, 'selection') });
-  } else if (payloadView === 'tree' && rowLine) {
-    items.push(
-      { id: 'copy-value', label: 'Copy Value', onSelect: () => onCopy(formatTreeNodeValue(rowLine, indentSize), 'value') },
-      { id: 'copy-path', label: 'Copy Path', onSelect: () => onCopy(rowLine.copyPath, 'path') }
-    );
-  } else if (payloadView === 'raw') {
-    items.push({ id: 'select-all', label: 'Select All', onSelect: onSelectAllRaw });
-  }
-
-  items.push({ id: 'copy-full-json', label: 'Copy Full JSON', onSelect: () => onCopy(formattedJson, 'JSON') });
-  return items;
+  const { selectedText, formattedJson, onCopy } = options;
+  return [
+    {
+      id: 'copy',
+      label: 'Copy',
+      onSelect: () => {
+        if (selectedText) {
+          onCopy(selectedText, 'selection');
+        } else {
+          onCopy(formattedJson, 'JSON');
+        }
+      }
+    }
+  ];
 }
 
 function usePayloadContextMenu(options: {
   result: DataGraphQueryResult | null;
   payloadView: 'tree' | 'raw';
   formattedJson: string;
-  indentSize: 2 | 4;
   payloadRef: RefObject<HTMLDivElement | null>;
-  rawPreRef: RefObject<HTMLPreElement | null>;
   showNotice: (message: string) => void;
 }) {
-  const { result, payloadView, formattedJson, indentSize, payloadRef, rawPreRef, showNotice } = options;
+  const { result, payloadView, formattedJson, payloadRef, showNotice } = options;
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[]; openSeq: number } | null>(null);
   const seqRef = useRef(0);
 
@@ -193,33 +177,18 @@ function usePayloadContextMenu(options: {
     [showNotice]
   );
 
-  const selectAllRawJson = useCallback(() => {
-    const pre = rawPreRef.current;
-    if (!pre || typeof window === 'undefined' || typeof window.getSelection !== 'function') return;
-    const selection = window.getSelection();
-    if (!selection) return;
-    const range = document.createRange();
-    range.selectNodeContents(pre);
-    selection.removeAllRanges();
-    selection.addRange(range);
-  }, [rawPreRef]);
-
   const openAt = useCallback(
-    (coords: { x: number; y: number }, rowLine?: FlatJsonLine) => {
+    (coords: { x: number; y: number }) => {
       if (!result) return;
       const items = buildPayloadMenuItems({
         selectedText: getSelectedTextInContainer(payloadRef.current),
-        payloadView,
-        rowLine,
         formattedJson,
-        indentSize,
-        onCopy: (text, label) => void copyWithFeedback(text, label),
-        onSelectAllRaw: selectAllRawJson
+        onCopy: (text, label) => void copyWithFeedback(text, label)
       });
       seqRef.current += 1;
       setMenu({ x: coords.x, y: coords.y, items, openSeq: seqRef.current });
     },
-    [result, payloadView, formattedJson, indentSize, payloadRef, copyWithFeedback, selectAllRawJson]
+    [result, formattedJson, payloadRef, copyWithFeedback]
   );
 
   const close = useCallback(() => setMenu(null), []);
@@ -583,7 +552,6 @@ function usePayloadSearchNavigation(options: {
 function PayloadBody({
   result,
   payloadRef,
-  rawPreRef,
   payloadView,
   jsonFormat,
   rawContent,
@@ -595,7 +563,6 @@ function PayloadBody({
 }: {
   result: DataGraphQueryResult | null;
   payloadRef: RefObject<HTMLDivElement | null>;
-  rawPreRef: RefObject<HTMLPreElement | null>;
   payloadView: PayloadView;
   jsonFormat: JsonFormat;
   rawContent: ReactNode;
@@ -603,7 +570,7 @@ function PayloadBody({
   search: string;
   treeCommand: JsonTreeCommand | null;
   onTreeMatchSummaryChange: (summary: SearchMatchSummary) => void;
-  onOpenMenu: (coords: { x: number; y: number }, rowLine?: FlatJsonLine) => void;
+  onOpenMenu: (coords: { x: number; y: number }) => void;
 }) {
   // Tree rows provide their own (roving) Tab stop; raw JSON has no rows, so the container itself is
   // the keyboard entry point for its context menu.
@@ -636,7 +603,6 @@ function PayloadBody({
         </div>
       ) : payloadView === 'raw' ? (
         <pre
-          ref={rawPreRef}
           className="d360-json-pre"
           data-testid="d360-raw-json"
           style={{ margin: 0, whiteSpace: jsonFormat === 'compact' ? 'pre-wrap' : 'pre', wordBreak: 'break-word' }}
@@ -670,7 +636,6 @@ export function GraphPayloadViewer({ result, statusNotice, onClear }: GraphPaylo
   const [treeCommand, setTreeCommand] = useState<JsonTreeCommand | null>(null);
 
   const payloadRef = useRef<HTMLDivElement | null>(null);
-  const rawPreRef = useRef<HTMLPreElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const { notice: copyNotice, showNotice } = useTransientNotice();
 
@@ -705,9 +670,7 @@ export function GraphPayloadViewer({ result, statusNotice, onClear }: GraphPaylo
     result,
     payloadView,
     formattedJson,
-    indentSize,
     payloadRef,
-    rawPreRef,
     showNotice
   });
   const { copyStatus, copy } = useCopyFeedback(formattedJson);
@@ -785,7 +748,6 @@ export function GraphPayloadViewer({ result, statusNotice, onClear }: GraphPaylo
       <PayloadBody
         result={result}
         payloadRef={payloadRef}
-        rawPreRef={rawPreRef}
         payloadView={payloadView}
         jsonFormat={jsonFormat}
         rawContent={search.rawContent}

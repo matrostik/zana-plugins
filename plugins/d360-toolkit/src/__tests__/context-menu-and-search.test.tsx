@@ -257,75 +257,71 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     vi.restoreAllMocks();
   });
 
-  it('offers Copy on highlighted text, canonical Copy Path for colliding dot keys, keyboard navigation, and dismisses on result update', async () => {
-    const initialResult = makeQueryResult([
-      {
-        'a.b': { literalLeaf: 'from_literal' },
-        a: { b: { nestedLeaf: 'from_nested' } },
-        profile: {
-          items: [{ score: 42, label: 'Platinum Member' }]
-        }
+  it('shows only a single Copy item on right-click in Data Graph output, copies selected text or full result, and dismisses on result update', async () => {
+    const initialRecord = {
+      profile: {
+        items: [{ score: 42, label: 'Platinum Member' }]
       }
-    ]);
+    };
+    const initialResult = makeQueryResult([initialRecord]);
 
     const { container, rerender } = render(<GraphPayloadViewer result={initialResult} statusNotice={null} />);
     const labelValueNode = screen.getByText('"Platinum Member"');
 
-    // 1. Highlighted text -> right-click shows Copy + Copy Full JSON
+    // 1. Highlighted text in JSON Tree -> right-click shows only Copy and copies only the selected text
     mockWindowSelection('Platinum', labelValueNode.firstChild);
     fireEvent.contextMenu(labelValueNode, { clientX: 120, clientY: 160 });
 
     const menu = screen.getByRole('menu', { name: 'Data Graph output actions' });
-    const copyItem = screen.getByRole('menuitem', { name: 'Copy' });
-    expect(document.activeElement).toBe(copyItem);
+    const treeSelItems = screen.getAllByRole('menuitem');
+    expect(treeSelItems).toHaveLength(1);
+    expect(treeSelItems[0].textContent).toBe('Copy');
+    expect(document.activeElement).toBe(treeSelItems[0]);
 
-    // Keyboard navigation moves focus via ArrowDown and invokes focused item via Enter
-    fireEvent.keyDown(menu, { key: 'ArrowDown' });
-    const copyFullItem = screen.getByRole('menuitem', { name: 'Copy Full JSON' });
-    expect(document.activeElement).toBe(copyFullItem);
-
-    // Move back up to Copy and press Enter
-    fireEvent.keyDown(menu, { key: 'ArrowUp' });
-    expect(document.activeElement).toBe(copyItem);
     fireEvent.keyDown(menu, { key: 'Enter' });
     await waitFor(() => expect(writeText).toHaveBeenCalledWith('Platinum'));
     expect(screen.getByText('Copied selection')).toBeTruthy();
 
-    // 2. Canonical Copy Path disambiguates literal "a.b" vs nested a -> b
+    // 2. No selection in JSON Tree -> right-click shows only Copy and copies the whole result
     mockWindowSelection('', null);
-    const literalRow = container.querySelector('[data-json-copy-path=\'["a.b"].literalLeaf\']') as HTMLElement;
-    fireEvent.contextMenu(literalRow, { clientX: 140, clientY: 180 });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Path' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('["a.b"].literalLeaf'));
-
-    const nestedRow = container.querySelector('[data-json-copy-path="a.b.nestedLeaf"]') as HTMLElement;
-    fireEvent.contextMenu(nestedRow, { clientX: 140, clientY: 190 });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Path' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('a.b.nestedLeaf'));
-
-    // 3. Copy Value copies unquoted string for string primitives, and Shift+F10 opens the menu from keyboard focus
     const labelRow = container.querySelector('[data-json-path="profile.items[0].label"]') as HTMLElement;
+    fireEvent.contextMenu(labelRow, { clientX: 140, clientY: 180 });
+    const treeNoSelItems = screen.getAllByRole('menuitem');
+    expect(treeNoSelItems).toHaveLength(1);
+    expect(treeNoSelItems[0].textContent).toBe('Copy');
+    fireEvent.click(treeNoSelItems[0]);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(JSON.stringify(initialRecord, null, 2)));
+    expect(screen.getByText('Copied JSON')).toBeTruthy();
+
+    // 3. Shift+F10 opens the menu from keyboard focus and menu auto-dismisses if a new result arrives while open
     labelRow.focus();
     fireEvent.keyDown(labelRow, { key: 'F10', shiftKey: true });
     expect(screen.getByRole('menu', { name: 'Data Graph output actions' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Value' }));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Platinum Member'));
-
-    // 4. Menu auto-dismisses if a new result arrives while open
-    fireEvent.contextMenu(labelRow, { clientX: 140, clientY: 200 });
-    expect(screen.getByRole('menu')).toBeTruthy();
-    rerender(<GraphPayloadViewer result={makeQueryResult([{ fresh: true }])} statusNotice={null} />);
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+    const freshRecord = { fresh: true };
+    rerender(<GraphPayloadViewer result={makeQueryResult([freshRecord])} statusNotice={null} />);
     expect(screen.queryByRole('menu')).toBeNull();
 
-    // 5. Raw JSON view with no selection -> shows Select All + Copy Full JSON and restores focus on Escape
+    // 4. Raw JSON / Beautify view: selected text copies selection; no selection copies whole result and Escape restores focus
     const payloadContainer = container.querySelector('.d360-payload') as HTMLElement;
-    payloadContainer.focus();
-    fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Beautify' }));
     const rawPre = screen.getByTestId('d360-raw-json');
+
+    mockWindowSelection('fresh', rawPre.firstChild);
+    fireEvent.contextMenu(rawPre, { clientX: 100, clientY: 120 });
+    const rawSelItems = screen.getAllByRole('menuitem');
+    expect(rawSelItems).toHaveLength(1);
+    expect(rawSelItems[0].textContent).toBe('Copy');
+    fireEvent.click(rawSelItems[0]);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('fresh'));
+    expect(screen.getByText('Copied selection')).toBeTruthy();
+
+    mockWindowSelection('', null);
     payloadContainer.focus();
     fireEvent.contextMenu(rawPre, { clientX: 100, clientY: 120 });
-    expect(screen.getByRole('menuitem', { name: 'Select All' })).toBeTruthy();
-    expect(screen.getByRole('menuitem', { name: 'Copy Full JSON' })).toBeTruthy();
+    const rawNoSelItems = screen.getAllByRole('menuitem');
+    expect(rawNoSelItems).toHaveLength(1);
+    expect(rawNoSelItems[0].textContent).toBe('Copy');
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
@@ -366,9 +362,10 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     expect(document.activeElement).toBe(rows()[0]);
   });
 
-  it('opens the raw JSON menu from the keyboard, supports Home/End, and closes on Tab with focus restored', async () => {
+  it('opens the raw JSON menu from the keyboard and closes on Tab with focus restored', async () => {
+    const record = { id: 'ui_1' };
     const { container } = render(
-      <GraphPayloadViewer result={makeQueryResult([{ id: 'ui_1' }])} statusNotice="Fetched 1 record" />
+      <GraphPayloadViewer result={makeQueryResult([record])} statusNotice="Fetched 1 record" />
     );
     fireEvent.click(screen.getByRole('button', { name: 'Raw JSON' }));
     const payloadContainer = container.querySelector('.d360-payload') as HTMLElement;
@@ -377,12 +374,14 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
     payloadContainer.focus();
     fireEvent.keyDown(payloadContainer, { key: 'F10', shiftKey: true });
     const menu = screen.getByRole('menu', { name: 'Data Graph output actions' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Select All' }));
+    const copyItem = screen.getByRole('menuitem', { name: 'Copy' });
+    expect(screen.getAllByRole('menuitem')).toHaveLength(1);
+    expect(document.activeElement).toBe(copyItem);
 
     fireEvent.keyDown(menu, { key: 'End' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Copy Full JSON' }));
+    expect(document.activeElement).toBe(copyItem);
     fireEvent.keyDown(menu, { key: 'Home' });
-    expect(document.activeElement).toBe(screen.getByRole('menuitem', { name: 'Select All' }));
+    expect(document.activeElement).toBe(copyItem);
 
     fireEvent.keyDown(menu, { key: 'Tab' });
     expect(screen.queryByRole('menu')).toBeNull();
@@ -390,7 +389,8 @@ describe('Right-click context menu in Data Graph output & SQL Results table', ()
 
     // Copy feedback goes to its own live region and leaves the viewer status text visible
     fireEvent.keyDown(payloadContainer, { key: 'ContextMenu' });
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Full JSON' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(JSON.stringify(record, null, 2)));
     await waitFor(() =>
       expect(screen.getByTestId('d360-payload-copy-feedback').textContent).toBe('Copied JSON')
     );
