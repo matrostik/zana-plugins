@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ModelChoice } from '../server/types.ts';
+import { REVIEW_THREAD_MODES, type ModelChoice, type ReviewThreadMode } from '../server/types.ts';
 import { ModelPriorityPicker } from './ModelSearchPicker.tsx';
 import { NumberSetting } from './SettingFields.tsx';
 import { useSettingsAction } from './settings-action.ts';
@@ -9,6 +9,12 @@ const WORKSPACE_LABELS: Record<string, string> = {
   worktree: 'Fresh worktree of the matching Zana project',
   project: 'The project folder itself',
   'diff-only': 'Diff only, never read local code'
+};
+
+const REVIEW_THREAD_MODE_LABELS: Record<ReviewThreadMode, string> = {
+  none: 'None — review in CodeWink only (fastest)',
+  reuse: 'Reuse one thread per PR or checkout',
+  new: 'New thread for each review'
 };
 
 interface ModelsSectionProps {
@@ -102,6 +108,8 @@ function ExecutionSection({ rpc, config, onChanged }: { rpc: Rpc; config: Config
   const { error, saved, run } = useSettingsAction(onChanged);
   const save = (patch: Record<string, unknown>) => void run(() => rpc.call('setSettings', patch));
   const hasMissingProject = settings.fallbackProjectId !== null && !config.projects.some((project) => project.id === settings.fallbackProjectId);
+  const reviewThreadModes = config.reviewThreadModes ?? REVIEW_THREAD_MODES;
+  const reviewThreadMode: ReviewThreadMode = settings.reviewThreadMode ?? (settings.showReviewsOnAgentsBoard ? 'new' : 'none');
 
   return (
     <section className="cn-section" aria-labelledby="cn-execution-heading">
@@ -156,14 +164,29 @@ function ExecutionSection({ rpc, config, onChanged }: { rpc: Rpc; config: Config
             Used when no Zana project matches the pull request repository.
           </span>
         </div>
+        <div className="cn-field">
+          <label htmlFor="cn-setting-reviewThreadMode">Review threads on Agents board</label>
+          <select
+            id="cn-setting-reviewThreadMode"
+            className="cn-select"
+            aria-describedby="cn-review-thread-mode-help"
+            value={reviewThreadMode}
+            onChange={(event) => save({ reviewThreadMode: event.target.value })}
+          >
+            {reviewThreadModes.map((mode) => (
+              <option key={mode} value={mode}>
+                {REVIEW_THREAD_MODE_LABELS[mode] ?? mode}
+              </option>
+            ))}
+          </select>
+          <span id="cn-review-thread-mode-help" className="cn-muted cn-small">
+            Each model always runs in its own hidden worker thread. Choose whether CodeWink also posts a visible summary thread on the Agents board.
+          </span>
+        </div>
         <div className="cn-checkbox-group">
           <label className="cn-check">
             <input type="checkbox" checked={settings.archiveReviewThreads} onChange={(event) => save({ archiveReviewThreads: event.target.checked })} />
             <span>Archive hidden review threads when done</span>
-          </label>
-          <label className="cn-check">
-            <input type="checkbox" checked={settings.showReviewsOnAgentsBoard} onChange={(event) => save({ showReviewsOnAgentsBoard: event.target.checked })} />
-            <span>Show review coordinator on Agents board</span>
           </label>
         </div>
       </div>

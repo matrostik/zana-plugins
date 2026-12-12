@@ -42,6 +42,10 @@ export interface FixAgentChoice extends ModelChoice {
 
 export const FIX_PERMISSION_MODES = ['edit', 'accept-edits', 'full'] as const;
 
+export type ReviewThreadMode = 'none' | 'reuse' | 'new';
+
+export const REVIEW_THREAD_MODES: ReviewThreadMode[] = ['none', 'reuse', 'new'];
+
 export interface FixProvider {
   providerId: string;
   displayName: string;

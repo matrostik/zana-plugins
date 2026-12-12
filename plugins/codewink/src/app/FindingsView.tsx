@@ -3,7 +3,7 @@ import type { ChangedFile, FindingRow, IssueCategory, PullRequestRow, Severity }
 import { errorText } from './format.ts';
 import type { Rpc } from './types.ts';
 
-export type FindingFilters = { severity: Severity | 'all'; category: IssueCategory | 'all' };
+export type FindingFilters = { severity: Severity | 'all'; category: IssueCategory | 'all'; models?: string[] };
 /** Where code context comes from: the pull request diff at the reviewed head, or a local review's snapshot. */
 export type FindingsContextSource = { kind: 'pr'; pr: PullRequestRow; headSha: string } | { kind: 'local'; reviewId: string };
 export const SEVERITIES: Record<Severity, string> = { critical: 'Critical', high: 'Error', medium: 'Warning', low: 'Info' };
@@ -25,7 +25,13 @@ function githubBlobUrl(host: string, owner: string, repo: string, sha: string, f
 }
 
 export function matchesFinding(finding: FindingRow, filters: FindingFilters): boolean {
-  return (filters.severity === 'all' || finding.severity === filters.severity) && (filters.category === 'all' || finding.category === filters.category);
+  const selectedModels = filters.models;
+  const matchesModel = !selectedModels?.length || finding.agreedBy.some((model) => selectedModels.includes(model));
+  return (
+    (filters.severity === 'all' || finding.severity === filters.severity) &&
+    (filters.category === 'all' || finding.category === filters.category) &&
+    matchesModel
+  );
 }
 
 type IconName = 'edit' | 'dismiss' | 'bulb' | 'chevron' | 'file' | 'undo';
@@ -315,9 +321,12 @@ export function FindingsView(props: {
   }, [rpc, contextMethod, contextArgs, props.stale, needsContext]);
 
   const active = findings.filter((finding) => !finding.dismissed);
+  const selectedModels = filters.models ?? [];
+  const activeModels = [...new Set([...active.flatMap((finding) => finding.agreedBy), ...selectedModels])];
+  const showModelFilter = activeModels.length > 1 || selectedModels.length > 0;
   const visible = active.filter((finding) => matchesFinding(finding, filters));
   const dismissibleVisible = visible.filter((finding) => finding.postedAt === null);
-  const selectedFindings = findings.filter((finding) => props.selectedIds.has(finding.id) && !finding.dismissed);
+  const selectedFindings = visible.filter((finding) => props.selectedIds.has(finding.id));
   const allSelected = active.length > 0 && active.every((finding) => props.selectedIds.has(finding.id));
   const allVisibleSelected = visible.length > 0 && visible.every((finding) => props.selectedIds.has(finding.id));
   const dismissed = findings.filter((finding) => finding.dismissed && finding.postedAt === null && matchesFinding(finding, filters));
@@ -328,6 +337,12 @@ export function FindingsView(props: {
   const allExpanded = [...groups.keys()].every((file) => open.has(file));
   const disabled = props.disabled || busy;
   const controlsDisabled = disabled || editingId !== null;
+  const toggleModelFilter = (model: string) => {
+    const next = selectedModels.includes(model)
+      ? selectedModels.filter((item) => item !== model)
+      : [...selectedModels, model];
+    props.onFiltersChange({ ...filters, models: next });
+  };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -414,6 +429,34 @@ export function FindingsView(props: {
             ) : null;
           })}
         </div>
+        {showModelFilter ? (
+          <div className="cn-filter-row" role="group" aria-label="Filter by model">
+            <button
+              type="button"
+              className="cn-filter"
+              aria-pressed={selectedModels.length === 0}
+              disabled={controlsDisabled}
+              onClick={() => props.onFiltersChange({ ...filters, models: [] })}
+            >
+              All models ({active.filter((f) => matchesFinding(f, { ...filters, models: [] })).length})
+            </button>
+            {activeModels.map((model) => {
+              const count = active.filter((f) => f.agreedBy.includes(model) && matchesFinding(f, { ...filters, models: [] })).length;
+              return (
+                <button
+                  key={model}
+                  type="button"
+                  className="cn-filter"
+                  aria-pressed={selectedModels.includes(model)}
+                  disabled={controlsDisabled}
+                  onClick={() => toggleModelFilter(model)}
+                >
+                  {model} ({count})
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
         <div className="cn-finding-tools">
           <button type="button" className="cn-btn cn-small" disabled={controlsDisabled || !active.length || allSelected} onClick={() => {
             const next = new Set(props.selectedIds);

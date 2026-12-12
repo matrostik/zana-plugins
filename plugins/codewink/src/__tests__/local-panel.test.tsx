@@ -4,6 +4,7 @@ import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CodewinkPanel } from '../app/CodewinkPanel.tsx';
 import { LocalDetail } from '../app/LocalDetail.tsx';
+import { clearModelCache } from '../app/model-cache.ts';
 import { CODEWINK_STYLES } from '../app/styles.ts';
 import type { LocalOverview } from '../app/types.ts';
 import type { BranchList, CommitPage } from '../server/local/git.ts';
@@ -183,6 +184,7 @@ function renderDetail(overrides: Partial<LocalLocationSummary> = {}) {
 }
 
 beforeEach(() => {
+  clearModelCache();
   sdk.call.mockReset();
   sdk.realtime.clear();
   sdk.toThread = undefined;
@@ -825,5 +827,47 @@ describe('LocalDetail', () => {
 
     firstStatus.resolve(fresh(false));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Review outdated — Rerun' })).toBeTruthy());
+  });
+
+  it('filters findings by reviewer model and scopes Fix with agent to the selected model findings', async () => {
+    const multiFindings = [
+      finding({ id: 'f-codex', reviewId: 'rev-2', line: 10, description: 'Codex-only bug', agreedBy: ['codex/gpt-5'] }),
+      finding({ id: 'f-claude', reviewId: 'rev-2', line: 20, description: 'Claude-only bug', agreedBy: ['claude/sonnet'] }),
+      finding({ id: 'f-both', reviewId: 'rev-2', line: 30, description: 'Consensus bug', agreedBy: ['codex/gpt-5', 'claude/sonnet'] })
+    ];
+    answer({
+      localDetail: localDetail({ findings: multiFindings }),
+      localStatus: fresh(),
+      localDiff: [],
+      availableFixModels: [{ providerId: 'cursor', displayName: 'Cursor', models: [{ id: 'a', label: 'A', reasoningLevels: [] }], permissionModes: ['edit', 'full'], error: null }],
+      localFix: { needsConfirmation: false, threadId: 'fix-scoped' }
+    });
+    renderDetail();
+
+    const modelGroup = await screen.findByRole('group', { name: 'Filter by model' });
+    expect(within(modelGroup).getByRole('button', { name: 'All models (3)' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Fix with agent' })).toBeTruthy();
+
+    // Selecting only codex/gpt-5 narrows visible findings and updates Fix to target only those 2 findings.
+    fireEvent.click(within(modelGroup).getByRole('button', { name: 'codex/gpt-5 (2)' }));
+    expect(screen.getByText('Codex-only bug')).toBeTruthy();
+    expect(screen.getByText('Consensus bug')).toBeTruthy();
+    expect(screen.queryByText('Claude-only bug')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fix 2 with agent' }));
+    const picker = await screen.findByRole('dialog', { name: 'Fix with agent' });
+    await within(picker).findByLabelText('Mode');
+    fireEvent.click(within(picker).getByRole('button', { name: 'Start fix' }));
+
+    await waitFor(() =>
+      expect(calls('localFix')).toEqual([
+        {
+          reviewId: 'rev-2',
+          findingIds: ['f-codex', 'f-both'],
+          force: false,
+          agent: { providerId: 'cursor', model: 'a', permissionMode: 'full' }
+        }
+      ])
+    );
   });
 });

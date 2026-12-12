@@ -42,6 +42,7 @@ function snapshot(overrides: Partial<ConfigSnapshot> = {}, settings: Partial<Con
       workspaceMode: 'worktree',
       fallbackProjectId: null,
       archiveReviewThreads: true,
+      reviewThreadMode: 'new',
       showReviewsOnAgentsBoard: true,
       autoSyncEnabled: true,
       ...settings
@@ -51,6 +52,7 @@ function snapshot(overrides: Partial<ConfigSnapshot> = {}, settings: Partial<Con
     maxInstructionsChars: 500,
     limits: { syncIntervalMinutes: { min: 1, max: 120 }, maxConcurrentReviews: { min: 1, max: 6 }, reviewTimeoutMinutes: { min: 3, max: 90 } },
     workspaceModes: ['worktree', 'project', 'diff-only'],
+    reviewThreadModes: ['none', 'reuse', 'new'],
     projects: [{ id: 'home', name: 'Home' }],
     ...overrides
   };

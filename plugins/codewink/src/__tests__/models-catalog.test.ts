@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createProviderCatalogLoader } from '../server/models-catalog.ts';
+import { createProviderCatalogLoader, type CachedProviderCatalog } from '../server/models-catalog.ts';
 
 describe('createProviderCatalogLoader', () => {
   it('caches complete provider catalogs, dedupes concurrent calls, and supports force refresh', async () => {
@@ -121,6 +121,108 @@ describe('createProviderCatalogLoader', () => {
     loader.dispose();
   });
 
+  it('isolates per-provider TTLs so one failing provider does not expire healthy providers', async () => {
+    let clock = 1_000;
+    let brokenFails = true;
+    const calls = new Map<string, number>();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'healthy', available: true, displayName: 'Healthy' },
+        { id: 'broken', available: true, displayName: 'Broken' }
+      ],
+      loadProviderModels: async (providerId) => {
+        calls.set(providerId, (calls.get(providerId) ?? 0) + 1);
+        if (providerId === 'broken' && brokenFails) throw new Error('CLI missing');
+        return { models: [{ id: `${providerId}-m1`, model: `${providerId} M1`, supportedReasoningEfforts: [] }] };
+      },
+      ttlMs: 60_000,
+      errorTtlMs: 5_000,
+      now: () => clock
+    });
+
+    const first = await loader.load();
+    expect(first.find((p) => p.providerId === 'healthy')?.models).toHaveLength(1);
+    expect(first.find((p) => p.providerId === 'broken')?.error).toBe('CLI missing');
+    expect(calls.get('healthy')).toBe(1);
+    expect(calls.get('broken')).toBe(1);
+
+    // After errorTtlMs passes, ONLY the failed provider is reloaded; healthy stays cached.
+    brokenFails = false;
+    clock += 5_000;
+    const second = await loader.load();
+    expect(calls.get('healthy')).toBe(1);
+    expect(calls.get('broken')).toBe(2);
+    expect(second.find((p) => p.providerId === 'broken')?.models).toHaveLength(1);
+    loader.dispose();
+  });
+
+  it('loads only the requested providerIds without waiting on unrelated providers', async () => {
+    const loadProviderModels = vi.fn(async (providerId: string) => {
+      if (providerId === 'slow') return await new Promise<never>(() => {});
+      return { models: [{ id: 'fast-1', model: 'Fast 1', supportedReasoningEfforts: [] }] };
+    });
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'fast', available: true, displayName: 'Fast' },
+        { id: 'slow', available: true, displayName: 'Slow' }
+      ],
+      loadProviderModels
+    });
+
+    const subset = await loader.load({ providerIds: ['fast'] });
+    expect(subset).toHaveLength(1);
+    expect(subset[0].providerId).toBe('fast');
+    expect(loadProviderModels).toHaveBeenCalledTimes(1);
+    expect(loadProviderModels).toHaveBeenCalledWith('fast');
+    loader.dispose();
+  });
+
+  it('serves persisted entries immediately with staleWhileRevalidate and refreshes in background', async () => {
+    const persisted: CachedProviderCatalog[] = [
+      {
+        providerId: 'codex',
+        displayName: 'Codex',
+        permissionModes: ['full'],
+        models: [{ id: 'old-model', label: 'Old Model', reasoningLevels: [] }],
+        error: null,
+        timedOut: false
+      }
+    ];
+    let saved: CachedProviderCatalog[] = persisted;
+    let releaseRefresh!: () => void;
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'codex', available: true, displayName: 'Codex', capabilities: { permissionModes: ['full'] } }],
+      loadProviderModels: async () => {
+        await new Promise<void>((resolve) => {
+          releaseRefresh = resolve;
+        });
+        return { models: [{ id: 'new-model', model: 'New Model', supportedReasoningEfforts: [] }] };
+      },
+      storage: {
+        get: async () => saved,
+        set: async (entries) => {
+          saved = entries;
+        }
+      },
+      onUpdated
+    });
+
+    // Returns hydrated persisted entries immediately without blocking on loadProviderModels.
+    const immediate = await loader.load({ staleWhileRevalidate: true });
+    expect(immediate[0].models.map((m) => m.id)).toEqual(['old-model']);
+
+    // Wait a tick for background refresh to enter loadProviderModels, then release it.
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    releaseRefresh();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+
+    const refreshed = await loader.load({ staleWhileRevalidate: true });
+    expect(refreshed[0].models.map((m) => m.id)).toEqual(['new-model']);
+    expect(saved[0].models.map((m) => m.id)).toEqual(['new-model']);
+    loader.dispose();
+  });
+
   it('times out slow providers without caching incomplete results', async () => {
     vi.useFakeTimers();
     try {
@@ -154,5 +256,143 @@ describe('createProviderCatalogLoader', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('prunes unavailable providers from cache, handles empty catalogs, and persists removal', async () => {
+    let availableIds = ['codex', 'claude'];
+    let saved: CachedProviderCatalog[] = [
+      { providerId: 'codex', displayName: 'Codex', permissionModes: ['full'], models: [{ id: 'm1', label: 'M1', reasoningLevels: [] }], error: null, timedOut: false },
+      { providerId: 'claude', displayName: 'Claude', permissionModes: ['full'], models: [{ id: 'm2', label: 'M2', reasoningLevels: [] }], error: null, timedOut: false }
+    ];
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'codex', available: availableIds.includes('codex'), displayName: 'Codex' },
+        { id: 'claude', available: availableIds.includes('claude'), displayName: 'Claude' }
+      ],
+      loadProviderModels: async (providerId) => ({ models: [{ id: `${providerId}-live`, model: providerId, supportedReasoningEfforts: [] }] }),
+      storage: { get: async () => saved, set: async (entries) => { saved = entries; } },
+      onUpdated
+    });
+
+    // 'claude' becomes unavailable before first live refresh; scoped stale read triggers background prune & notify.
+    availableIds = ['codex'];
+    const stale = await loader.load({ providerIds: ['claude'], staleWhileRevalidate: true });
+    expect(stale.map((p) => p.providerId)).toEqual(['claude']);
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+
+    // Subsequent scoped and unscoped reads no longer return the removed provider.
+    expect(await loader.load({ providerIds: ['claude'], staleWhileRevalidate: true })).toEqual([]);
+    expect(saved.map((p) => p.providerId)).toEqual(['codex']);
+
+    // When all providers become unavailable, snapshot is empty and persisted as [].
+    availableIds = [];
+    const empty = await loader.load({ refresh: true });
+    expect(empty).toEqual([]);
+    expect(saved).toEqual([]);
+    loader.dispose();
+  });
+
+  it('rejects cache writes and in-flight reuse from fetches started before invalidate()', async () => {
+    let releaseFirst!: () => void;
+    let calls = 0;
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'codex', available: true, displayName: 'Codex' }],
+      loadProviderModels: async () => {
+        calls++;
+        if (calls === 1) {
+          await new Promise<void>((resolve) => { releaseFirst = resolve; });
+          return { models: [{ id: 'pre-invalidation', model: 'Old', supportedReasoningEfforts: [] }] };
+        }
+        return { models: [{ id: 'post-invalidation', model: 'New', supportedReasoningEfforts: [] }] };
+      }
+    });
+
+    const staleReq = loader.load();
+    await vi.waitFor(() => expect(releaseFirst).toBeTypeOf('function'));
+    loader.invalidate();
+
+    // Release the pre-invalidation fetch after invalidate(); it must NOT populate the cache.
+    releaseFirst();
+    await staleReq;
+
+    const after = await loader.load();
+    expect(calls).toBe(2);
+    expect(after[0].models.map((m) => m.id)).toEqual(['post-invalidation']);
+    loader.dispose();
+  });
+
+  it('deduplicates concurrent background refreshes so persist and onUpdated fire once', async () => {
+    let releaseRefresh!: () => void;
+    const set = vi.fn(async () => {});
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'codex', available: true, displayName: 'Codex' }],
+      loadProviderModels: async () => {
+        await new Promise<void>((resolve) => { releaseRefresh = resolve; });
+        return { models: [{ id: 'fresh', model: 'Fresh', supportedReasoningEfforts: [] }] };
+      },
+      storage: {
+        get: async () => [{ providerId: 'codex', displayName: 'Codex', permissionModes: [], models: [{ id: 'old', label: 'Old', reasoningLevels: [] }], error: null, timedOut: false }],
+        set
+      },
+      onUpdated
+    });
+
+    await Promise.all([
+      loader.load({ staleWhileRevalidate: true }),
+      loader.load({ staleWhileRevalidate: true }),
+      loader.load({ staleWhileRevalidate: true })
+    ]);
+    await vi.waitFor(() => expect(releaseRefresh).toBeTypeOf('function'));
+    releaseRefresh();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(onUpdated).toHaveBeenCalledTimes(1);
+    loader.dispose();
+  });
+
+  it('fetches missing providers when an unscoped staleWhileRevalidate load follows a scoped load', async () => {
+    const loadProviderModels = vi.fn(async (providerId: string) => ({
+      models: [{ id: `${providerId}-m1`, model: providerId, supportedReasoningEfforts: [] }]
+    }));
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'codex', available: true, displayName: 'Codex' },
+        { id: 'claude', available: true, displayName: 'Claude' }
+      ],
+      loadProviderModels
+    });
+
+    const scoped = await loader.load({ providerIds: ['codex'], staleWhileRevalidate: true });
+    expect(scoped.map((p) => p.providerId)).toEqual(['codex']);
+    expect(loadProviderModels).toHaveBeenCalledTimes(1);
+
+    // Unscoped staleWhileRevalidate must detect missing 'claude', reuse fresh 'codex', and fetch 'claude'.
+    const full = await loader.load({ staleWhileRevalidate: true });
+    expect(full.map((p) => p.providerId)).toEqual(['codex', 'claude']);
+    expect(loadProviderModels).toHaveBeenCalledTimes(2);
+    expect(loadProviderModels).toHaveBeenLastCalledWith('claude');
+    loader.dispose();
+  });
+
+  it('logs warnings instead of silently swallowing storage and background refresh errors', async () => {
+    const warn = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'codex', available: true, displayName: 'Codex' }],
+      loadProviderModels: async () => ({ models: [{ id: 'm1', model: 'M1', supportedReasoningEfforts: [] }] }),
+      storage: {
+        get: async () => { throw new Error('kv read failed'); },
+        set: async () => { throw new Error('kv write failed'); }
+      },
+      warn
+    });
+
+    await loader.load();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('kv read failed'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('kv write failed'));
+    loader.dispose();
   });
 });

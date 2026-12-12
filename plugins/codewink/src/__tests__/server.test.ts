@@ -339,6 +339,7 @@ describe('codewink server', () => {
 
   it('runs a multi-model review in hidden threads with consensus', async () => {
     const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
     const detail = await reviewToCompletion(host);
 
     expect(detail.runs.map((runRow) => runRow.status)).toEqual(['completed', 'completed']);
@@ -525,13 +526,13 @@ describe('codewink server', () => {
     expect(first.pr.buckets.sort()).toEqual(['needs-review', 'watched']);
 
     await host.callRpc('refresh');
-    expect(host.threads.size).toBe(2);
+    expect(host.threads.size).toBe(1);
 
     state.headSha = 'sha2';
     await host.callRpc('refresh');
     const second = await waitFor(() => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>, (detail) => detail.review?.headSha === 'sha2' && detail.review.status === 'completed');
     expect(second.review?.trigger).toBe('auto');
-    expect(host.threads.size).toBe(4);
+    expect(host.threads.size).toBe(2);
   });
 
   it('still auto-reviews a head first discovered when opening its detail', async () => {
@@ -628,7 +629,8 @@ describe('codewink settings', () => {
       workspaceMode: 'diff-only',
       fallbackProjectId: 'home',
       archiveReviewThreads: false,
-      showReviewsOnAgentsBoard: true
+      reviewThreadMode: 'none',
+      showReviewsOnAgentsBoard: false
     });
     expect(host.kv.get('settingsMigrated')).toBe(true);
 
@@ -735,6 +737,7 @@ describe('codewink settings', () => {
 
   it('archives visible review and deep review threads when PR is closed on GitHub', async () => {
     const { host, state } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
     const detail = await reviewToCompletion(host);
     expect(detail.review?.coordinatorThreadId).toBeTruthy();
 
@@ -758,6 +761,7 @@ describe('codewink settings', () => {
 
   it('retains thread row and logs a warning when archiving closed PR thread fails', async () => {
     const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
     const detail = await reviewToCompletion(host);
     const coordId = detail.review!.coordinatorThreadId!;
 
@@ -803,6 +807,7 @@ describe('codewink settings', () => {
 
   it('returns blockingCount and blockingFindings via codewink_review_pr with remediationGate', async () => {
     const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
     await host.callRpc('setModels', { models: [MODELS[0]] });
     await host.callRpc('refresh');
     const tool = host.tools.find((t) => t.name === 'codewink_review_pr')!;
@@ -861,5 +866,127 @@ describe('codewink settings', () => {
     const failedOverview = (await host.callRpc('overview')) as Overview;
     expect(failedOverview.lastSyncAt).toBe(firstOverview.lastSyncAt);
     expect(failedOverview.hosts[0].error).toContain('GitHub outage');
+  });
+
+  it('defaults reviewThreadMode to none so no visible coordinator thread is spawned', async () => {
+    const { host } = await setup();
+    const detail = await reviewToCompletion(host);
+    expect(detail.review?.coordinatorThreadId).toBeNull();
+    const threads = [...host.threads.values()];
+    expect(threads.some((t) => t.args.visibility === 'visible')).toBe(false);
+    expect(threads.filter((t) => t.args.visibility === 'hidden')).toHaveLength(2);
+  });
+
+  it('reuses one visible coordinator thread per PR when reviewThreadMode is reuse and spawns fresh if archived', async () => {
+    const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'reuse' });
+    await host.callRpc('setModels', { models: [MODELS[0]] });
+
+    const first = await reviewToCompletion(host);
+    const firstCoordId = first.review?.coordinatorThreadId;
+    expect(firstCoordId).toBeTruthy();
+    const visibleAfterFirst = [...host.threads.values()].filter((t) => t.args.visibility === 'visible');
+    expect(visibleAfterFirst).toHaveLength(1);
+
+    // Second review on the same PR reuses the existing visible thread without archiving it.
+    await host.callRpc('startReview', { prId: PR_ID });
+    const second = await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== first.review?.id && d.review?.status === 'completed'
+    );
+    expect(second.review?.coordinatorThreadId).toBe(firstCoordId);
+    const visibleAfterSecond = [...host.threads.values()].filter((t) => t.args.visibility === 'visible');
+    expect(visibleAfterSecond).toHaveLength(1);
+    expect(visibleAfterSecond[0].archived).toBe(false);
+    await waitFor(
+      async () => visibleAfterSecond[0].sent,
+      (sent) => sent.some((msg) => msg.includes('Starting a new automated multi-model code review'))
+    );
+
+    // If the reused thread is archived externally, the next review spawns a fresh coordinator.
+    visibleAfterSecond[0].archived = true;
+    await host.callRpc('startReview', { prId: PR_ID });
+    const third = await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== second.review?.id && d.review?.status === 'completed'
+    );
+    expect(third.review?.coordinatorThreadId).toBeTruthy();
+    expect(third.review?.coordinatorThreadId).not.toBe(firstCoordId);
+    expect([...host.threads.values()].filter((t) => t.args.visibility === 'visible')).toHaveLength(2);
+  });
+
+  it('archives the previous coordinator and spawns a new one when reviewThreadMode is new', async () => {
+    const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
+    await host.callRpc('setModels', { models: [MODELS[0]] });
+
+    const first = await reviewToCompletion(host);
+    const firstCoordId = first.review!.coordinatorThreadId!;
+    expect(firstCoordId).toBeTruthy();
+
+    await host.callRpc('startReview', { prId: PR_ID });
+    const second = await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== first.review?.id && d.review?.status === 'completed'
+    );
+    expect(second.review?.coordinatorThreadId).toBeTruthy();
+    expect(second.review?.coordinatorThreadId).not.toBe(firstCoordId);
+    expect(host.threads.get(firstCoordId)?.archived).toBe(true);
+  });
+
+  it('archives an unarchived failed coordinator and keeps tracking row on transient lookup error in reuse mode', async () => {
+    const { host } = await setup();
+    await host.callRpc('setSettings', { reviewThreadMode: 'reuse' });
+    await host.callRpc('setModels', { models: [MODELS[0]] });
+
+    const first = await reviewToCompletion(host);
+    const firstCoordId = first.review!.coordinatorThreadId!;
+    const firstThread = host.threads.get(firstCoordId)!;
+
+    // Mark the unarchived coordinator as failed: reuse mode must archive it before spawning a replacement.
+    firstThread.status = 'failed';
+    await host.callRpc('startReview', { prId: PR_ID });
+    const second = await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== first.review?.id && d.review?.status === 'completed'
+    );
+    expect(firstThread.archived).toBe(true);
+    const secondCoordId = second.review!.coordinatorThreadId!;
+    expect(secondCoordId).not.toBe(firstCoordId);
+
+    // If threads.get transiently throws, keep the tracking row so later cleanup (e.g. new mode) still archives it.
+    const originalGet = host.zcc.sdk.threads.get;
+    let failOnce = true;
+    host.zcc.sdk.threads.get = async (args) => {
+      if (failOnce && args.threadId === secondCoordId) {
+        failOnce = false;
+        throw new Error('transient IPC timeout');
+      }
+      return originalGet(args);
+    };
+    await host.callRpc('startReview', { prId: PR_ID });
+    const third = await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== second.review?.id && d.review?.status === 'completed'
+    );
+    const thirdCoordId = third.review!.coordinatorThreadId!;
+    expect(thirdCoordId).not.toBe(secondCoordId);
+    expect(host.threads.get(secondCoordId)?.archived).toBe(false);
+
+    // Switching to 'new' mode archives ALL tracked coordinators for the PR, including secondCoordId!
+    await host.callRpc('setSettings', { reviewThreadMode: 'new' });
+    await host.callRpc('startReview', { prId: PR_ID });
+    await waitFor(
+      () => host.callRpc('detail', { prId: PR_ID }) as Promise<PrDetail>,
+      (d) => d.review?.id !== third.review?.id && d.review?.status === 'completed'
+    );
+    expect(host.threads.get(secondCoordId)?.archived).toBe(true);
+    expect(host.threads.get(thirdCoordId)?.archived).toBe(true);
+  });
+
+  it('loads only requested providerIds in availableFixModels', async () => {
+    const { host } = await setup();
+    const subset = (await host.callRpc('availableFixModels', { providerIds: ['claude-code'] })) as Array<{ providerId: string }>;
+    expect(subset.map((p) => p.providerId)).toEqual(['claude-code']);
   });
 });

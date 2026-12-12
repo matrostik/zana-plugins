@@ -717,4 +717,57 @@ describe('PrDetail models and diff tabs', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Diff' }));
     expect(await screen.findByText('diff unavailable')).toBeTruthy();
   });
+
+  it('filters PR findings by reviewer model and scopes Post and Deep Review to matching findings', async () => {
+    const data = detail('completed', { createdAt: NOW - 60_000, completedAt: NOW });
+    data.findings = [
+      finding({ id: 'f1', description: 'Alpha issue', agreedBy: ['codex/gpt-5'] }),
+      finding({ id: 'f2', line: 20, description: 'Beta issue', agreedBy: ['claude/sonnet'] })
+    ];
+    const call = makeRpc(data, {
+      diff: () => [],
+      deepReview: () => ({ threadId: 'deep-1', priority: 1, model: { providerId: 'cursor', model: 'a' }, usedFallback: false })
+    });
+    renderDetail(call);
+
+    const modelGroup = await screen.findByRole('group', { name: 'Filter by model' });
+    fireEvent.click(within(modelGroup).getByRole('button', { name: 'codex/gpt-5 (1)' }));
+    expect(screen.getByText('Alpha issue')).toBeTruthy();
+    expect(screen.queryByText('Beta issue')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Post 1 finding to GitHub' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Deep Review (1 selected)' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('deepReview', { prId: 'github.com/acme/api#1', findingIds: ['f1'] }));
+  });
+
+  it('keeps an active model filter chip visible with zero count after dismissing its last finding', async () => {
+    const data = detail('completed', { createdAt: NOW - 60_000, completedAt: NOW });
+    data.findings = [
+      finding({ id: 'f1', description: 'Alpha issue', agreedBy: ['codex/gpt-5'] }),
+      finding({ id: 'f2', line: 20, description: 'Beta issue', agreedBy: ['claude/sonnet'] })
+    ];
+    const call = makeRpc(data, { diff: () => [], dismissFinding: () => null });
+    renderDetail(call);
+
+    const modelGroup = await screen.findByRole('group', { name: 'Filter by model' });
+    fireEvent.click(within(modelGroup).getByRole('button', { name: 'codex/gpt-5 (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss finding in src/login.ts:12' }));
+
+    const zeroChip = await within(modelGroup).findByRole('button', { name: 'codex/gpt-5 (0)' });
+    expect(zeroChip.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(zeroChip);
+    expect(screen.getByText('Beta issue')).toBeTruthy();
+  });
+
+  it('supports manual Refresh models inside ModelPicker', async () => {
+    const call = makeRpc(detail('completed'), {
+      availableModels: () => [{ providerId: 'cursor', displayName: 'Cursor', error: null, models: [{ id: 'a', label: 'a', reasoningLevels: [] }] }]
+    });
+    renderDetail(call);
+    fireEvent.click(await screen.findByRole('button', { name: 'Models…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose review models' });
+    await within(dialog).findByLabelText('Provider for priority 1');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh models' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('availableModels', { refresh: true }));
+  });
 });
