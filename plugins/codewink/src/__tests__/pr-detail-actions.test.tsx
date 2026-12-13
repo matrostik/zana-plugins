@@ -759,6 +759,26 @@ describe('PrDetail models and diff tabs', () => {
     expect(screen.getByText('Beta issue')).toBeTruthy();
   });
 
+  it('disables Deep Review instead of widening scope when the model filter matches no active findings', async () => {
+    const data = detail('completed', { createdAt: NOW - 60_000, completedAt: NOW });
+    data.findings = [
+      finding({ id: 'f1', description: 'Alpha issue', agreedBy: ['codex/gpt-5'] }),
+      finding({ id: 'f2', line: 20, description: 'Beta issue', agreedBy: ['claude/sonnet'] })
+    ];
+    const call = makeRpc(data, { diff: () => [], dismissFinding: () => null, deepReview: () => ({ threadId: 'deep-1', priority: 1, model: { providerId: 'cursor', model: 'a' }, usedFallback: false }) });
+    renderDetail(call);
+
+    const modelGroup = await screen.findByRole('group', { name: 'Filter by model' });
+    fireEvent.click(within(modelGroup).getByRole('button', { name: 'codex/gpt-5 (1)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss finding in src/login.ts:12' }));
+    await within(modelGroup).findByRole('button', { name: 'codex/gpt-5 (0)' });
+
+    const deep = screen.getByRole('button', { name: 'Deep Review in thread' }) as HTMLButtonElement;
+    expect(deep.disabled).toBe(true);
+    fireEvent.click(deep);
+    expect(call).not.toHaveBeenCalledWith('deepReview', expect.anything());
+  });
+
   it('supports manual Refresh models inside ModelPicker', async () => {
     const call = makeRpc(detail('completed'), {
       availableModels: () => [{ providerId: 'cursor', displayName: 'Cursor', error: null, models: [{ id: 'a', label: 'a', reasoningLevels: [] }] }]

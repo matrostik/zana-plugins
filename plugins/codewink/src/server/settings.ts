@@ -150,6 +150,9 @@ export function settingsFromHostValues(values: HostSettingValues): CodewinkSetti
     }
   }
   const legacyInstructions = String(values.customInstructions ?? '').trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS);
+  // Intentional default change: legacy host settings read a missing value as enabled, but migration also
+  // runs for fresh installs, so only an explicit legacy `true` keeps visible threads. Users whose settings
+  // already migrated keep their stored boolean (see applySettingsPatch). Called out in the PR/release notes.
   const reviewThreadMode: ReviewThreadMode = values.showReviewsOnAgentsBoard === true ? 'new' : 'none';
   return applySettingsPatch(DEFAULT_SETTINGS, {
     customInstructions: legacyInstructions || DEFAULT_REVIEW_INSTRUCTIONS,

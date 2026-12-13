@@ -240,6 +240,9 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
     (findingSelectionCustomized || isFiltered) && !isAllActive && selectedFindings.length > 0 && selectedFindings.length < activeFindings.length
       ? selectedFindings.map((f) => f.id)
       : undefined;
+  // A filtered/customized selection that matches nothing must not fall through to an
+  // unrestricted Deep Review: omitted findingIds means "all active findings" on the server.
+  const scopedSelectionEmpty = (findingSelectionCustomized || isFiltered) && activeFindings.length > 0 && selectedFindings.length === 0;
 
   const startReview = (models?: ModelChoice[], rerun = false) =>
     act('review', async ({ prId: startedPrId, isCurrent }) => {
@@ -300,6 +303,7 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
 
   const deepReview = () =>
     act('deep', async () => {
+      if (scopedSelectionEmpty) return;
       const result = (await rpc.call('deepReview', { prId: pr.id, findingIds: targetedFindingIds })) as { threadId: string; priority: number; model: ModelChoice; usedFallback: boolean };
       if (navigate?.toThread) navigate.toThread(result.threadId);
       if (result.usedFallback) {
@@ -478,7 +482,13 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
             </button>
           </>
         )}
-        <button type="button" className="cn-btn" disabled={busy !== null} onClick={() => void deepReview()}>
+        <button
+          type="button"
+          className="cn-btn"
+          disabled={busy !== null || scopedSelectionEmpty}
+          title={scopedSelectionEmpty ? 'Select at least one finding that matches the current filter.' : undefined}
+          onClick={() => void deepReview()}
+        >
           {targetedFindingIds && targetedFindingIds.length > 0
             ? `Deep Review (${targetedFindingIds.length} selected)`
             : 'Deep Review in thread'}

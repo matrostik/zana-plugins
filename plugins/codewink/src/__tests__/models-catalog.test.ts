@@ -100,7 +100,7 @@ describe('createProviderCatalogLoader', () => {
 
     // Within the error TTL the failed result is reused instead of reloading every provider.
     mode = 'load-error';
-    expect(await loader.load()).toBe(first);
+    expect(await loader.load()).toEqual(first);
     expect(loadProviderModels).toHaveBeenCalledTimes(1);
 
     clock += 5_000;
@@ -393,6 +393,48 @@ describe('createProviderCatalogLoader', () => {
     await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('kv read failed'));
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('kv write failed'));
+    loader.dispose();
+  });
+  it('merges persisted rows so scoped refreshes and partial failures keep last-known-good providers', async () => {
+    const row = (providerId: string, modelId: string): CachedProviderCatalog => ({
+      providerId, displayName: providerId, permissionModes: [], models: [{ id: modelId, label: modelId, reasoningLevels: [] }], error: null, timedOut: false
+    });
+    let saved: CachedProviderCatalog[] = [row('codex', 'codex-old'), row('claude', 'claude-old')];
+    let claudeFails = false;
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'codex', available: true, displayName: 'codex' },
+        { id: 'claude', available: true, displayName: 'claude' }
+      ],
+      loadProviderModels: async (providerId) => {
+        if (providerId === 'claude' && claudeFails) throw new Error('claude down');
+        return { models: [{ id: `${providerId}-new`, model: `${providerId}-new`, supportedReasoningEfforts: [] }] };
+      },
+      storage: { get: async () => saved, set: async (entries) => { saved = entries; } }
+    });
+
+    // Scoped forced refresh only rewrites the requested provider.
+    await loader.load({ providerIds: ['codex'], refresh: true });
+    expect(saved).toEqual([row('codex', 'codex-new'), row('claude', 'claude-old')]);
+
+    // A full load where one provider fails keeps that provider's previous row.
+    claudeFails = true;
+    const entries = await loader.load({ refresh: true });
+    expect(entries.find((entry) => entry.providerId === 'claude')?.error).toBe('claude down');
+    expect(saved).toEqual([row('codex', 'codex-new'), row('claude', 'claude-old')]);
+    loader.dispose();
+  });
+
+  it('skips storage writes when nothing changed since the last persist', async () => {
+    const set = vi.fn(async () => {});
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'codex', available: true, displayName: 'Codex' }],
+      loadProviderModels: async () => ({ models: [{ id: 'm1', model: 'M1', supportedReasoningEfforts: [] }] }),
+      storage: { get: async () => [], set }
+    });
+    await loader.load();
+    await loader.load();
+    expect(set).toHaveBeenCalledTimes(1);
     loader.dispose();
   });
 });

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRealtime } from '@zana-ai/zcc-plugin-sdk/app';
 import type { FixAgentChoice, FixProvider, ModelChoice } from '../server/types.ts';
 import { FIX_PERMISSION_MODES } from '../server/types.ts';
 import { errorText } from './format.ts';
 import { getCachedFixModels, MODELS_CATALOG_EVENT, setCachedFixModels } from './model-cache.ts';
 import type { Rpc } from './types.ts';
+import { useCachedRpcList } from './useCachedRpcList.ts';
 
 const PREFERENCE_KEY = 'codewink.fixAgent';
 const [EDIT_MODE, ACCEPT_EDITS_MODE, FULL_MODE] = FIX_PERMISSION_MODES;
@@ -67,51 +67,18 @@ function filterToConfiguredModels(providers: FixProvider[], defaults: ModelChoic
 function useFixCatalog(rpc: Rpc, providerIds: readonly string[] | undefined) {
   const scopeKey = providerIds?.length ? providerIds.join('\0') : '';
   const scopedIds = useMemo(() => (scopeKey ? scopeKey.split('\0') : undefined), [scopeKey]);
-  const [providers, setProviders] = useState<FixProvider[] | null>(() => getCachedFixModels(rpc, scopedIds));
-  const [error, setError] = useState<string | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const seqRef = useRef(0);
-
-  const load = useCallback((refresh = false) => {
-    const seq = ++seqRef.current;
-    const cached = refresh ? null : getCachedFixModels(rpc, scopedIds);
-    if (cached) setProviders(cached);
-    else if (!refresh) setProviders(null);
-    setRefreshing(refresh);
-    setError(null);
-    const args = scopedIds?.length
-      ? { providerIds: scopedIds, ...(refresh ? { refresh: true } : {}) }
-      : refresh
-        ? { refresh: true }
-        : undefined;
-    const call = args ? rpc.call('availableFixModels', args) : rpc.call('availableFixModels');
-    call
-      .then((value) => {
-        if (seqRef.current !== seq) return;
-        const list = value as FixProvider[];
-        setCachedFixModels(rpc, list, scopedIds);
-        setProviders(list);
-        setError(null);
-      })
-      .catch((cause) => {
-        if (seqRef.current !== seq) return;
-        setError(errorText(cause));
-      })
-      .finally(() => {
-        if (seqRef.current === seq) setRefreshing(false);
-      });
-  }, [rpc, scopedIds]);
-
-  useEffect(() => {
-    load(false);
-    return () => {
-      seqRef.current++;
-    };
-  }, [load]);
-
-  useRealtime(MODELS_CATALOG_EVENT, () => load(false));
-
-  return { providers, error, refreshing, refresh: () => load(true) };
+  const args = useMemo(() => (scopedIds ? { providerIds: scopedIds } : undefined), [scopedIds]);
+  const readCache = useCallback(() => getCachedFixModels(rpc, scopedIds), [rpc, scopedIds]);
+  const writeCache = useCallback((list: FixProvider[]) => setCachedFixModels(rpc, list, scopedIds), [rpc, scopedIds]);
+  const { items, error, refreshing, refresh } = useCachedRpcList<FixProvider>({
+    rpc,
+    method: 'availableFixModels',
+    args,
+    readCache,
+    writeCache,
+    reloadEvent: MODELS_CATALOG_EVENT
+  });
+  return { providers: items, error, refreshing, refresh };
 }
 
 function resolveChoice(providers: FixProvider[], choice: FixAgentChoice | null) {
