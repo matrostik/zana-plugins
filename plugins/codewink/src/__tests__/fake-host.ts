@@ -127,7 +127,7 @@ export function createFakeHost(options: FakeHostOptions = {}) {
         },
         async get({ threadId }: { threadId: string }) {
           const thread = threads.get(threadId);
-          return thread ? { id: thread.id, status: thread.status } : null;
+          return thread ? { id: thread.id, status: thread.status, archivedAt: thread.archived ? 1 : null } : null;
         },
         async output({ threadId }: { threadId: string }) {
           return { output: threads.get(threadId)?.output ?? '' };

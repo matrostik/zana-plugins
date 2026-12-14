@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { experimental_requestApproval, useRealtime, useZccNavigate } from '@zana-ai/zcc-plugin-sdk/app';
 import type { ChangedFile, ModelChoice, ReviewEvent, ReviewRow } from '../server/types.ts';
 import type { PrDetail as PrDetailData } from '../server/views.ts';
 import { copyTextToClipboard, errorText, formatDuration, formatFindingsPrompt, relativeTime, scoreTone } from './format.ts';
 import { FindingsView, matchesFinding, type FindingFilters } from './FindingsView.tsx';
+import { useAvailableModels } from './useAvailableModels.ts';
 import { ModelPriorityPicker } from './ModelSearchPicker.tsx';
 import { PromptSelector, useReviewPrompts } from './PromptSelector.tsx';
-import type { AvailableProvider, Rpc } from './types.ts';
+import type { Rpc } from './types.ts';
 
 type DetailTab = 'findings' | 'models' | 'diff';
 
@@ -95,17 +96,18 @@ export function DiffFiles({ files }: { files: ChangedFile[] }) {
 }
 
 export function ModelPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun(models: ModelChoice[]): void; onClose(): void }) {
-  const [providers, setProviders] = useState<AvailableProvider[] | null>(null);
+  const { providers, error, refreshing, refresh } = useAvailableModels(props.rpc);
   const [chosen, setChosen] = useState<ModelChoice[]>(props.defaults);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    props.rpc
-      .call('availableModels')
-      .then((value) => setProviders(value as AvailableProvider[]))
-      .catch((cause) => setError(errorText(cause)));
-  }, [props.rpc]);
+
   return (
     <div className="cn-banner" role="dialog" aria-label="Choose review models">
+      <div className="cn-inline">
+        <strong>Choose review models</strong>
+        <span className="cn-spacer" />
+        <button type="button" className="cn-btn cn-small" disabled={refreshing} onClick={refresh}>
+          {refreshing ? 'Refreshing…' : 'Refresh models'}
+        </button>
+      </div>
       {error ? <p className="cn-banner-error">{error}</p> : null}
       {!providers ? (
         <p className="cn-muted">Loading models…</p>
@@ -129,7 +131,7 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
   const { rpc, prId } = props;
   const [detail, setDetail] = useState<PrDetailData | null>(null);
   const [tab, setTab] = useState<DetailTab>('findings');
-  const [filters, setFilters] = useState<FindingFilters>({ severity: 'all', category: 'all' });
+  const [filters, setFilters] = useState<FindingFilters>({ severity: 'all', category: 'all', models: [] });
   const [editingFinding, setEditingFinding] = useState(false);
   const [event, setEvent] = useState<ReviewEvent>('COMMENT');
   const [message, setMessage] = useState('');
@@ -199,13 +201,14 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
   useRealtime('codewink:changed', load);
 
   const reviewId = detail?.review?.id ?? null;
-  useEffect(() => {
-    setFilters({ severity: 'all', category: 'all' });
+  // Reset review-scoped filters/selection before the new results can receive user input.
+  useLayoutEffect(() => {
+    setFilters({ severity: 'all', category: 'all', models: [] });
     setEditingFinding(false);
     setFindingSelectionCustomized(false);
   }, [prId, reviewId]);
   const postableFindings = detail?.findings.filter((finding) => selectedFindingIds.has(finding.id) && !finding.dismissed && matchesFinding(finding, filters)) ?? [];
-  const selectedFindings = detail?.findings.filter((finding) => selectedFindingIds.has(finding.id) && !finding.dismissed) ?? [];
+  const selectedFindings = postableFindings;
 
   const now = useNow(isActive(detail?.review?.status) || (detail?.runs.some((run) => isActive(run.status)) ?? false));
 
@@ -231,14 +234,15 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
   const canPost = review?.status === 'completed' && (postableFindings.length > 0 || message.trim().length > 0 || event === 'APPROVE');
 
   const activeFindings = findings.filter((f) => !f.dismissed);
-  const isAllActive =
-    activeFindings.length > 0 &&
-    selectedFindingIds.size >= activeFindings.length &&
-    activeFindings.every((f) => selectedFindingIds.has(f.id));
+  const isFiltered = filters.severity !== 'all' || filters.category !== 'all' || Boolean(filters.models?.length);
+  const isAllActive = activeFindings.length > 0 && selectedFindings.length === activeFindings.length;
   const targetedFindingIds =
-    findingSelectionCustomized && !isAllActive && selectedFindings.length > 0 && selectedFindings.length < activeFindings.length
+    (findingSelectionCustomized || isFiltered) && !isAllActive && selectedFindings.length > 0 && selectedFindings.length < activeFindings.length
       ? selectedFindings.map((f) => f.id)
       : undefined;
+  // A filtered/customized selection that matches nothing must not fall through to an
+  // unrestricted Deep Review: omitted findingIds means "all active findings" on the server.
+  const scopedSelectionEmpty = (findingSelectionCustomized || isFiltered) && activeFindings.length > 0 && selectedFindings.length === 0;
 
   const startReview = (models?: ModelChoice[], rerun = false) =>
     act('review', async ({ prId: startedPrId, isCurrent }) => {
@@ -299,6 +303,7 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
 
   const deepReview = () =>
     act('deep', async () => {
+      if (scopedSelectionEmpty) return;
       const result = (await rpc.call('deepReview', { prId: pr.id, findingIds: targetedFindingIds })) as { threadId: string; priority: number; model: ModelChoice; usedFallback: boolean };
       if (navigate?.toThread) navigate.toThread(result.threadId);
       if (result.usedFallback) {
@@ -477,7 +482,13 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
             </button>
           </>
         )}
-        <button type="button" className="cn-btn" disabled={busy !== null} onClick={() => void deepReview()}>
+        <button
+          type="button"
+          className="cn-btn"
+          disabled={busy !== null || scopedSelectionEmpty}
+          title={scopedSelectionEmpty ? 'Select at least one finding that matches the current filter.' : undefined}
+          onClick={() => void deepReview()}
+        >
           {targetedFindingIds && targetedFindingIds.length > 0
             ? `Deep Review (${targetedFindingIds.length} selected)`
             : 'Deep Review in thread'}

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 're
 import { useRealtime, useRpc } from '@zana-ai/zcc-plugin-sdk/app';
 import type { ModelChoice } from '../server/types.ts';
 import { errorText } from './format.ts';
+import { useAvailableModels } from './useAvailableModels.ts';
 import { ModelTab } from './ModelTab.tsx';
 import { ProfileTab } from './ProfileTab.tsx';
 import { ReposTab } from './ReposTab.tsx';
-import type { AvailableProvider, ConfigSnapshot, Rpc } from './types.ts';
+import type { ConfigSnapshot, Rpc } from './types.ts';
 
 export type SettingsTab = 'profile' | 'repos' | 'models';
 
@@ -21,12 +22,9 @@ const panelId = (tab: SettingsTab) => `cn-settings-panel-${tab}`;
 export function SettingsView({ rpc, initialTab = 'profile', initialModels }: { rpc: Rpc; initialTab?: SettingsTab; initialModels?: ModelChoice[] }) {
   const [config, setConfig] = useState<ConfigSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [providers, setProviders] = useState<AvailableProvider[] | null>(null);
-  const [providersError, setProvidersError] = useState<string | null>(null);
-  const [refreshingProviders, setRefreshingProviders] = useState(false);
+  const { providers, error: providersError, refreshing: refreshingProviders, refresh: refreshProviders } = useAvailableModels(rpc);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const tabRefs = useRef(new Map<SettingsTab, HTMLButtonElement>());
-  const providersSeq = useRef(0);
 
   const loadConfig = useCallback(() => {
     rpc
@@ -38,32 +36,7 @@ export function SettingsView({ rpc, initialTab = 'profile', initialModels }: { r
       .catch((cause) => setError(errorText(cause)));
   }, [rpc]);
 
-  const loadProviders = useCallback((refresh = false) => {
-    const seq = ++providersSeq.current;
-    setRefreshingProviders(refresh);
-    setProvidersError(null);
-    (refresh ? rpc.call('availableModels', { refresh: true }) : rpc.call('availableModels'))
-      .then((value) => {
-        if (providersSeq.current !== seq) return;
-        setProviders(value as AvailableProvider[]);
-        setProvidersError(null);
-      })
-      .catch((cause) => {
-        if (providersSeq.current !== seq) return;
-        setProvidersError(errorText(cause));
-      })
-      .finally(() => {
-        if (providersSeq.current === seq) setRefreshingProviders(false);
-      });
-  }, [rpc]);
-
   useEffect(loadConfig, [loadConfig]);
-  useEffect(() => {
-    loadProviders(false);
-    return () => {
-      providersSeq.current++;
-    };
-  }, [loadProviders]);
   useRealtime('codewink:changed', loadConfig);
 
   const focusTab = (next: SettingsTab) => {
@@ -123,7 +96,7 @@ export function SettingsView({ rpc, initialTab = 'profile', initialModels }: { r
           providers={providers}
           providersError={providersError}
           refreshingProviders={refreshingProviders}
-          onRefreshProviders={() => loadProviders(true)}
+          onRefreshProviders={refreshProviders}
         />
       </div>
     </div>

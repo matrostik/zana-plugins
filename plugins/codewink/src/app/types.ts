@@ -48,6 +48,7 @@ export interface ConfigSnapshot {
   maxInstructionsChars: number;
   limits: Record<NumericSetting, { min: number; max: number }>;
   workspaceModes: Array<CodewinkSettings['workspaceMode']>;
+  reviewThreadModes?: Array<CodewinkSettings['reviewThreadMode']>;
   projects: Array<{ id: string; name: string }>;
 }
 

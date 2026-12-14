@@ -13,10 +13,10 @@ import { DEFAULT_REVIEW_INSTRUCTIONS, getDeepReviewPrompt, getSystemPrompt, MAX_
 import { createThreadWaiter, FULL_ACCESS_PERMISSION_MODE, pickReviewPermissionMode, spawnVisibleWithPriorityFallback, type ThreadEvent, type ThreadsApi } from './src/server/review/runner.ts';
 import { fetchPullRequestHead } from './src/server/review/workspace.ts';
 import { CHANGED_EVENT, createReviewService, parsePromptSelection, resolveRerunSnapshot, type ReviewConfig } from './src/server/review/service.ts';
-import { createSettingsStore, SETTING_LIMITS, WORKSPACE_MODES } from './src/server/settings.ts';
+import { createSettingsStore, REVIEW_THREAD_MODES, SETTING_LIMITS, WORKSPACE_MODES } from './src/server/settings.ts';
 import { createSyncService } from './src/server/sync.ts';
 import { FIX_PERMISSION_MODES, type FixProvider, type ModelChoice, type PrBucket, type ReviewEvent, type ReviewRow } from './src/server/types.ts';
-import { createProviderCatalogLoader } from './src/server/models-catalog.ts';
+import { createProviderCatalogLoader, type CachedProviderCatalog } from './src/server/models-catalog.ts';
 import { asRecord, asString, asStringArray, errorMessage, sleep } from './src/server/util.ts';
 import { getLocalDetail, getPrDetail, listPullRequests } from './src/server/views.ts';
 
@@ -29,6 +29,8 @@ export interface CodewinkPluginDeps {
 }
 
 const MODELS_KEY = 'reviewModels';
+const PROVIDER_CATALOG_KEY = 'providerCatalogCache';
+const MODELS_CATALOG_EVENT = 'codewink:models';
 const SYNC_TICK_CRON = '* * * * *';
 const LOCAL_SWEEP_CRON = '17 3 * * *';
 const FIX_RECONCILE_THROTTLE_MS = 15_000;
@@ -84,14 +86,20 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
   const projects = createProjectMatcher({ listProjects: () => zcc.sdk.projects.list(), run, now });
   const threads = zcc.sdk.threads as unknown as ThreadsApi;
   const waiter = createThreadWaiter(threads, { pollMs: deps.pollMs });
+  const publish = (event: string, payload: unknown) => zcc.realtime.publish(event, payload);
 
   const providerCatalog = createProviderCatalogLoader({
     listProviders: () => zcc.sdk.providers.list(),
     loadProviderModels: (providerId) => zcc.sdk.providers.models({ providerId }),
+    storage: {
+      get: () => zcc.storage.kv.get<CachedProviderCatalog[]>(PROVIDER_CATALOG_KEY),
+      set: (entries) => zcc.storage.kv.set(PROVIDER_CATALOG_KEY, entries)
+    },
+    onUpdated: () => publish(MODELS_CATALOG_EVENT, { updated: true }),
+    warn: (message) => zcc.log.warn(message),
     now
   });
 
-  const publish = (event: string, payload: unknown) => zcc.realtime.publish(event, payload);
   const sync = createSyncService({ store, github, tokens, hosts: configuredHosts, now });
   const poster = createPoster({ store, github });
 
@@ -107,6 +115,7 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
       maxConcurrent: values.maxConcurrentReviews,
       timeoutMs: values.reviewTimeoutMinutes * 60_000,
       archiveThreads: values.archiveReviewThreads,
+      reviewThreadMode: values.reviewThreadMode,
       showReviewsOnAgentsBoard: values.showReviewsOnAgentsBoard
     };
   };
@@ -666,6 +675,7 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
       maxInstructionsChars: MAX_CUSTOM_INSTRUCTIONS_CHARS,
       limits: SETTING_LIMITS,
       workspaceModes: WORKSPACE_MODES,
+      reviewThreadModes: REVIEW_THREAD_MODES,
       projects: projectList.map((project) => ({ id: project.id, name: project.name }))
     };
   });
@@ -676,14 +686,30 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
     return next;
   });
 
-  zcc.rpc.method('availableModels', (args) => availableModels({ refresh: asRecord(args).refresh === true }));
+  zcc.rpc.method('availableModels', (args) => {
+    const record = asRecord(args);
+    const providerIds = asStringArray(record, 'providerIds');
+    return availableModels({
+      refresh: record.refresh === true,
+      ...(providerIds.length > 0 ? { providerIds } : {})
+    });
+  });
   zcc.rpc.method('availableFixModels', (args) => {
     const record = asRecord(args);
-    return availableFixModels(asString(record, 'providerId') || undefined, { refresh: record.refresh === true });
+    const providerIds = asStringArray(record, 'providerIds');
+    return availableFixModels(asString(record, 'providerId') || undefined, {
+      refresh: record.refresh === true,
+      ...(providerIds.length > 0 ? { providerIds } : {})
+    });
   });
 
-  async function availableFixModels(providerId?: string, options: { refresh?: boolean } = {}): Promise<FixProvider[]> {
-    const entries = (await providerCatalog.load(options)).filter((entry) => !providerId || entry.providerId === providerId);
+  async function availableFixModels(providerId?: string, options: { refresh?: boolean; providerIds?: string[] } = {}): Promise<FixProvider[]> {
+    const requestedIds = providerId ? [providerId] : options.providerIds?.length ? options.providerIds : undefined;
+    const entries = (await providerCatalog.load({
+      refresh: options.refresh,
+      providerIds: requestedIds,
+      staleWhileRevalidate: options.refresh !== true
+    })).filter((entry) => !providerId || entry.providerId === providerId);
     return entries.map((entry) => {
       const permissionModes = entry.permissionModes.filter((mode) => FIX_PERMISSION_MODES.some((allowed) => allowed === mode));
       if (!permissionModes.length) {
@@ -699,8 +725,12 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
     });
   }
 
-  async function availableModels(options: { refresh?: boolean } = {}): Promise<AvailableProvider[]> {
-    const entries = await providerCatalog.load(options);
+  async function availableModels(options: { refresh?: boolean; providerIds?: string[] } = {}): Promise<AvailableProvider[]> {
+    const entries = await providerCatalog.load({
+      refresh: options.refresh,
+      providerIds: options.providerIds,
+      staleWhileRevalidate: options.refresh !== true
+    });
     return entries.map((entry) => {
       if (!pickReviewPermissionMode(entry.permissionModes)) {
         return {

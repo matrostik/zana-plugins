@@ -6,7 +6,7 @@ import type { ChangedFile, FixAgentChoice, LocalFixRunRow, LocalScope, ModelChoi
 import { FixAgentPicker } from './FixAgentPicker.tsx';
 import type { LocalDetail as LocalDetailData, LocalHistoryItem, LocalSnapshotView } from '../server/views.ts';
 import { copyTextToClipboard, errorText, formatDuration, formatLocalFindingsPrompt, relativeTime, scoreTone, skipReasonText } from './format.ts';
-import { FindingsView, type FindingFilters } from './FindingsView.tsx';
+import { FindingsView, matchesFinding, type FindingFilters } from './FindingsView.tsx';
 import { DiffFiles, isActive, ModelPicker, ScoreChip, useNow } from './PrDetail.tsx';
 import { Segmented, type SegmentedOption } from './Segmented.tsx';
 import { PromptSelector, useReviewPrompts } from './PromptSelector.tsx';
@@ -211,7 +211,7 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
   const [selectedCommits, setSelectedCommits] = useState<Set<string>>(new Set());
 
   const [tab, setTab] = useState<DetailTab>('findings');
-  const [filters, setFilters] = useState<FindingFilters>({ severity: 'all', category: 'all' });
+  const [filters, setFilters] = useState<FindingFilters>({ severity: 'all', category: 'all', models: [] });
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingFinding, setEditingFinding] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -391,7 +391,7 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
 
   // Reset review-scoped actions before the new results can receive user input.
   useLayoutEffect(() => {
-    setFilters({ severity: 'all', category: 'all' });
+    setFilters({ severity: 'all', category: 'all', models: [] });
     setEditingFinding(false);
     setConfirmFix(null);
     setFixSelection(null);
@@ -503,7 +503,7 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
 
   const { review, runs, findings } = detail;
   const activeFindings = findings.filter((finding) => !finding.dismissed);
-  const selectedFindings = activeFindings.filter((finding) => selectedIds.has(finding.id));
+  const selectedFindings = activeFindings.filter((finding) => selectedIds.has(finding.id) && matchesFinding(finding, filters));
   const allSelected = selectedFindings.length === activeFindings.length;
   const targetedIds = !allSelected && selectedFindings.length > 0 ? selectedFindings.map((finding) => finding.id) : [];
   const nothingSelected = activeFindings.length > 0 && selectedFindings.length === 0;

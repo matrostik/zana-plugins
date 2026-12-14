@@ -42,7 +42,8 @@ function snapshot(overrides: Partial<ConfigSnapshot['settings']> = {}): ConfigSn
       workspaceMode: 'worktree',
       fallbackProjectId: null,
       archiveReviewThreads: true,
-      showReviewsOnAgentsBoard: true,
+      reviewThreadMode: 'none',
+      showReviewsOnAgentsBoard: false,
       autoSyncEnabled: true,
       ...overrides
     },
@@ -51,6 +52,7 @@ function snapshot(overrides: Partial<ConfigSnapshot['settings']> = {}): ConfigSn
     maxInstructionsChars: 50,
     limits: { syncIntervalMinutes: { min: 1, max: 120 }, maxConcurrentReviews: { min: 1, max: 6 }, reviewTimeoutMinutes: { min: 3, max: 90 } },
     workspaceModes: ['worktree', 'project', 'diff-only'],
+    reviewThreadModes: ['none', 'reuse', 'new'],
     projects: [{ id: 'home', name: 'Home' }]
   };
 }
@@ -262,9 +264,15 @@ describe('AI Model tab', () => {
 
     fireEvent.change(screen.getByLabelText('Review workspace'), { target: { value: 'diff-only' } });
     fireEvent.change(screen.getByLabelText('Fallback project for review threads'), { target: { value: 'home' } });
+    fireEvent.change(screen.getByLabelText('Review threads on Agents board'), { target: { value: 'reuse' } });
     fireEvent.click(screen.getByLabelText('Archive hidden review threads when done'));
     await waitFor(() =>
-      expect(settingsCalls()).toEqual([{ workspaceMode: 'diff-only' }, { fallbackProjectId: 'home' }, { archiveReviewThreads: false }])
+      expect(settingsCalls()).toEqual([
+        { workspaceMode: 'diff-only' },
+        { fallbackProjectId: 'home' },
+        { reviewThreadMode: 'reuse' },
+        { archiveReviewThreads: false }
+      ])
     );
   });
 });

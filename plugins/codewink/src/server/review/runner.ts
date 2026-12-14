@@ -18,7 +18,7 @@ export interface ThreadsApi {
     visibility?: 'visible' | 'hidden';
     environment?: SpawnEnvironment;
   }): Promise<{ id: string }>;
-  get(args: { threadId: string }): Promise<{ status: string } | null>;
+  get(args: { threadId: string }): Promise<{ status: string; archivedAt?: number | null; archived?: boolean } | null>;
   output(args: { threadId: string }): Promise<{ output: string }>;
   send(args: { threadId: string; prompt: string }): Promise<{ id: string }>;
   stop(args: { threadId: string }): Promise<{ ok: true }>;

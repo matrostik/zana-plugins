@@ -1,7 +1,10 @@
 import { DEFAULT_HOST, normalizeHost } from './github/refs.ts';
 import { DEFAULT_REVIEW_INSTRUCTIONS, MAX_CUSTOM_INSTRUCTIONS_CHARS } from './review/prompts.ts';
 import type { WorkspaceMode } from './review/service.ts';
+import { REVIEW_THREAD_MODES, type ReviewThreadMode } from './types.ts';
 import { asOptionalNumber, asRecord } from './util.ts';
+
+export { REVIEW_THREAD_MODES, type ReviewThreadMode };
 
 export interface CodewinkSettings {
   customInstructions: string;
@@ -16,6 +19,8 @@ export interface CodewinkSettings {
   workspaceMode: WorkspaceMode;
   fallbackProjectId: string | null;
   archiveReviewThreads: boolean;
+  reviewThreadMode: ReviewThreadMode;
+  /** Derived mirror of `reviewThreadMode !== 'none'` kept for backward compatibility. */
   showReviewsOnAgentsBoard: boolean;
 }
 
@@ -52,7 +57,8 @@ export const DEFAULT_SETTINGS: CodewinkSettings = {
   workspaceMode: 'worktree',
   fallbackProjectId: null,
   archiveReviewThreads: true,
-  showReviewsOnAgentsBoard: true
+  reviewThreadMode: 'none',
+  showReviewsOnAgentsBoard: false
 };
 
 function clampInteger(value: number, limits: { min: number; max: number }): number {
@@ -123,7 +129,13 @@ export function applySettingsPatch(base: CodewinkSettings, patch: unknown): Code
     next.fallbackProjectId = typeof record.fallbackProjectId === 'string' && record.fallbackProjectId.trim() ? record.fallbackProjectId.trim() : null;
   }
   if (typeof record.archiveReviewThreads === 'boolean') next.archiveReviewThreads = record.archiveReviewThreads;
-  if (typeof record.showReviewsOnAgentsBoard === 'boolean') next.showReviewsOnAgentsBoard = record.showReviewsOnAgentsBoard;
+  if (typeof record.reviewThreadMode === 'string' && REVIEW_THREAD_MODES.includes(record.reviewThreadMode as ReviewThreadMode)) {
+    next.reviewThreadMode = record.reviewThreadMode as ReviewThreadMode;
+    next.showReviewsOnAgentsBoard = next.reviewThreadMode !== 'none';
+  } else if (typeof record.showReviewsOnAgentsBoard === 'boolean') {
+    next.showReviewsOnAgentsBoard = record.showReviewsOnAgentsBoard;
+    next.reviewThreadMode = record.showReviewsOnAgentsBoard ? (base.reviewThreadMode === 'reuse' ? 'reuse' : 'new') : 'none';
+  }
   return next;
 }
 
@@ -138,6 +150,10 @@ export function settingsFromHostValues(values: HostSettingValues): CodewinkSetti
     }
   }
   const legacyInstructions = String(values.customInstructions ?? '').trim().slice(0, MAX_CUSTOM_INSTRUCTIONS_CHARS);
+  // Intentional default change: legacy host settings read a missing value as enabled, but migration also
+  // runs for fresh installs, so only an explicit legacy `true` keeps visible threads. Users whose settings
+  // already migrated keep their stored boolean (see applySettingsPatch). Called out in the PR/release notes.
+  const reviewThreadMode: ReviewThreadMode = values.showReviewsOnAgentsBoard === true ? 'new' : 'none';
   return applySettingsPatch(DEFAULT_SETTINGS, {
     customInstructions: legacyInstructions || DEFAULT_REVIEW_INSTRUCTIONS,
     githubHosts: [...new Set(hosts)],
@@ -148,7 +164,7 @@ export function settingsFromHostValues(values: HostSettingValues): CodewinkSetti
     workspaceMode: values.workspaceMode,
     fallbackProjectId: values.fallbackProject,
     archiveReviewThreads: values.archiveReviewThreads !== false,
-    showReviewsOnAgentsBoard: values.showReviewsOnAgentsBoard !== false
+    reviewThreadMode
   });
 }
 
