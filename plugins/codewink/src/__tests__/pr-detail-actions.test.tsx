@@ -263,6 +263,14 @@ describe('PrDetail review actions', () => {
     expect(stop.getAttribute('title')).toBe('No model has finished yet, so stopping this one cancels the review');
   });
 
+  it('warns that stopping the last running model ends the review as failed after another model failed', async () => {
+    const data = detail('running');
+    data.runs = [{ ...data.runs[0], status: 'failed', error: 'boom' }, { ...data.runs[1] }];
+    renderDetail(makeRpc(data));
+    const stop = await screen.findByRole('button', { name: 'Stop cursor/b' });
+    expect(stop.getAttribute('title')).toBe('No model has finished and another one failed, so stopping this one ends the review as failed');
+  });
+
   it('closes an error banner', async () => {
     const call = makeRpc(detail('running'), { stopReviewModel: () => { throw new Error('stop failed'); } });
     renderDetail(call);
@@ -814,6 +822,17 @@ describe('PrDetail models and diff tabs', () => {
     expect(deep.disabled).toBe(true);
     fireEvent.click(deep);
     expect(call).not.toHaveBeenCalledWith('deepReview', expect.anything());
+  });
+
+  it('does not claim to be loading in ModelPicker after a failed catalog error is dismissed', async () => {
+    const call = makeRpc(detail('completed'), { availableModels: () => { throw new Error('catalog down'); } });
+    renderDetail(call);
+    fireEvent.click(await screen.findByRole('button', { name: 'Models…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Choose review models' });
+    expect(await within(dialog).findByText('catalog down')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Dismiss message' }));
+    expect(within(dialog).queryByText('Loading models…')).toBeNull();
+    expect(within(dialog).getByText('Models are not loaded. Use Refresh models to try again.')).toBeTruthy();
   });
 
   it('supports manual Refresh models inside ModelPicker', async () => {

@@ -77,7 +77,7 @@ function ConfigPending({ error, onRetry }: { error: string | null; onRetry(): vo
 export function SettingsView({ rpc, initialTab = 'profile', initialModels }: { rpc: Rpc; initialTab?: SettingsTab; initialModels?: ModelChoice[] }) {
   const data = useSettingsData(rpc, initialModels);
   const { config, error } = data;
-  const { providers, error: providersError, refreshing: refreshingProviders, refresh: refreshProviders, clearError: clearProvidersError } = useAvailableModels(rpc);
+  const { providers, error: providersError, loading: loadingProviders, refreshing: refreshingProviders, refresh: refreshProviders, clearError: clearProvidersError } = useAvailableModels(rpc);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const pending = <ConfigPending error={error} onRetry={data.retry} />;
 
@@ -97,11 +97,14 @@ export function SettingsView({ rpc, initialTab = 'profile', initialModels }: { r
           config={config}
           configPending={!config && tab === 'models' ? pending : null}
           models={data.models}
+          modelsError={data.modelsError}
+          onRetryModels={data.retryModels}
           onModelsSaved={data.onModelsSaved}
           onChanged={data.loadConfig}
           providers={providers}
           providersError={providersError}
           onClearProvidersError={clearProvidersError}
+          loadingProviders={loadingProviders}
           refreshingProviders={refreshingProviders}
           onRefreshProviders={refreshProviders}
         />

@@ -520,6 +520,8 @@ class ProviderCatalogRuntime {
    */
   private async loadProgressive(providerIds?: readonly string[]): Promise<CachedProviderCatalog[]> {
     const token = this.token();
+    // The first-paint budget covers the whole request, provider discovery included.
+    const deadline = Date.now() + this.firstPaintMs;
     const { list: available } = await this.fetchProviderList(false);
     const wanted = providerIds ? available.filter((provider) => providerIds.includes(provider.id)) : available;
     // In-flight fetches (such as the startup warm-up) still count as cold: waiting briefly for them
@@ -527,9 +529,9 @@ class ProviderCatalogRuntime {
     const coldStart = wanted.every((provider) => !this.entryCache.has(provider.id));
     if (coldStart) {
       const all = Promise.all(wanted.map((provider) => this.loadSingleProvider(provider, token, false)));
-      if (await this.settlesWithin(all, this.firstPaintMs)) {
+      if (await this.settlesWithin(all, Math.max(0, deadline - Date.now()))) {
         const entries = await all;
-        if (this.isCurrent(token)) await this.persist();
+        if (this.isCurrent(token)) void this.persist(); // Errors are logged by persist().
         return entries;
       }
     }

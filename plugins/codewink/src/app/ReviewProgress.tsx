@@ -13,18 +13,23 @@ function isRunActive(status: string): boolean {
   return status === 'queued' || status === 'running';
 }
 
-/** Tooltip for a Stop button; stopping the last running model either finalizes or cancels the review. */
-function stopHint(isLastActive: boolean, hasResults: boolean): string {
-  if (!isLastActive) return 'Stop this model; the others keep running';
-  return hasResults ? 'Stopping the last running model ends the review with the results so far' : 'No model has finished yet, so stopping this one cancels the review';
+/** How the review ends if the last running model is stopped; mirrors the outcome rules in service.ts. */
+type LastStopOutcome = 'results' | 'failed' | 'cancelled';
+
+/** Tooltip for a Stop button. */
+function stopHint(lastStop: LastStopOutcome | null): string {
+  if (lastStop === null) return 'Stop this model; the others keep running';
+  if (lastStop === 'results') return 'Stopping the last running model ends the review with the results so far';
+  if (lastStop === 'failed') return 'No model has finished and another one failed, so stopping this one ends the review as failed';
+  return 'No model has finished yet, so stopping this one cancels the review';
 }
 
-function ModelProgressRow({ run, now, disabled, isLastActive, hasResults, onStop }: {
+function ModelProgressRow({ run, now, disabled, lastStop, onStop }: {
   run: ReviewRunRow;
   now: number;
   disabled: boolean;
-  isLastActive: boolean;
-  hasResults: boolean;
+  /** Set when this is the only running model: what stopping it does to the review. */
+  lastStop: LastStopOutcome | null;
   onStop(): void;
 }) {
   const label = `${run.providerId}/${run.model}`;
@@ -40,7 +45,7 @@ function ModelProgressRow({ run, now, disabled, isLastActive, hasResults, onStop
           type="button"
           className="cn-btn cn-small"
           aria-label={`Stop ${label}`}
-          title={stopHint(isLastActive, hasResults)}
+          title={stopHint(lastStop)}
           disabled={disabled}
           onClick={onStop}
         >
@@ -66,6 +71,9 @@ export function ReviewProgress({ status, runs, elapsed, now, disabled, onStopMod
 }) {
   const done = runs.filter((run) => run.status === 'completed').length;
   const activeCount = runs.filter((run) => isRunActive(run.status)).length;
+  const lastStop: LastStopOutcome | null = activeCount !== 1
+    ? null
+    : done > 0 ? 'results' : runs.some((run) => run.status === 'failed') ? 'failed' : 'cancelled';
   return (
     <div className="cn-banner cn-review-progress" role="status" aria-busy="true">
       <div className="cn-inline">
@@ -77,7 +85,7 @@ export function ReviewProgress({ status, runs, elapsed, now, disabled, onStopMod
       {runs.length > 0 ? (
         <ul className="cn-run-progress" aria-label="Model progress">
           {runs.map((run) => (
-            <ModelProgressRow key={run.id} run={run} now={now} disabled={disabled} isLastActive={activeCount === 1} hasResults={done > 0} onStop={() => onStopModel(run)} />
+            <ModelProgressRow key={run.id} run={run} now={now} disabled={disabled} lastStop={lastStop} onStop={() => onStopModel(run)} />
           ))}
         </ul>
       ) : null}

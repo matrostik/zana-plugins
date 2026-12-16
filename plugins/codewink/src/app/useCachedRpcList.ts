@@ -25,7 +25,8 @@ export function useCachedRpcList<T>({ rpc, method, args, readCache, writeCache, 
   const [items, setItems] = useState<T[] | null>(readCache);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [loading, setLoading] = useState(false);
+  // Pending from the first render when nothing is cached, so no 'not loaded' state flashes first.
+  const [loading, setLoading] = useState(() => readCache() === null);
   const seqRef = useRef(0);
   const refreshInFlightRef = useRef(false);
   // Callbacks and args live in refs so unmemoized callers do not restart loading every render;

@@ -4,13 +4,44 @@ import type { ModelChoice } from '../server/types.ts';
 import { errorText } from './format.ts';
 import type { ConfigSnapshot, Rpc } from './types.ts';
 
+type SaveVersion = { readonly current: number };
+
+/**
+ * Reads the saved review models through the quick `reviewModels` call, independently of the
+ * GitHub-backed `config`, so the AI Model editor can open (and retry) while GitHub is slow or down.
+ * `onLoaded` gets the list only if no save happened while the request was in flight.
+ */
+function useReviewModelsRead(rpc: Rpc, skip: boolean, saveVersion: SaveVersion, onLoaded: (models: ModelChoice[]) => void) {
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (skip) return;
+    const startedAtVersion = saveVersion.current;
+    let cancelled = false;
+    setError(null);
+    rpc
+      .call('reviewModels')
+      .then((value) => {
+        if (cancelled || startedAtVersion !== saveVersion.current) return;
+        if (!Array.isArray(value)) throw new Error('Saved models could not be read');
+        onLoaded(value as ModelChoice[]);
+      })
+      .catch((cause) => {
+        if (!cancelled) setError(errorText(cause));
+      });
+    return () => { cancelled = true; };
+  }, [rpc, skip, saveVersion, onLoaded, attempt]);
+
+  return { error: skip ? null : error, retry: () => setAttempt((value) => value + 1) };
+}
+
 /**
  * Loads the settings page data.
  *
- * The full `config` waits on GitHub lookups, so the saved review models are also read on their
- * own through the quick `reviewModels` call. `models` is the single authoritative list: a save
- * updates it from the `setModels` response, and a `config` response whose request started before
- * that save is not allowed to overwrite it with the older list.
+ * `models` is the single authoritative list. A save updates it from the `setModels` response, and
+ * a `config` or `reviewModels` response whose request started before that save cannot overwrite
+ * it with the older list.
  */
 export function useSettingsData(rpc: Rpc, initialModels?: ModelChoice[]) {
   const [config, setConfig] = useState<ConfigSnapshot | null>(null);
@@ -34,19 +65,8 @@ export function useSettingsData(rpc: Rpc, initialModels?: ModelChoice[]) {
   useEffect(loadConfig, [loadConfig]);
   useRealtime('codewink:changed', loadConfig);
 
-  useEffect(() => {
-    if (initialModels !== undefined) return;
-    const startedAtVersion = saveVersion.current;
-    let cancelled = false;
-    rpc
-      .call('reviewModels')
-      .then((value) => {
-        if (cancelled || !Array.isArray(value) || startedAtVersion !== saveVersion.current) return;
-        setFetchedModels((current) => current ?? (value as ModelChoice[]));
-      })
-      .catch(() => { /* The config load reports errors; the models then come from it. */ });
-    return () => { cancelled = true; };
-  }, [rpc, initialModels]);
+  const onModelsRead = useCallback((models: ModelChoice[]) => setFetchedModels((current) => current ?? models), []);
+  const modelsRead = useReviewModelsRead(rpc, initialModels !== undefined || fetchedModels !== undefined, saveVersion, onModelsRead);
 
   const onModelsSaved = useCallback((saved: ModelChoice[]) => {
     saveVersion.current++;
@@ -66,6 +86,8 @@ export function useSettingsData(rpc: Rpc, initialModels?: ModelChoice[]) {
     loadConfig,
     // Saved or freshly loaded models win; initialModels only covers the time before the first load.
     models: fetchedModels ?? initialModels,
+    modelsError: modelsRead.error,
+    retryModels: modelsRead.retry,
     onModelsSaved
   };
 }

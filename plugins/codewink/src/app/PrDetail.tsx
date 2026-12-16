@@ -9,6 +9,7 @@ import { ModelPriorityPicker } from './ModelSearchPicker.tsx';
 import { PromptSelector, useReviewPrompts } from './PromptSelector.tsx';
 import type { Rpc } from './types.ts';
 import { Banner } from './Banner.tsx';
+import { CatalogPending } from './CatalogPending.tsx';
 import { ReviewProgress } from './ReviewProgress.tsx';
 
 type DetailTab = 'findings' | 'models' | 'diff';
@@ -98,7 +99,7 @@ export function DiffFiles({ files }: { files: ChangedFile[] }) {
 }
 
 export function ModelPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun(models: ModelChoice[]): void; onClose(): void }) {
-  const { providers, error, refreshing, refresh, clearError } = useAvailableModels(props.rpc);
+  const { providers, error, loading, refreshing, refresh, clearError } = useAvailableModels(props.rpc);
   const [chosen, setChosen] = useState<ModelChoice[]>(props.defaults);
 
   return (
@@ -112,7 +113,7 @@ export function ModelPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun(mo
       </div>
       {error ? <Banner tone="error" role="alert" onDismiss={clearError}>{error}</Banner> : null}
       {!providers ? (
-        <p className="cn-muted">Loading models…</p>
+        error ? null : <CatalogPending loading={loading} />
       ) : (
         <ModelPriorityPicker value={chosen} providers={providers} onChange={setChosen} />
       )}

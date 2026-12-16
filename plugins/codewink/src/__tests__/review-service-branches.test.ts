@@ -401,6 +401,38 @@ describe('runModelInThread', () => {
     expect(threads.archive).toHaveBeenCalledWith({ threadId: 'late-thread' });
   });
 
+  it('does not archive a late-spawned thread when review threads are kept', async () => {
+    const { threads } = createFakeThreads();
+    let finishSpawn!: (value: { id: string }) => void;
+    threads.spawn.mockImplementation(() => new Promise((resolve) => { finishSpawn = resolve; }));
+    const { waiter } = createScriptedWaiter(['{"ok":1}']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal, archiveWhenDone: false }));
+    await until(() => threads.spawn.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+    finishSpawn({ id: 'late-thread' });
+    await until(() => threads.stop.mock.calls.length === 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(threads.stop).toHaveBeenCalledWith({ threadId: 'late-thread' });
+    expect(threads.archive).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation without waiting for stalled stop and archive calls', async () => {
+    const { threads } = createFakeThreads();
+    threads.send.mockImplementation(() => new Promise(() => {}));
+    threads.stop.mockImplementation(() => new Promise(() => {}));
+    threads.archive.mockImplementation(() => new Promise(() => {}));
+    const { waiter } = createScriptedWaiter(['not json']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal, validate: () => ({ ok: false, problem: 'bad' }) }));
+    await until(() => threads.send.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+  });
+
   it('returns as soon as the run is stopped while the repair send is pending', async () => {
     const { threads } = createFakeThreads();
     threads.send.mockImplementation(() => new Promise(() => {}));

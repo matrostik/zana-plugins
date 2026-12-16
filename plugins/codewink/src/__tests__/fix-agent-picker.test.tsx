@@ -165,6 +165,13 @@ describe('FixAgentPicker', () => {
     expect((screen.getByRole('button', { name: 'Refresh models' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('shows Loading models on the first render instead of a not-loaded message', () => {
+    const call = vi.fn(() => new Promise(() => {}));
+    render(<FixAgentPicker rpc={{ call }} defaults={[]} onRun={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByText('Loading models…')).toBeTruthy();
+    expect(screen.queryByText(/Models are not loaded/)).toBeNull();
+  });
+
   it('preserves reasoningLevel from configured defaults and supports manual Refresh models', async () => {
     const view = mount(providers, vi.fn(async () => {}), [{ providerId: 'codex', model: 'a', reasoningLevel: 'high' }]);
     await screen.findByLabelText('Mode');

@@ -558,6 +558,39 @@ describe('createProviderCatalogLoader', () => {
     loader.dispose();
   });
 
+  it('counts provider discovery and storage against the first-paint budget', async () => {
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return [{ id: 'medium', available: true, displayName: 'Medium' }];
+      },
+      loadProviderModels: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        return { models: [{ id: 'm', model: 'M', supportedReasoningEfforts: [] }] };
+      },
+      storage: { get: async () => undefined, set: () => new Promise(() => {}) },
+      firstPaintMs: 200,
+      updateBatchMs: 1
+    });
+
+    const startedAt = Date.now();
+    const entries = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(Date.now() - startedAt).toBeLessThan(290);
+    expect(entries[0].loading).toBe(true);
+
+    const fast = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'quick', available: true, displayName: 'Quick' }],
+      loadProviderModels: async () => ({ models: [{ id: 'q', model: 'Q', supportedReasoningEfforts: [] }] }),
+      storage: { get: async () => undefined, set: () => new Promise(() => {}) },
+      firstPaintMs: 200
+    });
+    // A stalled cache write must not hold back a catalog that is already complete.
+    const quick = await fast.load({ staleWhileRevalidate: true, progressive: true });
+    expect(quick[0].models.map((model) => model.id)).toEqual(['q']);
+    loader.dispose();
+    fast.dispose();
+  });
+
   it('drops a pending update notice when the cache is invalidated', async () => {
     let releaseSlow!: () => void;
     const onUpdated = vi.fn();

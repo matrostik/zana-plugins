@@ -465,6 +465,35 @@ describe('AI Model tab', () => {
     expect(screen.getByText('Loading providers…')).toBeTruthy();
   });
 
+  it('points to Refresh models after a failed provider catalog error is dismissed', async () => {
+    await renderView(snapshot(), { availableModels: () => { throw new Error('catalog down'); } });
+    await openTab('AI Model');
+    expect(await screen.findByText('catalog down')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
+    expect(screen.queryByText('Loading providers…')).toBeNull();
+    expect(screen.getByText('Models are not loaded. Use Refresh models to try again.')).toBeTruthy();
+  });
+
+  it('retries reading the saved models on their own while the config is still loading', async () => {
+    let reads = 0;
+    const { rpc, callsTo } = createRpc(snapshot(), {
+      config: () => new Promise(() => {}),
+      reviewModels: () => {
+        reads++;
+        if (reads === 1) throw new Error('models unavailable');
+        return [{ providerId: 'cursor', model: 'grok-4.6' }];
+      },
+      availableModels: () => [cursor]
+    });
+    render(<SettingsView rpc={rpc} initialTab="models" />);
+    const models = screen.getByRole('region', { name: 'Review models' });
+    expect(await within(models).findByText('models unavailable')).toBeTruthy();
+    fireEvent.click(within(models).getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: 'Save models (1)' })).toBeTruthy();
+    expect(callsTo('reviewModels')).toHaveLength(2);
+    expect(callsTo('config')).toHaveLength(1);
+  });
+
   it('refreshes the provider model catalog with refresh: true when Refresh models is clicked', async () => {
     const { callsTo } = await renderView(snapshot(), { availableModels: () => [cursor] });
     await openTab('AI Model');

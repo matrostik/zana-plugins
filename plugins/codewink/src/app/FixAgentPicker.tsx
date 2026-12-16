@@ -6,6 +6,7 @@ import { getCachedFixModels, MODELS_CATALOG_EVENT, setCachedFixModels } from './
 import type { Rpc } from './types.ts';
 import { useCachedRpcList } from './useCachedRpcList.ts';
 import { Banner } from './Banner.tsx';
+import { CatalogPending } from './CatalogPending.tsx';
 
 const PREFERENCE_KEY = 'codewink.fixAgent';
 const [EDIT_MODE, ACCEPT_EDITS_MODE, FULL_MODE] = FIX_PERMISSION_MODES;
@@ -208,8 +209,7 @@ export function FixAgentPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun
         </label>
       ) : null}
       {state.error ? <Banner tone="error" role="alert" onDismiss={state.clearError}>{state.error}</Banner> : null}
-      {!state.providers && !state.error && state.loading ? <p className="cn-muted">Loading models…</p> : null}
-      {!state.providers && !state.error && !state.loading ? <p className="cn-muted">Models are not loaded. Use Refresh models to try again.</p> : null}
+      {!state.providers && !state.error ? <CatalogPending loading={state.loading} /> : null}
       {state.providers?.some((provider) => provider.loading) ? (
         <p className="cn-muted cn-small cn-inline" role="status" aria-busy="true">
           <span className="cn-spinner" aria-hidden="true" />

@@ -5,6 +5,7 @@ import { NumberSetting } from './SettingFields.tsx';
 import { useSettingsAction } from './settings-action.ts';
 import type { AvailableProvider, ConfigSnapshot, Rpc } from './types.ts';
 import { Banner } from './Banner.tsx';
+import { CatalogPending } from './CatalogPending.tsx';
 
 const WORKSPACE_LABELS: Record<string, string> = {
   worktree: 'Fresh worktree of the matching Zana project',
@@ -26,6 +27,7 @@ interface ModelsSectionProps {
   providers: AvailableProvider[] | null;
   providersError: string | null;
   onClearProvidersError(): void;
+  loadingProviders: boolean;
   refreshingProviders: boolean;
   onRefreshProviders: () => void;
 }
@@ -38,6 +40,7 @@ function ModelsSection({
   providers,
   providersError,
   onClearProvidersError,
+  loadingProviders,
   refreshingProviders,
   onRefreshProviders
 }: ModelsSectionProps) {
@@ -70,7 +73,7 @@ function ModelsSection({
       </p>
       {shownError ? <Banner tone="error" role="alert" onDismiss={() => { action.clearError(); onClearProvidersError(); }}>{shownError}</Banner> : null}
       {!providers ? (
-        <p className="cn-muted">Loading providers…</p>
+        shownError ? null : <CatalogPending loading={loadingProviders} label="providers" />
       ) : providers.length === 0 ? (
         <p className="cn-muted">No AI provider is available in Zana. Sign in to one under Settings → Providers.</p>
       ) : (
@@ -213,11 +216,14 @@ export function ModelTab({
   config,
   configPending,
   models,
+  modelsError,
+  onRetryModels,
   onModelsSaved,
   onChanged,
   providers,
   providersError,
   onClearProvidersError,
+  loadingProviders,
   refreshingProviders,
   onRefreshProviders
 }: {
@@ -227,11 +233,15 @@ export function ModelTab({
   configPending?: ReactNode;
   /** The authoritative saved models; undefined until they are first loaded. */
   models?: ModelChoice[];
+  /** Why the saved models could not be read; shown with a Retry while `models` is undefined. */
+  modelsError?: string | null;
+  onRetryModels?(): void;
   onModelsSaved(models: ModelChoice[]): void;
   onChanged(): void;
   providers: AvailableProvider[] | null;
   providersError: string | null;
   onClearProvidersError(): void;
+  loadingProviders: boolean;
   refreshingProviders: boolean;
   onRefreshProviders: () => void;
 }) {
@@ -240,7 +250,18 @@ export function ModelTab({
       {models === undefined ? (
         <section className="cn-section" aria-labelledby="cn-models-heading">
           <h3 id="cn-models-heading">Review models</h3>
-          <p className="cn-muted">Loading models…</p>
+          {modelsError ? (
+            <Banner tone="error" role="alert">
+              <span>{modelsError}</span>{' '}
+              {onRetryModels ? (
+                <button type="button" className="cn-btn cn-small" onClick={onRetryModels}>
+                  Retry
+                </button>
+              ) : null}
+            </Banner>
+          ) : (
+            <p className="cn-muted">Loading models…</p>
+          )}
         </section>
       ) : (
         <ModelsSection
@@ -251,6 +272,7 @@ export function ModelTab({
           providers={providers}
           providersError={providersError}
           onClearProvidersError={onClearProvidersError}
+          loadingProviders={loadingProviders}
           refreshingProviders={refreshingProviders}
           onRefreshProviders={onRefreshProviders}
         />

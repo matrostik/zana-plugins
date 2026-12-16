@@ -455,8 +455,19 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): 
 }
 
 /**
+ * Stops (and, unless the user keeps review threads, archives) a worker thread in the background.
+ * Used after cancellation so a stalled host call cannot keep the run active.
+ */
+function cleanUpInBackground(threads: ThreadsApi, threadId: string, archive: boolean): void {
+  void (async () => {
+    await threads.stop({ threadId }).catch(() => undefined);
+    if (archive) await threads.archive({ threadId }).catch(() => undefined);
+  })();
+}
+
+/**
  * Spawns the hidden worker thread. If the run is cancelled while the spawn is pending, the call
- * returns at once and the thread is stopped and archived when the spawn eventually completes.
+ * returns at once and the thread is cleaned up when the spawn eventually completes.
  */
 async function spawnWorker(threads: ThreadsApi, input: RunModelInput): Promise<string> {
   const spawning = threads.spawn({
@@ -475,10 +486,7 @@ async function spawnWorker(threads: ThreadsApi, input: RunModelInput): Promise<s
   } catch (error) {
     if (input.signal?.aborted) {
       void spawning
-        .then(async ({ id }) => {
-          await threads.stop({ threadId: id }).catch(() => undefined);
-          await threads.archive({ threadId: id }).catch(() => undefined);
-        })
+        .then(({ id }) => cleanUpInBackground(threads, id, input.archiveWhenDone !== false))
         .catch(() => undefined);
     }
     throw error;
@@ -491,6 +499,7 @@ export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter
   input.onThread?.(threadId);
   const onAbort = () => void threads.stop({ threadId }).catch(() => undefined);
   input.signal?.addEventListener('abort', onAbort, { once: true });
+  let cleanedUp = false;
   try {
     let text = await waiter.waitForOutput(threadId, { timeoutMs: input.timeoutMs, signal: input.signal });
     if (!input.validate(text).ok) {
@@ -508,11 +517,18 @@ export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter
     }
     return { threadId, text };
   } catch (error) {
-    await threads.stop({ threadId }).catch(() => undefined);
+    if (input.signal?.aborted) {
+      // The abort listener already asked the thread to stop; finish cleanup without waiting on it.
+      input.signal.removeEventListener('abort', onAbort);
+      cleanUpInBackground(threads, threadId, input.archiveWhenDone !== false);
+      cleanedUp = true;
+    } else {
+      await threads.stop({ threadId }).catch(() => undefined);
+    }
     throw error;
   } finally {
     input.signal?.removeEventListener('abort', onAbort);
-    if (input.archiveWhenDone !== false) await threads.archive({ threadId }).catch(() => undefined);
+    if (!cleanedUp && input.archiveWhenDone !== false) await threads.archive({ threadId }).catch(() => undefined);
   }
 }
 
