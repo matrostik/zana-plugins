@@ -37,7 +37,8 @@ export function ModelPriorityPicker(props: {
   const { value, providers, onChange } = props;
   const providerById = useMemo(() => new Map(providers.map((provider) => [provider.providerId, provider])), [providers]);
   const selectableProviders = providers.filter((provider) => provider.models.length > 0);
-  const failedProviders = providers.filter((provider) => provider.models.length === 0 && provider.error);
+  const failedProviders = providers.filter((provider) => provider.models.length === 0 && provider.error && !provider.loading);
+  const loadingProviders = providers.filter((provider) => provider.loading);
   const selectedFailures = failedProviders.filter((provider) => value.some((choice) => choice.providerId === provider.providerId));
   const [addingModel, setAddingModel] = useState(value.length === 0);
   const unusedModels = (provider: AvailableProvider, exceptIndex = -1) => provider.models.filter((model) =>
@@ -50,6 +51,12 @@ export function ModelPriorityPicker(props: {
     <section className="cn-model-priority" aria-labelledby="cn-model-priority-heading">
       <h4 id="cn-model-priority-heading">Review model priority</h4>
       <p className="cn-muted cn-small">Models run together for consensus. Priority 1 is tried first for coordinator and Deep Review threads.</p>
+      {loadingProviders.length > 0 ? (
+        <p className="cn-muted cn-small cn-inline" role="status" aria-busy="true">
+          <span className="cn-spinner" aria-hidden="true" />
+          Loading models from {loadingProviders.map((provider) => provider.displayName).join(', ')}…
+        </p>
+      ) : null}
       {failedProviders.length > 0 ? (
         <div>
           {selectedFailures.length > 0 ? <p className="cn-banner cn-banner-warn" role="status">Selected providers unavailable: {selectedFailures.map((provider) => provider.displayName).join(', ')}. Check their configuration or choose another model.</p> : null}
@@ -113,7 +120,7 @@ export function ModelPriorityPicker(props: {
           <span>Add model</span>
         </button>
       ) : null}
-      {!selectableProviders.length ? <p className="cn-muted cn-small" style={{ marginTop: 8 }}>No providers currently have available models.</p> : null}
+      {!selectableProviders.length && !loadingProviders.length ? <p className="cn-muted cn-small" style={{ marginTop: 8 }}>No providers currently have available models.</p> : null}
     </section>
   );
 }
@@ -165,14 +172,14 @@ function PriorityRow(props: {
         <select className="cn-select" aria-label={`Provider for priority ${index + 1}`} value={item.providerId} onChange={(event) => changeProvider(event.target.value)}>
           {providerOptions.map((option) => <option key={option.providerId} value={option.providerId}>{option.displayName}</option>)}
           {!providerOptions.some((option) => option.providerId === item.providerId) ? (
-            <option value={item.providerId} disabled>{provider?.displayName ?? item.providerId} (unavailable)</option>
+            <option value={item.providerId} disabled>{provider?.displayName ?? item.providerId} ({provider?.loading ? 'loading…' : 'unavailable'})</option>
           ) : null}
         </select>
       </label>
       <label className="cn-field cn-priority-model-field">
         <span className="cn-muted cn-small">Model</span>
         <select className="cn-select" aria-label={`Model for priority ${index + 1}`} value={item.model} disabled={!provider || modelOptions.length === 0} onChange={(event) => changeModel(event.target.value)}>
-          {!provider?.models.some((model) => model.id === item.model) ? <option value={item.model} disabled>{item.model} (unavailable)</option> : null}
+          {!provider?.models.some((model) => model.id === item.model) ? <option value={item.model} disabled>{item.model} ({provider?.loading ? 'loading…' : 'unavailable'})</option> : null}
           {modelOptions.map((model) => <option key={model.id} value={model.id}>{model.label}</option>)}
         </select>
       </label>

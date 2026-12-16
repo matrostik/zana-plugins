@@ -383,6 +383,69 @@ function runInput(overrides: Partial<RunModelInput> = {}): RunModelInput {
 }
 
 describe('runModelInThread', () => {
+  it('returns as soon as the run is stopped while the spawn is pending, then stops the late thread', async () => {
+    const { threads } = createFakeThreads();
+    let finishSpawn!: (value: { id: string }) => void;
+    threads.spawn.mockImplementation(() => new Promise((resolve) => { finishSpawn = resolve; }));
+    const { waiter } = createScriptedWaiter(['{"ok":1}']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal }));
+    await until(() => threads.spawn.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+
+    finishSpawn({ id: 'late-thread' });
+    await until(() => threads.archive.mock.calls.length === 1);
+    expect(threads.stop).toHaveBeenCalledWith({ threadId: 'late-thread' });
+    expect(threads.archive).toHaveBeenCalledWith({ threadId: 'late-thread' });
+  });
+
+  it('does not archive a late-spawned thread when review threads are kept', async () => {
+    const { threads } = createFakeThreads();
+    let finishSpawn!: (value: { id: string }) => void;
+    threads.spawn.mockImplementation(() => new Promise((resolve) => { finishSpawn = resolve; }));
+    const { waiter } = createScriptedWaiter(['{"ok":1}']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal, archiveWhenDone: false }));
+    await until(() => threads.spawn.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+    finishSpawn({ id: 'late-thread' });
+    await until(() => threads.stop.mock.calls.length === 1);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(threads.stop).toHaveBeenCalledWith({ threadId: 'late-thread' });
+    expect(threads.archive).not.toHaveBeenCalled();
+  });
+
+  it('reports cancellation without waiting for stalled stop and archive calls', async () => {
+    const { threads } = createFakeThreads();
+    threads.send.mockImplementation(() => new Promise(() => {}));
+    threads.stop.mockImplementation(() => new Promise(() => {}));
+    threads.archive.mockImplementation(() => new Promise(() => {}));
+    const { waiter } = createScriptedWaiter(['not json']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal, validate: () => ({ ok: false, problem: 'bad' }) }));
+    await until(() => threads.send.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+  });
+
+  it('returns as soon as the run is stopped while the repair send is pending', async () => {
+    const { threads } = createFakeThreads();
+    threads.send.mockImplementation(() => new Promise(() => {}));
+    const { waiter } = createScriptedWaiter(['not json']);
+    const controller = new AbortController();
+
+    const running = runModelInThread(threads, waiter, runInput({ signal: controller.signal, validate: () => ({ ok: false, problem: 'bad' }) }));
+    await until(() => threads.send.mock.calls.length === 1);
+    controller.abort();
+    await expect(running).rejects.toThrow('Review cancelled');
+    expect(threads.stop).toHaveBeenCalledWith({ threadId: 'thread-1' });
+  });
+
   it('spawns a hidden thread, reports its id, and archives it after a valid reply', async () => {
     const { threads } = createFakeThreads();
     const { waiter, waitForOutput } = createScriptedWaiter(['{"ok":1}']);
@@ -1200,6 +1263,59 @@ describe('review service', () => {
     ]);
     expect(threads.stop).toHaveBeenCalledWith({ threadId: 'thread-1' });
     expect(threads.stop).toHaveBeenCalledWith({ threadId: 'thread-2' });
+  });
+
+  it('stops one model without cancelling the rest of the review', async () => {
+    const { service, store, threads, settled } = createServiceHarness({
+      config: { models: SERVICE_MODELS },
+      respond: (call) => (call.model === SERVICE_MODELS[0].model ? waitUntilAborted(call) : VALID_REPLY)
+    });
+
+    const review = await service.startReview(prRef());
+    await until(() => store.listRuns(review.id).some((run) => run.status === 'completed'));
+    const slow = store.listRuns(review.id).find((run) => run.model === SERVICE_MODELS[0].model)!;
+    expect(service.stopModel(slow.id)).toBe(true);
+    await settled();
+
+    expect(store.getReview(review.id)).toMatchObject({ status: 'completed' });
+    expect(store.getRun(slow.id)).toMatchObject({ status: 'cancelled', error: 'Stopped by user' });
+    expect(store.listRuns(review.id).filter((run) => run.status === 'completed')).toHaveLength(1);
+    expect(threads.stop).toHaveBeenCalledWith({ threadId: slow.threadId });
+    expect(service.stopModel(slow.id)).toBe(false);
+  });
+
+  it('marks the review cancelled when every model is stopped individually', async () => {
+    const { service, store, settled } = createServiceHarness({ config: { models: SERVICE_MODELS }, respond: waitUntilAborted });
+
+    const review = await service.startReview(prRef());
+    await until(() => store.listRuns(review.id).length === 2 && store.listRuns(review.id).every((run) => run.threadId));
+    for (const run of store.listRuns(review.id)) expect(service.stopModel(run.id)).toBe(true);
+    await settled();
+
+    expect(store.getReview(review.id)).toMatchObject({ status: 'cancelled', error: 'Cancelled' });
+    expect(store.listRuns(review.id).map((run) => run.error)).toEqual(['Stopped by user', 'Stopped by user']);
+  });
+
+  it('stops a model while its provider lookup is still pending', async () => {
+    const { service, store, settled } = createServiceHarness({
+      config: { models: SERVICE_MODELS },
+      permissionModes: (providerId) =>
+        providerId === SERVICE_MODELS[0].providerId ? new Promise(() => {}) : Promise.resolve(['full'])
+    });
+
+    const review = await service.startReview(prRef());
+    await until(() => store.listRuns(review.id).some((run) => run.status === 'completed'));
+    const stalled = store.listRuns(review.id).find((run) => run.status === 'running')!;
+    expect(service.stopModel(stalled.id)).toBe(true);
+    await settled();
+
+    expect(store.getRun(stalled.id)).toMatchObject({ status: 'cancelled', error: 'Stopped by user' });
+    expect(store.getReview(review.id)).toMatchObject({ status: 'completed' });
+  });
+
+  it('ignores stop requests for unknown model runs', () => {
+    const { service } = createServiceHarness();
+    expect(service.stopModel('missing')).toBe(false);
   });
 
   it('skips queued reviews whose review or pull request rows disappeared', async () => {

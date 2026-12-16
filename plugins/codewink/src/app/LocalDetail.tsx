@@ -11,6 +11,8 @@ import { DiffFiles, isActive, ModelPicker, ScoreChip, useNow } from './PrDetail.
 import { Segmented, type SegmentedOption } from './Segmented.tsx';
 import { PromptSelector, useReviewPrompts } from './PromptSelector.tsx';
 import type { Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
+import { ReviewProgress } from './ReviewProgress.tsx';
 
 type DetailTab = 'findings' | 'models' | 'files';
 type SpawnResult = { threadId: string; priority: number; model: ModelChoice; usedFallback: boolean };
@@ -598,9 +600,9 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
         </header>
 
         {notice ? (
-          <p className={`cn-banner ${notice.kind === 'error' ? 'cn-banner-error' : ''}`} role="status">
+          <Banner tone={notice.kind === 'error' ? 'error' : 'info'} role="status" onDismiss={() => setNotice(null)}>
             {notice.text}
-          </p>
+          </Banner>
         ) : null}
         {!props.hasModels ? (
           <p className="cn-banner">
@@ -691,7 +693,7 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
                     </button>
                   ) : null}
                 </div>
-                {commitsError ? <p className="cn-banner cn-banner-error">{commitsError}</p> : null}
+                {commitsError ? <Banner tone="error" role="alert" onDismiss={() => setCommitsError(null)}>{commitsError}</Banner> : null}
                 {commitsLoading && commits.length === 0 ? <p className="cn-muted cn-small">Loading commits…</p> : null}
                 {commitsLoaded && commits.length === 0 && !commitsError ? <p className="cn-muted cn-small">No commits found in this repository.</p> : null}
                 {commits.length > 0 ? (
@@ -805,10 +807,14 @@ export function LocalDetail(props: { rpc: Rpc; location: LocalLocationSummary; d
             ) : null}
             {status?.missing ? <p className="cn-banner cn-banner-error">This checkout can no longer be read. It may have been removed.</p> : null}
             {reviewing ? (
-              <p className="cn-banner cn-inline" role="status" aria-busy="true">
-                <span className="cn-spinner" aria-hidden="true" />
-                Review {attempt!.status} · {attemptRuns.filter((run) => run.status === 'completed').length}/{attemptRuns.length} model(s) done · {attemptElapsed}
-              </p>
+              <ReviewProgress
+                status={attempt!.status}
+                runs={attemptRuns}
+                elapsed={attemptElapsed}
+                now={now}
+                disabled={busy !== null}
+                onStopModel={(run) => void act('stop-model', async () => void (await rpc.call('stopReviewModel', { runId: run.id })))}
+              />
             ) : null}
             {attempt?.status === 'failed' && (!viewingOlder || review.status === 'failed') ? (
               <p className="cn-banner cn-banner-error">

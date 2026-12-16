@@ -8,6 +8,9 @@ import { useAvailableModels } from './useAvailableModels.ts';
 import { ModelPriorityPicker } from './ModelSearchPicker.tsx';
 import { PromptSelector, useReviewPrompts } from './PromptSelector.tsx';
 import type { Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
+import { CatalogPending } from './CatalogPending.tsx';
+import { ReviewProgress } from './ReviewProgress.tsx';
 
 type DetailTab = 'findings' | 'models' | 'diff';
 
@@ -96,7 +99,7 @@ export function DiffFiles({ files }: { files: ChangedFile[] }) {
 }
 
 export function ModelPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun(models: ModelChoice[]): void; onClose(): void }) {
-  const { providers, error, refreshing, refresh } = useAvailableModels(props.rpc);
+  const { providers, error, loading, refreshing, refresh, clearError } = useAvailableModels(props.rpc);
   const [chosen, setChosen] = useState<ModelChoice[]>(props.defaults);
 
   return (
@@ -108,9 +111,9 @@ export function ModelPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun(mo
           {refreshing ? 'Refreshing…' : 'Refresh models'}
         </button>
       </div>
-      {error ? <p className="cn-banner-error">{error}</p> : null}
+      {error ? <Banner tone="error" role="alert" onDismiss={clearError}>{error}</Banner> : null}
       {!providers ? (
-        <p className="cn-muted">Loading models…</p>
+        error ? null : <CatalogPending loading={loading} />
       ) : (
         <ModelPriorityPicker value={chosen} providers={providers} onChange={setChosen} />
       )}
@@ -332,7 +335,7 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
           </div>
         </header>
 
-        {notice ? <p className={`cn-banner ${notice.kind === 'error' ? 'cn-banner-error' : ''}`} role="status">{notice.text}</p> : null}
+        {notice ? <Banner tone={notice.kind === 'error' ? 'error' : 'info'} role="status" onDismiss={() => setNotice(null)}>{notice.text}</Banner> : null}
         <PromptSelector prompts={prompts} error={promptsError} value={promptId} onChange={setPromptId} />
         {review?.promptSnapshot ? <details><summary>Review prompt: {review.promptSnapshot.name}</summary><pre className="cn-prompt-text">{review.promptSnapshot.instructions || 'Built-in prompt only'}</pre></details> : null}
         {!props.hasModels ? (
@@ -356,10 +359,14 @@ export function PrDetail(props: { rpc: Rpc; pluginId: string; prId: string; defa
               </div>
             ) : null}
             {reviewing ? (
-              <p className="cn-banner cn-inline" role="status" aria-busy="true">
-                <span className="cn-spinner" aria-hidden="true" />
-                Review {review!.status} · {runs.filter((run) => run.status === 'completed').length}/{runs.length} model(s) done · {reviewElapsed}
-              </p>
+              <ReviewProgress
+                status={review!.status}
+                runs={runs}
+                elapsed={reviewElapsed}
+                now={now}
+                disabled={busy !== null}
+                onStopModel={(run) => void act('stop-model', async () => void (await rpc.call('stopReviewModel', { runId: run.id })))}
+              />
             ) : null}
             {detail.latestAttempt ? (
               <p className={`cn-banner${detail.latestAttempt.status === 'failed' ? ' cn-banner-error' : ''}`} role="status">

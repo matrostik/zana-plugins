@@ -3,6 +3,7 @@ import type { RepoRow } from '../server/types.ts';
 import { NumberSetting } from './SettingFields.tsx';
 import { useSettingsAction } from './settings-action.ts';
 import type { ConfigSnapshot, Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 const DEFAULT_HOST = 'github.com';
 const MAX_SUGGESTIONS = 12;
@@ -34,7 +35,7 @@ function HostsSection({ rpc, config, onChanged }: { rpc: Rpc; config: ConfigSnap
       <p className="cn-muted cn-small">
         github.com is always included. The first GitHub Enterprise host is used for the <span className="cn-mono">owner/repo#123</span> shorthand.
       </p>
-      {hostsAction.error ? <p className="cn-banner cn-banner-error">{hostsAction.error}</p> : null}
+      {hostsAction.error ? <Banner tone="error" role="alert" onDismiss={hostsAction.clearError}>{hostsAction.error}</Banner> : null}
       <ul className="cn-host-list">
         <li className="cn-host-item">
           <span className="cn-mono">{DEFAULT_HOST}</span>
@@ -96,7 +97,7 @@ export function groupReposByOrganization(repos: RepoRow[]): Array<{ key: string;
 function ReposSection({ rpc, config, onChanged }: { rpc: Rpc; config: ConfigSnapshot; onChanged(): void }) {
   const [repoInput, setRepoInput] = useState('');
   const [suggestions, setSuggestions] = useState<Array<{ id: string; pullRequests: number }> | null>(null);
-  const { error, run } = useSettingsAction(onChanged);
+  const { error, run, clearError } = useSettingsAction(onChanged);
 
   return (
     <section className="cn-section" aria-labelledby="cn-repos-heading">
@@ -105,7 +106,7 @@ function ReposSection({ rpc, config, onChanged }: { rpc: Rpc; config: ConfigSnap
         Needs my review, Mine, and Watched only include pull requests from repositories you add here. Auto-review runs once per new commit when your review is requested, skipping drafts and your own pull requests.
         The spec pattern (for example <span className="cn-mono">docs/specs/**/*.md</span>) adds matching changed or referenced files as requirements.
       </p>
-      {error ? <p className="cn-banner cn-banner-error">{error}</p> : null}
+      {error ? <Banner tone="error" role="alert" onDismiss={clearError}>{error}</Banner> : null}
       <form
         className="cn-inline cn-repo-form"
         onSubmit={(event) => {
@@ -224,8 +225,8 @@ function SyncSection({ rpc, config, onChanged }: { rpc: Rpc; config: ConfigSnaps
       <p className="cn-muted cn-small">
         Polls GitHub periodically for pull requests and review triggers across watched repositories.
       </p>
-      {toggleAction.error ? <p className="cn-banner cn-banner-error">{toggleAction.error}</p> : null}
-      {intervalAction.error ? <p className="cn-banner cn-banner-error">{intervalAction.error}</p> : null}
+      {toggleAction.error ? <Banner tone="error" role="alert" onDismiss={toggleAction.clearError}>{toggleAction.error}</Banner> : null}
+      {intervalAction.error ? <Banner tone="error" role="alert" onDismiss={intervalAction.clearError}>{intervalAction.error}</Banner> : null}
       <div className="cn-fields">
         <div className="cn-inline">
           <label className="cn-check">

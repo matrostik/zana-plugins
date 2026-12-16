@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import type { ChangedFile, FindingRow, IssueCategory, PullRequestRow, Severity } from '../server/types.ts';
 import { errorText } from './format.ts';
 import type { Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 export type FindingFilters = { severity: Severity | 'all'; category: IssueCategory | 'all'; models?: string[] };
 /** Where code context comes from: the pull request diff at the reviewed head, or a local review's snapshot. */
@@ -526,9 +527,9 @@ export function FindingsView(props: {
         </div>
       ) : null}
       {error ? (
-        <p className="cn-banner cn-banner-error" role="alert">
+        <Banner tone="error" role="alert" onDismiss={() => setError(null)}>
           {error}
-        </p>
+        </Banner>
       ) : null}
       {contextError ? <p className="cn-small cn-muted">Could not load code context: {contextError}</p> : null}
       {props.stale && active.length && contextSource.kind === 'pr' ? <p className="cn-small cn-muted">Re-run the outdated review to see current code context.</p> : null}

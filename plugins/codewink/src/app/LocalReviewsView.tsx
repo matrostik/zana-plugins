@@ -6,6 +6,7 @@ import { errorText, relativeTime, scoreTone } from './format.ts';
 import { LocalDetail } from './LocalDetail.tsx';
 import { storageKey } from './storage.ts';
 import type { LocalOverview, Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 const SELECTED_KEY = 'codewink.localTarget';
 const FOCUS_RELOAD_THROTTLE_MS = 60_000;
@@ -59,14 +60,17 @@ export function LocalReviewsView(props: { rpc: Rpc; defaultModels: ModelChoice[]
   const [selectedId, setSelectedId] = useState<string | null>(() => savedSelection(projectId));
   const [showClean, setShowClean] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const load = useCallback(() => {
+    setLoading(true);
     (projectId ? rpc.call('localTargets', { projectId }) : rpc.call('localTargets'))
       .then((value) => {
         setOverview(value as LocalOverview);
         setError(null);
       })
-      .catch((cause) => setError(errorText(cause)));
+      .catch((cause) => setError(errorText(cause)))
+      .finally(() => setLoading(false));
   }, [rpc, projectId]);
 
   useEffect(() => {
@@ -117,8 +121,16 @@ export function LocalReviewsView(props: { rpc: Rpc; defaultModels: ModelChoice[]
             Show clean{hiddenClean > 0 ? ` (${hiddenClean} hidden)` : ''}
           </label>
         </div>
-        {error ? <p className="cn-banner cn-banner-error">{error}</p> : null}
-        {!overview && !error ? <p className="cn-empty">Looking for checkouts…</p> : null}
+        {error ? <Banner tone="error" role="alert" onDismiss={() => setError(null)}>{error}</Banner> : null}
+        {!overview && loading && !error ? <p className="cn-empty">Looking for checkouts…</p> : null}
+        {!overview && !loading && !error ? (
+          <p className="cn-empty">
+            Checkouts could not be loaded.{' '}
+            <button type="button" className="cn-btn cn-small" onClick={load}>
+              Retry
+            </button>
+          </p>
+        ) : null}
         {overview && locations.length === 0 ? <p className="cn-empty">{projectId ? 'This project has no local checkouts.' : 'No checkouts found. Add a project with a local folder in Zana to review its changes.'}</p> : null}
         {overview && locations.length > 0 && visible.length === 0 ? <p className="cn-empty">Every checkout is clean. Turn on Show clean to see them.</p> : null}
         <div className="cn-rows">

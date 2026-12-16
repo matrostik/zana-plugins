@@ -177,6 +177,13 @@ describe('codewink server', () => {
     expect(modelsSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('returns saved review models without the full config and rejects stopping unknown model runs', async () => {
+    const { host } = await setup();
+    await host.callRpc('setModels', { models: [MODELS[0]] });
+    expect(await host.callRpc('reviewModels')).toEqual([MODELS[0]]);
+    expect(await host.callRpc('stopReviewModel', { runId: 'missing' })).toEqual({ stopped: false });
+  });
+
   it('exposes localBranches, localCommits, and stopLocalFix RPCs', async () => {
     const sha = 'a'.repeat(40);
     const git = vi.fn<GitRunner>(async (cwd, args) => {

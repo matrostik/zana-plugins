@@ -31,5 +31,7 @@ export function useSettingsAction(onChanged: () => void) {
     [onChanged]
   );
 
-  return { error, saved, run };
+  const clearError = useCallback(() => setError(null), []);
+
+  return { error, saved, run, clearError };
 }

@@ -156,6 +156,22 @@ describe('FixAgentPicker', () => {
     expect((screen.getByRole('button', { name: 'Start fix' }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it('does not claim to be loading after a failed catalog error is dismissed', async () => {
+    mount(new Error('catalog down'));
+    expect(await screen.findByText('catalog down')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
+    expect(screen.queryByText('Loading models…')).toBeNull();
+    expect(screen.getByText('Models are not loaded. Use Refresh models to try again.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Refresh models' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('shows Loading models on the first render instead of a not-loaded message', () => {
+    const call = vi.fn(() => new Promise(() => {}));
+    render(<FixAgentPicker rpc={{ call }} defaults={[]} onRun={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByText('Loading models…')).toBeTruthy();
+    expect(screen.queryByText(/Models are not loaded/)).toBeNull();
+  });
+
   it('preserves reasoningLevel from configured defaults and supports manual Refresh models', async () => {
     const view = mount(providers, vi.fn(async () => {}), [{ providerId: 'codex', model: 'a', reasoningLevel: 'high' }]);
     await screen.findByLabelText('Mode');
