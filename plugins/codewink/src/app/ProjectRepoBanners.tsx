@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { errorText } from './format.ts';
 import type { ProjectRepoStatus, Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 /** Repository availability and watching belong to the current project panel. */
 export function ProjectRepoBanners({ repos, showWatch, rpc, onChange }: {
@@ -25,7 +26,7 @@ export function ProjectRepoBanners({ repos, showWatch, rpc, onChange }: {
     }
   };
   return <>
-    {error ? <p className="cn-banner cn-banner-error">{error}</p> : null}
+    {error ? <Banner tone="error" role="alert" onDismiss={() => setError(null)}>{error}</Banner> : null}
     {repos?.length === 0 ? (
       <p className="cn-banner">This project has no configured GitHub remote, so there are no pull requests to show. Local changes can still be reviewed.</p>
     ) : null}

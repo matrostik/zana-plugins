@@ -180,7 +180,7 @@ describe('SettingsView loading and errors', () => {
     expect(screen.getByRole('tab', { name: 'AI Model' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByRole('heading', { name: 'Review models' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Save models (1)' })).toBeTruthy();
-    expect(screen.getByText('Loading execution settings…')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Review execution' }).textContent).toContain('Loading settings…');
 
     fireEvent.change(await screen.findByRole('combobox', { name: 'Model for priority 1' }), { target: { value: 'gpt-5.6-sol' } });
     expect(callsTo('availableModels')).toHaveLength(1);
@@ -191,6 +191,64 @@ describe('SettingsView loading and errors', () => {
     expect(screen.getByRole('button', { name: 'Save models (1)' })).toBeTruthy();
   });
 
+  it('switches to AI Model from Profile while the GitHub-backed config is still loading', async () => {
+    const { rpc } = createRpc(snapshot(), {
+      config: () => new Promise(() => {}),
+      reviewModels: () => [{ providerId: 'cursor', model: 'grok-4.6' }],
+      availableModels: () => [cursor]
+    });
+    render(<SettingsView rpc={rpc} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'AI Model' }));
+    expect(await screen.findByRole('button', { name: 'Save models (1)' })).toBeTruthy();
+  });
+
+  it('keeps a just-saved model list when an older config request resolves afterwards', async () => {
+    let resolveConfig!: (value: ConfigSnapshot) => void;
+    let configCalls = 0;
+    const { rpc } = createRpc(snapshot(), {
+      config: () => {
+        configCalls++;
+        return configCalls === 1 ? new Promise((resolve) => { resolveConfig = resolve; }) : new Promise(() => {});
+      },
+      reviewModels: () => [{ providerId: 'cursor', model: 'grok-4.6' }],
+      availableModels: () => [cursor],
+      setModels: (args) => (args as { models: unknown }).models
+    });
+    render(<SettingsView rpc={rpc} initialTab="models" />);
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Model for priority 1' }), { target: { value: 'gpt-5.6-sol' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save models (1)' }));
+    await screen.findByText('Saved');
+
+    resolveConfig(snapshot({}));
+    await screen.findByLabelText('Review workspace');
+    expect((screen.getByRole('combobox', { name: 'Model for priority 1' }) as HTMLSelectElement).value).toBe('gpt-5.6-sol');
+  });
+
+  it('keeps the load error visible with a Retry action instead of a close button', async () => {
+    let fail = true;
+    const { rpc, callsTo } = createRpc(snapshot(), {
+      config: () => {
+        if (fail) throw new Error('Plugin backend offline');
+        return snapshot();
+      }
+    });
+    render(<SettingsView rpc={rpc} />);
+    expect(await screen.findByText('Plugin backend offline')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Dismiss message' })).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await screen.findByRole('tablist', { name: 'CodeWink settings' });
+    expect(callsTo('config').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('opens the AI Model tab when initialModels arrives after mount', async () => {
+    const { rpc } = createRpc(snapshot(), { config: () => new Promise(() => {}), reviewModels: () => new Promise(() => {}) });
+    const { rerender } = render(<SettingsView rpc={rpc} initialTab="models" />);
+    expect(screen.getByText('Loading settings…')).toBeTruthy();
+    rerender(<SettingsView rpc={rpc} initialTab="models" initialModels={[{ providerId: 'cursor', model: 'grok-4.6' }]} />);
+    expect(await screen.findByRole('button', { name: 'Save models (1)' })).toBeTruthy();
+  });
+
   it('shows only the error when the configuration cannot be loaded', async () => {
     const { rpc } = createRpc(snapshot(), {
       config: () => {
@@ -199,7 +257,9 @@ describe('SettingsView loading and errors', () => {
     });
     render(<SettingsView rpc={rpc} />);
     expect(await screen.findByText('Plugin backend offline')).toBeTruthy();
-    expect(screen.queryByRole('tablist')).toBeNull();
+    // The tabs stay usable so AI Model can still be opened while the GitHub-backed config is down.
+    expect(screen.getByRole('tablist', { name: 'CodeWink settings' })).toBeTruthy();
+    expect(screen.queryByRole('tabpanel', { name: 'Profile' })?.textContent).toContain('Plugin backend offline');
   });
 
   it('keeps the tabs and shows an error when a reload after saving fails', async () => {

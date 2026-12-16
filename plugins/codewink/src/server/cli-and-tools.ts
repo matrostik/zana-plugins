@@ -78,6 +78,7 @@ export interface AvailableProvider {
   displayName: string;
   error: string | null;
   models: Array<{ id: string; label: string; reasoningLevels: string[] }>;
+  loading?: boolean;
 }
 
 interface ToolRegistrar {

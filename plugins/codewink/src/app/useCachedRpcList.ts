@@ -25,6 +25,7 @@ export function useCachedRpcList<T>({ rpc, method, args, readCache, writeCache, 
   const [items, setItems] = useState<T[] | null>(readCache);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [loading, setLoading] = useState(false);
   const seqRef = useRef(0);
   const refreshInFlightRef = useRef(false);
   // Callbacks and args live in refs so unmemoized callers do not restart loading every render;
@@ -40,6 +41,7 @@ export function useCachedRpcList<T>({ rpc, method, args, readCache, writeCache, 
     const { args: currentArgs, readCache: read, writeCache: write } = latest.current;
     if (!refresh) setItems(read());
     setRefreshing(refresh);
+    setLoading(true);
     setError(null);
     const callArgs = refresh ? { ...currentArgs, refresh: true } : currentArgs;
     const call = callArgs && Object.keys(callArgs).length ? rpc.call(method, callArgs) : rpc.call(method);
@@ -58,6 +60,7 @@ export function useCachedRpcList<T>({ rpc, method, args, readCache, writeCache, 
         if (seqRef.current !== seq) return;
         refreshInFlightRef.current = false;
         setRefreshing(false);
+        setLoading(false);
       });
     // argsKey stands in for args: a new scope must reload even when the object identity is reused.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -73,5 +76,7 @@ export function useCachedRpcList<T>({ rpc, method, args, readCache, writeCache, 
 
   useRealtime(reloadEvent, () => load(false));
 
-  return { items, error, refreshing, refresh: () => load(true) };
+  const clearError = useCallback(() => setError(null), []);
+
+  return { items, error, loading, refreshing, refresh: () => load(true), clearError };
 }

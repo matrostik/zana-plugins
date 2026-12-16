@@ -5,6 +5,7 @@ import { errorText } from './format.ts';
 import { getCachedFixModels, MODELS_CATALOG_EVENT, setCachedFixModels } from './model-cache.ts';
 import type { Rpc } from './types.ts';
 import { useCachedRpcList } from './useCachedRpcList.ts';
+import { Banner } from './Banner.tsx';
 
 const PREFERENCE_KEY = 'codewink.fixAgent';
 const [EDIT_MODE, ACCEPT_EDITS_MODE, FULL_MODE] = FIX_PERMISSION_MODES;
@@ -70,7 +71,7 @@ function useFixCatalog(rpc: Rpc, providerIds: readonly string[] | undefined) {
   const args = useMemo(() => (scopedIds ? { providerIds: scopedIds } : undefined), [scopedIds]);
   const readCache = useCallback(() => getCachedFixModels(rpc, scopedIds), [rpc, scopedIds]);
   const writeCache = useCallback((list: FixProvider[]) => setCachedFixModels(rpc, list, scopedIds), [rpc, scopedIds]);
-  const { items, error, refreshing, refresh } = useCachedRpcList<FixProvider>({
+  const { items, error, loading, refreshing, refresh, clearError } = useCachedRpcList<FixProvider>({
     rpc,
     method: 'availableFixModels',
     args,
@@ -78,7 +79,7 @@ function useFixCatalog(rpc: Rpc, providerIds: readonly string[] | undefined) {
     writeCache,
     reloadEvent: MODELS_CATALOG_EVENT
   });
-  return { providers: items, error, refreshing, refresh };
+  return { providers: items, error, loading, refreshing, refresh, clearError };
 }
 
 function resolveChoice(providers: FixProvider[], choice: FixAgentChoice | null) {
@@ -111,7 +112,7 @@ function useFixLaunch(onRun: (agent: FixAgentChoice) => Promise<void>) {
     } catch (cause) { setError(errorText(cause)); }
     finally { setBusy(false); }
   };
-  return { busy, error, start };
+  return { busy, error, start, clearError: () => setError(null) };
 }
 
 function useRestoreFocus(container: React.RefObject<HTMLDivElement | null>): void {
@@ -143,7 +144,7 @@ function useFixPickerState(rpc: Rpc, defaults: ModelChoice[], onRun: (agent: Fix
   );
   const [choice, setChoice] = useState<FixAgentChoice | null>(initial.choice);
   const configuredProviderIds = useMemo(() => [...new Set(defaults.map((item) => item.providerId))], [defaults]);
-  const { providers: rawProviders, error: catalogError, refreshing, refresh } = useFixCatalog(
+  const { providers: rawProviders, error: catalogError, loading, refreshing, refresh, clearError: clearCatalogError } = useFixCatalog(
     rpc,
     showAllModels ? undefined : configuredProviderIds
   );
@@ -151,7 +152,11 @@ function useFixPickerState(rpc: Rpc, defaults: ModelChoice[], onRun: (agent: Fix
     () => (rawProviders ? (showAllModels ? rawProviders : filterToConfiguredModels(rawProviders, defaults)) : null),
     [rawProviders, showAllModels, defaults]
   );
-  const { busy, error: launchError, start } = useFixLaunch(onRun);
+  const { busy, error: launchError, start, clearError: clearLaunchError } = useFixLaunch(onRun);
+  const clearError = () => {
+    clearLaunchError();
+    clearCatalogError();
+  };
   const { valid, permissionMode } = resolveChoice(providers ?? [], choice);
 
   const toggleShowAll = (next: boolean) => {
@@ -165,7 +170,7 @@ function useFixPickerState(rpc: Rpc, defaults: ModelChoice[], onRun: (agent: Fix
     if (choice && valid) void start(buildLaunchAgent(choice, permissionMode, defaults));
   };
 
-  return { hasConfigured, showAllModels, toggleShowAll, choice, setChoice, providers, error: launchError ?? catalogError, refreshing, refresh, busy, valid, launch };
+  return { hasConfigured, showAllModels, toggleShowAll, choice, setChoice, providers, error: launchError ?? catalogError, clearError, loading, refreshing, refresh, busy, valid, launch };
 }
 
 /** Chooses one explicit launch configuration; failed launches stay open for correction. */
@@ -202,8 +207,15 @@ export function FixAgentPicker(props: { rpc: Rpc; defaults: ModelChoice[]; onRun
           <span>Show all models</span>
         </label>
       ) : null}
-      {state.error ? <p className="cn-banner cn-banner-error" role="alert">{state.error}</p> : null}
-      {!state.providers && !state.error ? <p className="cn-muted">Loading models…</p> : null}
+      {state.error ? <Banner tone="error" role="alert" onDismiss={state.clearError}>{state.error}</Banner> : null}
+      {!state.providers && !state.error && state.loading ? <p className="cn-muted">Loading models…</p> : null}
+      {!state.providers && !state.error && !state.loading ? <p className="cn-muted">Models are not loaded. Use Refresh models to try again.</p> : null}
+      {state.providers?.some((provider) => provider.loading) ? (
+        <p className="cn-muted cn-small cn-inline" role="status" aria-busy="true">
+          <span className="cn-spinner" aria-hidden="true" />
+          Loading models from {state.providers.filter((provider) => provider.loading).map((provider) => provider.displayName).join(', ')}…
+        </p>
+      ) : null}
       {state.providers ? <FixAgentFields providers={state.providers} choice={state.choice} busy={state.busy} showAllModels={state.showAllModels} onChange={state.setChoice} /> : null}
       <div className="cn-inline">
         <button type="button" className="cn-btn cn-btn-primary" disabled={state.busy || !state.valid} onClick={state.launch}>
@@ -251,7 +263,7 @@ function FixAgentFields({
           {!modes.includes(permissionMode) && permissionMode ? <option value={permissionMode} disabled>{permissionMode} (unavailable)</option> : null}
           {modes.map((mode) => <option key={mode} value={mode}>{PERMISSION_MODE_LABELS[mode as keyof typeof PERMISSION_MODE_LABELS] ?? mode}</option>)}
         </select></label>
-        {providers.length > 0 && !compatible.length ? (
+        {providers.length > 0 && !compatible.length && !providers.some((item) => item.loading) ? (
           <p className="cn-muted">
             {showAllModels
               ? 'No providers currently offer models with Edit or Full mode.'

@@ -10,6 +10,7 @@ import { Segmented, type SegmentedOption } from './Segmented.tsx';
 import { SettingsView, type SettingsTab } from './SettingsView.tsx';
 import { storageKey } from './storage.ts';
 import type { ConfigSnapshot, Overview } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 const TAB_KEY = 'codewink.tab';
 const MODE_KEY = 'codewink.mode';
@@ -216,11 +217,11 @@ function CodewinkPanelContent({ pluginId, projectId }: PanelProps) {
           {view === 'settings' ? (mode === 'local' ? 'Back to local changes' : 'Back to pull requests') : 'Settings'}
         </button>
       </div>
-      {error ? <p className="cn-banner cn-banner-error">{error}</p> : null}
+      {error ? <Banner tone="error" role="alert" onDismiss={() => setError(null)}>{error}</Banner> : null}
       {view === 'inbox' && mode === 'pr' && hostProblems.length > 0 ? (
-        <p className="cn-banner cn-banner-error">
+        <Banner tone="error" role="alert">
           {hostProblems.map((host) => `${host.host}: ${host.error}`).join(' · ')}
-        </p>
+        </Banner>
       ) : null}
       {view === 'inbox' ? <ProjectRepoBanners repos={overview?.projectRepos} showWatch={mode === 'pr'} rpc={rpc} onChange={load} /> : null}
 

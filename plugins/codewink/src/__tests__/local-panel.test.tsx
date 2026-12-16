@@ -236,6 +236,19 @@ describe('Pull requests | Local changes switch', () => {
     expect(screen.queryByRole('button', { name: /feat\/login/ })).toBeNull();
   });
 
+  it('does not claim to be looking for checkouts after a failed load is dismissed', async () => {
+    localStorage.setItem('codewink.mode', 'local');
+    answer({ overview, config: { models: [] }, localTargets: new Error('git not found') });
+    render(<CodewinkPanel pluginId="codewink" />);
+    expect(await screen.findByText('git not found')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
+    expect(screen.queryByText('git not found')).toBeNull();
+    expect(screen.queryByText('Looking for checkouts…')).toBeNull();
+    answer({ overview, config: { models: [] }, localTargets: locals });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('button', { name: /feat\/login/ })).toBeTruthy();
+  });
+
   it('switches modes with the keyboard, remembers the choice, and groups checkouts by project', async () => {
     answer({ overview, config: { models: [] }, localTargets: locals });
     const { unmount } = render(<CodewinkPanel pluginId="codewink" />);

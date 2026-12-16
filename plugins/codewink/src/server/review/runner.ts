@@ -443,9 +443,23 @@ export interface RunModelInput {
   archiveWhenDone?: boolean;
 }
 
-/** Spawns one hidden worker thread, waits for its answer, and asks once for a repair if it is unusable. */
-export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter, input: RunModelInput): Promise<{ threadId: string; text: string }> {
-  const spawned = await threads.spawn({
+/** Rejects as soon as `signal` aborts so a stalled host call cannot outlive a cancellation. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(new Error('Review cancelled'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error('Review cancelled'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+/**
+ * Spawns the hidden worker thread. If the run is cancelled while the spawn is pending, the call
+ * returns at once and the thread is stopped and archived when the spawn eventually completes.
+ */
+async function spawnWorker(threads: ThreadsApi, input: RunModelInput): Promise<string> {
+  const spawning = threads.spawn({
     projectId: input.projectId,
     prompt: input.prompt,
     providerId: input.model.providerId,
@@ -456,7 +470,24 @@ export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter
     visibility: 'hidden',
     environment: input.environment
   });
-  const threadId = spawned.id;
+  try {
+    return (await untilAborted(spawning, input.signal)).id;
+  } catch (error) {
+    if (input.signal?.aborted) {
+      void spawning
+        .then(async ({ id }) => {
+          await threads.stop({ threadId: id }).catch(() => undefined);
+          await threads.archive({ threadId: id }).catch(() => undefined);
+        })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+}
+
+/** Spawns one hidden worker thread, waits for its answer, and asks once for a repair if it is unusable. */
+export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter, input: RunModelInput): Promise<{ threadId: string; text: string }> {
+  const threadId = await spawnWorker(threads, input);
   input.onThread?.(threadId);
   const onAbort = () => void threads.stop({ threadId }).catch(() => undefined);
   input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -468,7 +499,7 @@ export async function runModelInThread(threads: ThreadsApi, waiter: ThreadWaiter
     }
     const first = input.validate(text);
     if (!first.ok) {
-      await threads.send({ threadId, prompt: input.repairPrompt(first.problem) });
+      await untilAborted(threads.send({ threadId, prompt: input.repairPrompt(first.problem) }), input.signal);
       text = await waiter.waitForOutput(threadId, { baseline: text, timeoutMs: input.timeoutMs, signal: input.signal });
       if (!input.validate(text).ok) {
         const repairUsageError = await stopForUsageLimit(threads, threadId, text);

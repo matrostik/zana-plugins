@@ -3,7 +3,7 @@ import type { GitHubClient } from '../github/client.ts';
 import { parsePrId } from '../github/refs.ts';
 import type { ProjectMatcher } from '../projects.ts';
 import type { ReviewThreadMode } from '../settings.ts';
-import type { ModelChoice, ParsedAnalysis, PrRef, PullRequestRow, ReviewRow } from '../types.ts';
+import type { ModelChoice, ParsedAnalysis, PrRef, PullRequestRow, ReviewRow, ReviewRunRow } from '../types.ts';
 import { errorMessage, sleep } from '../util.ts';
 import { aggregateScores, clusterIssues, dedupeIssues, type TaggedIssue } from './consensus.ts';
 import { gatherReviewContext } from './context.ts';
@@ -81,6 +81,7 @@ export interface ReviewServiceDeps {
 
 export const CHANGED_EVENT = 'codewink:changed';
 export const MAX_TOP_ISSUES = 10;
+export const STOPPED_BY_USER = 'Stopped by user';
 
 export function modelLabel(model: ModelChoice): string {
   return `${model.providerId}/${model.model}`;
@@ -386,55 +387,118 @@ function formatCoordinatorCompletionMessage(
   ].join('\n');
 }
 
+/** Rejects with `STOPPED_BY_USER` as soon as `signal` aborts, so a stalled lookup cannot outlive a Stop. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new Error(STOPPED_BY_USER));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error(STOPPED_BY_USER));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+interface ModelRunContext {
+  deps: ReviewServiceDeps;
+  subject: ReviewSubject;
+  prepared: PreparedReview;
+  config: ReviewConfig;
+  /** The whole review's signal; aborting it stops every model. */
+  reviewSignal: AbortSignal;
+}
+
+/** Gives each model its own worktree branch so parallel reviewers never share a checkout. */
+function runEnvironment(workspace: PreparedReview['workspace'], runId: string, index: number): SpawnEnvironment | undefined {
+  if (workspace.environment?.kind !== 'worktree') return workspace.environment;
+  return { ...workspace.environment, branchSlug: `${workspace.environment.branchSlug ?? 'codewink-review'}-${runId.slice(0, 6)}-${index}` };
+}
+
+/** Records why a model run ended without a result: stopped (alone or with the review) or failed. */
+function recordRunEnded(
+  { deps, subject, reviewSignal }: ModelRunContext,
+  model: ModelChoice,
+  runId: string,
+  stopped: boolean,
+  error: unknown
+): void {
+  if (stopped) {
+    const reason = reviewSignal.aborted ? errorMessage(error) : STOPPED_BY_USER;
+    deps.store.updateRun(runId, { status: 'cancelled', error: reason });
+    deps.log.info(`codewink: ${modelLabel(model)} on ${subject.id}: ${reason}`);
+    return;
+  }
+  deps.store.updateRun(runId, { status: 'failed', error: errorMessage(error) });
+  deps.log.warn(`codewink: ${modelLabel(model)} failed on ${subject.id}: ${errorMessage(error)}`);
+}
+
+/** Runs one model to completion, failure, or stop, and records the outcome on its run row. */
+async function executeReviewModel(
+  context: ModelRunContext,
+  model: ModelChoice,
+  run: ReviewRunRow,
+  index: number,
+  runSignal: AbortSignal
+): Promise<ReviewModelOutcome | null> {
+  const { deps, subject, prepared, config } = context;
+  const { workspace, prompt, hasRequirements } = prepared;
+  deps.store.updateRun(run.id, { status: 'running' });
+  try {
+    const modes = await abortable(deps.providerPermissionModes(model.providerId).catch(() => undefined), runSignal);
+    const permissionMode = pickReviewPermissionMode(modes);
+    if (!permissionMode) throw new Error(`Provider ${model.providerId} has no full-access permission mode for automated reviews`);
+    const result = await runModelInThread(deps.threads, deps.waiter, {
+      projectId: workspace.projectId,
+      environment: runEnvironment(workspace, run.id, index),
+      model,
+      permissionMode,
+      title: `CodeWink review: ${subject.label} (${model.model})`,
+      prompt,
+      validate: (text) => {
+        const parsed = parseAnalysis(text, { hasRequirements });
+        return parsed.ok ? { ok: true } : { ok: false, problem: parsed.problem };
+      },
+      repairPrompt: getRepairPrompt,
+      timeoutMs: config.timeoutMs,
+      signal: runSignal,
+      archiveWhenDone: config.archiveThreads,
+      onThread: (threadId) => deps.store.updateRun(run.id, { threadId })
+    });
+    if (runSignal.aborted) throw new Error(STOPPED_BY_USER);
+    const parsed = parseAnalysis(result.text, { hasRequirements });
+    if (!parsed.ok) throw new Error(`Model reply was not usable: ${parsed.problem}`);
+    const analysis = { ...parsed.analysis, issues: dedupeIssues(parsed.analysis.issues) };
+    deps.store.completeRun(run.id, { summary: analysis.summary, issueCount: analysis.issues.length, scores: analysis });
+    return { model, analysis };
+  } catch (error) {
+    recordRunEnded(context, model, run.id, runSignal.aborted, error);
+    return null;
+  }
+}
+
+/** Creates one run per model and runs them in parallel; each can be stopped alone through `runControllers`. */
 async function executeReviewModels(
-  deps: ReviewServiceDeps,
-  subject: ReviewSubject,
+  context: ModelRunContext,
   review: ReviewRow,
   models: ModelChoice[],
-  { workspace, prompt, hasRequirements }: PreparedReview,
-  config: ReviewConfig,
-  signal: AbortSignal,
-  changed: (payload: Record<string, unknown>) => void
+  changed: (payload: Record<string, unknown>) => void,
+  runControllers: Map<string, AbortController>
 ): Promise<Array<ReviewModelOutcome | null>> {
+  const { deps, subject, reviewSignal } = context;
   const runs = models.map((model) => ({ model, run: deps.store.createRun({ reviewId: review.id, ...model }) }));
   changed({ prId: subject.id, reviewId: review.id });
 
   return Promise.all(
-    runs.map(async ({ model, run }, index): Promise<ReviewModelOutcome | null> => {
-      deps.store.updateRun(run.id, { status: 'running' });
-      const environment: SpawnEnvironment | undefined = workspace.environment?.kind === 'worktree'
-        ? { ...workspace.environment, branchSlug: `${workspace.environment.branchSlug ?? 'codewink-review'}-${run.id.slice(0, 6)}-${index}` }
-        : workspace.environment;
+    runs.map(async ({ model, run }, index) => {
+      // Stopping the review aborts every run controller; stopping one model aborts only its own.
+      const runController = new AbortController();
+      const abortRun = () => runController.abort();
+      if (reviewSignal.aborted) runController.abort();
+      else reviewSignal.addEventListener('abort', abortRun, { once: true });
+      runControllers.set(run.id, runController);
       try {
-        const permissionMode = pickReviewPermissionMode(await deps.providerPermissionModes(model.providerId).catch(() => undefined));
-        if (!permissionMode) throw new Error(`Provider ${model.providerId} has no full-access permission mode for automated reviews`);
-        const result = await runModelInThread(deps.threads, deps.waiter, {
-          projectId: workspace.projectId,
-          environment,
-          model,
-          permissionMode,
-          title: `CodeWink review: ${subject.label} (${model.model})`,
-          prompt,
-          validate: (text) => {
-            const parsed = parseAnalysis(text, { hasRequirements });
-            return parsed.ok ? { ok: true } : { ok: false, problem: parsed.problem };
-          },
-          repairPrompt: getRepairPrompt,
-          timeoutMs: config.timeoutMs,
-          signal,
-          archiveWhenDone: config.archiveThreads,
-          onThread: (threadId) => deps.store.updateRun(run.id, { threadId })
-        });
-        const parsed = parseAnalysis(result.text, { hasRequirements });
-        if (!parsed.ok) throw new Error(`Model reply was not usable: ${parsed.problem}`);
-        const analysis = { ...parsed.analysis, issues: dedupeIssues(parsed.analysis.issues) };
-        deps.store.completeRun(run.id, { summary: analysis.summary, issueCount: analysis.issues.length, scores: analysis });
-        return { model, analysis };
-      } catch (error) {
-        deps.store.updateRun(run.id, { status: signal.aborted ? 'cancelled' : 'failed', error: errorMessage(error) });
-        deps.log.warn(`codewink: ${modelLabel(model)} failed on ${subject.id}: ${errorMessage(error)}`);
-        return null;
+        return await executeReviewModel(context, model, run, index, runController.signal);
       } finally {
+        reviewSignal.removeEventListener('abort', abortRun);
+        runControllers.delete(run.id);
         changed({ prId: subject.id, reviewId: review.id });
       }
     })
@@ -554,6 +618,7 @@ async function finalizeReview(deps: ReviewServiceDeps, context: FinalizeReviewCo
 export function createReviewService(deps: ReviewServiceDeps) {
   const queue: QueuedReview[] = [];
   const active = new Map<string, AbortController>();
+  const runControllers = new Map<string, AbortController>();
   const queueNotification = createCoordinatorNotifier(deps);
 
   const changed = (payload: Record<string, unknown>) => deps.publish(CHANGED_EVENT, payload);
@@ -647,14 +712,19 @@ export function createReviewService(deps: ReviewServiceDeps) {
           return;
         }
       }
-      const outcomes = await executeReviewModels(deps, subject, review, item.models, prepared, config, signal, changed);
+      const outcomes = await executeReviewModels({ deps, subject, prepared, config, reviewSignal: signal }, review, item.models, changed, runControllers);
       if (signal.aborted) {
         markCancelled(deps, review.id, coordinatorThreadId, queueNotification);
         return;
       }
       const succeeded = outcomes.filter((outcome): outcome is ReviewModelOutcome => outcome !== null);
       if (succeeded.length === 0) {
-        const errors = deps.store.listRuns(review.id).map((run) => run.error).filter(Boolean);
+        const finishedRuns = deps.store.listRuns(review.id);
+        if (finishedRuns.length > 0 && finishedRuns.every((run) => run.status === 'cancelled')) {
+          markCancelled(deps, review.id, coordinatorThreadId, queueNotification);
+          return;
+        }
+        const errors = finishedRuns.filter((run) => run.status === 'failed').map((run) => run.error).filter(Boolean);
         deps.store.setReviewStatus(review.id, 'failed', errors[0] ?? 'Every model failed');
         queueNotification(coordinatorThreadId, `Code review failed. Errors:\n${errors.join('\n')}`);
         return;
@@ -741,6 +811,14 @@ export function createReviewService(deps: ReviewServiceDeps) {
       }
       const controller = active.get(reviewId);
       if (!controller) return false;
+      controller.abort();
+      return true;
+    },
+
+    /** Stops one model of a running review; the other models keep going. */
+    stopModel(runId: string): boolean {
+      const controller = runControllers.get(runId);
+      if (!controller || controller.signal.aborted) return false;
       controller.abort();
       return true;
     },

@@ -235,6 +235,43 @@ describe('PrDetail review actions', () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith('cancelReview', { reviewId: 'rerun' }));
   });
 
+  it('stops a single model while the others keep running', async () => {
+    const call = makeRpc(detail('running'), { stopReviewModel: () => ({ stopped: true }) });
+    renderDetail(call);
+    const progress = await screen.findByRole('list', { name: 'Model progress' });
+    expect(within(progress).queryByRole('button', { name: 'Stop cursor/a' })).toBeNull();
+    expect(within(progress).getByRole('button', { name: 'Stop cursor/c' })).toBeTruthy();
+    fireEvent.click(within(progress).getByRole('button', { name: 'Stop cursor/b' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('stopReviewModel', { runId: 'run-b' }));
+    expect(call).not.toHaveBeenCalledWith('cancelReview', expect.anything());
+  });
+
+  it('offers Stop for the only model of a single-model review', async () => {
+    const data = detail('running');
+    data.runs = [{ ...data.runs[1] }];
+    const call = makeRpc(data, { stopReviewModel: () => ({ stopped: true }) });
+    renderDetail(call);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop cursor/b' }));
+    await waitFor(() => expect(call).toHaveBeenCalledWith('stopReviewModel', { runId: 'run-b' }));
+  });
+
+  it('warns that stopping the only running model cancels the review when nothing has finished', async () => {
+    const data = detail('running');
+    data.runs = [{ ...data.runs[1] }];
+    renderDetail(makeRpc(data));
+    const stop = await screen.findByRole('button', { name: 'Stop cursor/b' });
+    expect(stop.getAttribute('title')).toBe('No model has finished yet, so stopping this one cancels the review');
+  });
+
+  it('closes an error banner', async () => {
+    const call = makeRpc(detail('running'), { stopReviewModel: () => { throw new Error('stop failed'); } });
+    renderDetail(call);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop cursor/b' }));
+    expect(await screen.findByText('stop failed')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss message' }));
+    expect(screen.queryByText('stop failed')).toBeNull();
+  });
+
   it('shows both commits and reruns an outdated review', async () => {
     const data = completedWithFindings();
     data.pr.headSha = '8e87eeb123456';

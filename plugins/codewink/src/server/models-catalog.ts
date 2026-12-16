@@ -26,6 +26,8 @@ export interface CachedProviderCatalog {
   models: CatalogModelView[];
   error: string | null;
   timedOut: boolean;
+  /** Still fetching; returned only by progressive loads and never cached or persisted. */
+  loading?: boolean;
 }
 
 export interface ProviderCatalogStorage {
@@ -38,6 +40,11 @@ export interface ProviderCatalogLoadOptions {
   providerIds?: readonly string[];
   /** When true, returns cached/persisted entries immediately and refreshes stale providers in the background. */
   staleWhileRevalidate?: boolean;
+  /**
+   * With `staleWhileRevalidate` and nothing cached, waits for providers only up to `firstPaintMs`;
+   * slower ones come back as `loading` placeholders and `onUpdated` fires once they finish.
+   */
+  progressive?: boolean;
 }
 
 export interface ProviderCatalogLoaderDeps {
@@ -54,12 +61,18 @@ export interface ProviderCatalogLoaderDeps {
   /** How long a failed or timed-out provider entry is reused before retrying. */
   errorTtlMs?: number;
   providerTimeoutMs?: number;
+  /** How long a stale-while-revalidate load waits for uncached providers before returning placeholders. */
+  firstPaintMs?: number;
+  /** Completions of late providers within this window are published as one update. */
+  updateBatchMs?: number;
   now?: () => number;
 }
 
 const DEFAULT_CATALOG_TTL_MS = 5 * 60_000;
 const DEFAULT_ERROR_TTL_MS = 30_000;
 const DEFAULT_PROVIDER_TIMEOUT_MS = 15_000;
+const DEFAULT_FIRST_PAINT_MS = 2_500;
+const DEFAULT_UPDATE_BATCH_MS = 200;
 
 function reasoningLevelsOf(item: CatalogModel): string[] {
   if (!Array.isArray(item.supportedReasoningEfforts)) return [];
@@ -142,7 +155,10 @@ class ProviderCatalogRuntime {
   private readonly ttlMs: number;
   private readonly errorTtlMs: number;
   private readonly providerTimeoutMs: number;
+  private readonly firstPaintMs: number;
+  private readonly updateBatchMs: number;
   private readonly now: () => number;
+  private updateTimer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly entryCache = new Map<string, CachedEntry>();
   private readonly inFlightByProvider = new Map<string, InFlightItem<CachedProviderCatalog>>();
@@ -167,6 +183,8 @@ class ProviderCatalogRuntime {
     this.ttlMs = deps.ttlMs ?? DEFAULT_CATALOG_TTL_MS;
     this.errorTtlMs = deps.errorTtlMs ?? DEFAULT_ERROR_TTL_MS;
     this.providerTimeoutMs = deps.providerTimeoutMs ?? DEFAULT_PROVIDER_TIMEOUT_MS;
+    this.firstPaintMs = deps.firstPaintMs ?? DEFAULT_FIRST_PAINT_MS;
+    this.updateBatchMs = deps.updateBatchMs ?? DEFAULT_UPDATE_BATCH_MS;
     this.now = deps.now ?? Date.now;
     this.hydrated = !deps.storage;
   }
@@ -255,14 +273,19 @@ class ProviderCatalogRuntime {
   }
 
   /**
-   * Merges successful entries into the stored catalog. Failed or timed-out providers keep their
-   * last-known-good row; a row is removed only when the live provider list no longer contains it.
+   * Merges fetched entries into the stored catalog. Successful entries always replace the stored row;
+   * failed or timed-out entries are stored only when the provider has no row yet, so a last-known-good
+   * row is never overwritten by a failure. A row is removed only when the live provider list no
+   * longer contains it.
    */
   private persist(): Promise<void> {
     const storage = this.deps.storage;
     if (!storage || this.disposed || !this.dirty) return Promise.resolve();
     this.dirty = false;
     const fetched = [...this.entryCache.values()].filter((cached) => cached.at > 0 && cached.ok).map((cached) => cached.entry);
+    // Failed providers are stored only when there is no last-known-good row, so a provider that keeps
+    // failing still has a row and the stale-while-revalidate path never blocks on it.
+    const failed = [...this.entryCache.values()].filter((cached) => cached.at > 0 && !cached.ok).map((cached) => cached.entry);
     const liveIds = this.hasProviderList ? new Set(this.providerOrder) : null;
     const order = [...this.providerOrder];
     this.persistChain = this.persistChain
@@ -270,6 +293,7 @@ class ProviderCatalogRuntime {
         const rows = await this.readPersisted();
         if (this.disposed) return;
         for (const entry of fetched) rows.set(entry.providerId, entry);
+        for (const entry of failed) if (!rows.has(entry.providerId)) rows.set(entry.providerId, entry);
         if (liveIds) for (const id of [...rows.keys()]) if (!liveIds.has(id)) rows.delete(id);
         const ordered = [
           ...order.flatMap((id) => rows.get(id) ?? []),
@@ -397,10 +421,8 @@ class ProviderCatalogRuntime {
       .then(async ({ list: available, pruned }) => {
         const wanted = providerIds?.length ? available.filter((p) => providerIds.includes(p.id)) : available;
         const stale = wanted.filter((p) => !this.isFresh(this.entryCache.get(p.id)));
-        await Promise.all(stale.map((provider) => this.loadSingleProvider(provider, token, false)));
-        if (!this.isCurrent(token) || (stale.length === 0 && !pruned)) return;
-        await this.persist();
-        this.deps.onUpdated?.(this.snapshotEntries());
+        if (pruned && this.isLive(token)) this.scheduleUpdateNotice();
+        await Promise.all(stale.map((provider) => this.loadAndAnnounce(provider, token)));
       })
       .catch((error) => {
         this.deps.warn?.(`codewink: background model catalog refresh failed: ${errorMessage(error)}`);
@@ -425,6 +447,99 @@ class ProviderCatalogRuntime {
     return cachedEntries;
   }
 
+  /**
+   * Persists and publishes one update for completions that land within `updateBatchMs` of each other.
+   * The notice belongs to the current cache epoch: invalidate() or dispose() cancels it.
+   */
+  private scheduleUpdateNotice(): void {
+    if (this.updateTimer !== undefined || this.disposed) return;
+    const token = this.token();
+    const timer = setTimeout(() => {
+      this.activeTimers.delete(timer);
+      if (this.updateTimer === timer) this.updateTimer = undefined;
+      if (!this.isLive(token)) return;
+      void this.persist().then(() => {
+        if (this.isLive(token)) this.deps.onUpdated?.(this.snapshotEntries());
+      });
+    }, this.updateBatchMs);
+    this.updateTimer = timer;
+    this.activeTimers.add(timer);
+  }
+
+  private clearUpdateNotice(): void {
+    if (this.updateTimer === undefined) return;
+    clearTimeout(this.updateTimer);
+    this.activeTimers.delete(this.updateTimer);
+    this.updateTimer = undefined;
+  }
+
+  /**
+   * Fetches one provider and announces it once it settles. A forced refresh started meanwhile must
+   * not silence this: entry writes are generation-guarded in loadSingleProvider, so only
+   * invalidation (isLive) cancels the notice.
+   */
+  private loadAndAnnounce(provider: ProviderSummary, token: RequestToken): Promise<void> {
+    return this.loadSingleProvider(provider, token, false)
+      .then(() => {
+        if (this.isLive(token)) this.scheduleUpdateNotice();
+      })
+      .catch((error) => this.deps.warn?.(`codewink: model catalog load failed for ${provider.id}: ${errorMessage(error)}`));
+  }
+
+  private placeholderFor(provider: ProviderSummary): CachedProviderCatalog {
+    return {
+      providerId: provider.id,
+      displayName: provider.displayName ?? provider.id,
+      permissionModes: provider.capabilities?.permissionModes ?? [],
+      models: [],
+      error: null,
+      timedOut: false,
+      loading: true
+    };
+  }
+
+  /** Waits up to `ms`; resolves false on timeout. The timer is tracked so dispose() clears it. */
+  private settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const budget = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), ms);
+      this.activeTimers.add(timer);
+    });
+    return Promise.race([promise.then(() => true as const), budget]).finally(() => {
+      if (timer === undefined) return;
+      clearTimeout(timer);
+      this.activeTimers.delete(timer);
+    });
+  }
+
+  /**
+   * Loads uncached providers without letting one slow provider block the rest. On a cold load,
+   * whatever is ready within the first-paint budget is returned and the rest as `loading`
+   * placeholders. When some providers are already cached (for example the follow-up load after an
+   * update notice), the snapshot is returned at once with no waiting.
+   */
+  private async loadProgressive(providerIds?: readonly string[]): Promise<CachedProviderCatalog[]> {
+    const token = this.token();
+    const { list: available } = await this.fetchProviderList(false);
+    const wanted = providerIds ? available.filter((provider) => providerIds.includes(provider.id)) : available;
+    // In-flight fetches (such as the startup warm-up) still count as cold: waiting briefly for them
+    // lets fast providers appear on the first paint instead of as placeholders.
+    const coldStart = wanted.every((provider) => !this.entryCache.has(provider.id));
+    if (coldStart) {
+      const all = Promise.all(wanted.map((provider) => this.loadSingleProvider(provider, token, false)));
+      if (await this.settlesWithin(all, this.firstPaintMs)) {
+        const entries = await all;
+        if (this.isCurrent(token)) await this.persist();
+        return entries;
+      }
+    }
+    // Each late provider is announced as it settles, so a fast one is not held back by the slowest.
+    for (const provider of wanted) {
+      if (!this.isFresh(this.entryCache.get(provider.id))) void this.loadAndAnnounce(provider, token);
+    }
+    return wanted.map((provider) => this.entryCache.get(provider.id)?.entry ?? this.placeholderFor(provider));
+  }
+
   // ---- public API ---------------------------------------------------------
 
   async load(options: ProviderCatalogLoadOptions = {}): Promise<CachedProviderCatalog[]> {
@@ -435,6 +550,7 @@ class ProviderCatalogRuntime {
     if (!force && options.staleWhileRevalidate) {
       const stale = this.tryServeStale(providerIds);
       if (stale !== null) return stale;
+      if (options.progressive) return this.loadProgressive(providerIds);
     }
 
     if (force) this.generation++;
@@ -459,6 +575,7 @@ class ProviderCatalogRuntime {
     this.providersListInFlight = null;
     this.hydrated = true;
     this.hydrating = null;
+    this.clearUpdateNotice();
     if (!dispose) return;
     for (const timer of this.activeTimers) clearTimeout(timer);
     this.activeTimers.clear();

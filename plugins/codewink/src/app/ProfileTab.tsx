@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { relativeTime } from './format.ts';
 import { useSettingsAction } from './settings-action.ts';
 import type { ConfigSnapshot, Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 const AUTH_LABELS: Record<string, string> = { gh: 'gh CLI', 'git-credential': 'git credential helper', setting: 'pasted token' };
 
@@ -118,7 +119,7 @@ function InstructionsSection({ rpc, config, onChanged }: { rpc: Rpc; config: Con
     <section className="cn-section" aria-labelledby="cn-instructions-heading">
       <h3 id="cn-instructions-heading">Custom review instructions</h3>
       <p className="cn-muted cn-small">Manage the instructions available for reviews and choose a default.</p>
-      {action.error ? <p className="cn-banner cn-banner-error">{action.error}</p> : null}
+      {action.error ? <Banner tone="error" role="alert" onDismiss={action.clearError}>{action.error}</Banner> : null}
       <div className="cn-prompt-library">
         <div className="cn-prompt-library-toolbar">
           <label className="cn-field"><span>Prompt</span><select className="cn-select" aria-label="Prompt" value={creating ? '' : selectedId ?? ''} disabled={isDirty && !creating} onChange={(event) => { setCreating(false); showPrompt(event.target.value || null); }}>

@@ -437,4 +437,211 @@ describe('createProviderCatalogLoader', () => {
     expect(set).toHaveBeenCalledTimes(1);
     loader.dispose();
   });
+
+  it('returns fast providers first and slow ones as loading placeholders on a progressive cold load', async () => {
+    let releaseSlow!: () => void;
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'fast', available: true, displayName: 'Fast', capabilities: { permissionModes: ['full'] } },
+        { id: 'slow', available: true, displayName: 'Slow', capabilities: { permissionModes: ['full'] } }
+      ],
+      loadProviderModels: async (providerId) => {
+        if (providerId === 'slow') await new Promise<void>((resolve) => { releaseSlow = resolve; });
+        return { models: [{ id: `${providerId}-1`, model: providerId, supportedReasoningEfforts: [] }] };
+      },
+      onUpdated,
+      firstPaintMs: 10
+    });
+
+    const first = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(first.map((entry) => [entry.providerId, entry.models.length, entry.loading ?? false])).toEqual([
+      ['fast', 1, false],
+      ['slow', 0, true]
+    ]);
+    expect(onUpdated).not.toHaveBeenCalled();
+
+    releaseSlow();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+    const next = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(next.map((entry) => [entry.providerId, entry.models.length, entry.loading ?? false])).toEqual([
+      ['fast', 1, false],
+      ['slow', 1, false]
+    ]);
+    loader.dispose();
+  });
+
+  it('publishes each late provider as it settles instead of waiting for the slowest', async () => {
+    const releases = new Map<string, () => void>();
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'medium', available: true, displayName: 'Medium' },
+        { id: 'slowest', available: true, displayName: 'Slowest' }
+      ],
+      loadProviderModels: async (providerId) => {
+        await new Promise<void>((resolve) => releases.set(providerId, resolve));
+        return { models: [{ id: `${providerId}-1`, model: providerId, supportedReasoningEfforts: [] }] };
+      },
+      onUpdated,
+      firstPaintMs: 5,
+      updateBatchMs: 5
+    });
+
+    await loader.load({ staleWhileRevalidate: true, progressive: true });
+    releases.get('medium')!();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+    const snapshot = onUpdated.mock.calls[0][0] as CachedProviderCatalog[];
+    expect(snapshot.map((entry) => entry.providerId)).toEqual(['medium']);
+
+    releases.get('slowest')!();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(2));
+    loader.dispose();
+  });
+
+  it('still announces a progressive load when a scoped forced refresh starts meanwhile', async () => {
+    let releaseSlow!: () => void;
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'slow', available: true, displayName: 'Slow' },
+        { id: 'other', available: true, displayName: 'Other' }
+      ],
+      loadProviderModels: async (providerId) => {
+        if (providerId === 'slow') await new Promise<void>((resolve) => { releaseSlow = resolve; });
+        return { models: [{ id: `${providerId}-1`, model: providerId, supportedReasoningEfforts: [] }] };
+      },
+      onUpdated,
+      firstPaintMs: 5,
+      updateBatchMs: 5
+    });
+
+    const first = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(first.find((entry) => entry.providerId === 'slow')?.loading).toBe(true);
+    await loader.load({ refresh: true, providerIds: ['other'] });
+    releaseSlow();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalled());
+    const latest = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(latest.find((entry) => entry.providerId === 'slow')).toMatchObject({ models: [{ id: 'slow-1' }] });
+    expect(latest.find((entry) => entry.providerId === 'slow')?.loading).toBeUndefined();
+    loader.dispose();
+  });
+
+  it('answers the follow-up load after an update notice at once while another provider is still slow', async () => {
+    const releases = new Map<string, () => void>();
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'medium', available: true, displayName: 'Medium' },
+        { id: 'slowest', available: true, displayName: 'Slowest' }
+      ],
+      loadProviderModels: async (providerId) => {
+        await new Promise<void>((resolve) => releases.set(providerId, resolve));
+        return { models: [{ id: `${providerId}-1`, model: providerId, supportedReasoningEfforts: [] }] };
+      },
+      onUpdated,
+      firstPaintMs: 400,
+      updateBatchMs: 1
+    });
+
+    const first = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(first.every((entry) => entry.loading)).toBe(true);
+    releases.get('medium')!();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+
+    // Before the fix this waited the whole first-paint budget for the still-slow provider.
+    const startedAt = Date.now();
+    const followUp = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(Date.now() - startedAt).toBeLessThan(200);
+    expect(followUp.map((entry) => [entry.providerId, entry.loading ?? false])).toEqual([['medium', false], ['slowest', true]]);
+    releases.get('slowest')!();
+    loader.dispose();
+  });
+
+  it('drops a pending update notice when the cache is invalidated', async () => {
+    let releaseSlow!: () => void;
+    const onUpdated = vi.fn();
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'slow', available: true, displayName: 'Slow' }],
+      loadProviderModels: async () => {
+        await new Promise<void>((resolve) => { releaseSlow = resolve; });
+        return { models: [{ id: 'm', model: 'M', supportedReasoningEfforts: [] }] };
+      },
+      onUpdated,
+      firstPaintMs: 1,
+      updateBatchMs: 20
+    });
+
+    await loader.load({ staleWhileRevalidate: true, progressive: true });
+    releaseSlow();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    loader.invalidate();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(onUpdated).not.toHaveBeenCalled();
+    loader.dispose();
+  });
+
+  it('announces each provider during background revalidation instead of waiting for the slowest', async () => {
+    let time = 1_000;
+    const releases = new Map<string, () => void>();
+    const onUpdated = vi.fn();
+    const stored: CachedProviderCatalog[] = [
+      { providerId: 'fast', displayName: 'Fast', permissionModes: [], models: [{ id: 'old', label: 'Old', reasoningLevels: [] }], error: null, timedOut: false },
+      { providerId: 'slow', displayName: 'Slow', permissionModes: [], models: [{ id: 'old', label: 'Old', reasoningLevels: [] }], error: null, timedOut: false }
+    ];
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [
+        { id: 'fast', available: true, displayName: 'Fast' },
+        { id: 'slow', available: true, displayName: 'Slow' }
+      ],
+      loadProviderModels: async (providerId) => {
+        await new Promise<void>((resolve) => releases.set(providerId, resolve));
+        return { models: [{ id: 'new', model: 'New', supportedReasoningEfforts: [] }] };
+      },
+      storage: { get: async () => stored, set: async () => undefined },
+      onUpdated,
+      updateBatchMs: 1,
+      now: () => time
+    });
+
+    const cached = await loader.load({ staleWhileRevalidate: true, progressive: true });
+    expect(cached.map((entry) => entry.models[0].id)).toEqual(['old', 'old']);
+    await vi.waitFor(() => expect(releases.size).toBe(2));
+    releases.get('fast')!();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(1));
+    const snapshot = onUpdated.mock.calls[0][0] as CachedProviderCatalog[];
+    expect(snapshot.find((entry) => entry.providerId === 'fast')?.models[0].id).toBe('new');
+    expect(snapshot.find((entry) => entry.providerId === 'slow')?.models[0].id).toBe('old');
+    releases.get('slow')!();
+    await vi.waitFor(() => expect(onUpdated).toHaveBeenCalledTimes(2));
+    time += 1;
+    loader.dispose();
+  });
+
+  it('waits for every provider on a non-progressive cold load', async () => {
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'slow', available: true, displayName: 'Slow' }],
+      loadProviderModels: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        return { models: [{ id: 'm', model: 'M', supportedReasoningEfforts: [] }] };
+      },
+      firstPaintMs: 1
+    });
+    const entries = await loader.load({ staleWhileRevalidate: true });
+    expect(entries[0]).toMatchObject({ providerId: 'slow', models: [{ id: 'm' }] });
+    expect(entries[0].loading).toBeUndefined();
+    loader.dispose();
+  });
+
+  it('persists a failing provider without a last-known-good row so later loads do not block on it', async () => {
+    let stored: CachedProviderCatalog[] | undefined;
+    const loader = createProviderCatalogLoader({
+      listProviders: async () => [{ id: 'broken', available: true, displayName: 'Broken' }],
+      loadProviderModels: async () => { throw new Error('ENOENT'); },
+      storage: { get: async () => stored, set: async (entries) => { stored = entries; } }
+    });
+    await loader.load();
+    expect(stored).toEqual([expect.objectContaining({ providerId: 'broken', error: 'ENOENT', models: [] })]);
+    loader.dispose();
+  });
 });

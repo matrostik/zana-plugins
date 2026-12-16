@@ -6,12 +6,12 @@ import { useCachedRpcList } from './useCachedRpcList.ts';
 export function useAvailableModels(rpc: Rpc) {
   const readCache = useCallback(() => getCachedAvailableModels(rpc), [rpc]);
   const writeCache = useCallback((list: AvailableProvider[]) => setCachedAvailableModels(rpc, list), [rpc]);
-  const { items, error, refreshing, refresh } = useCachedRpcList<AvailableProvider>({
+  const { items, error, refreshing, refresh, clearError } = useCachedRpcList<AvailableProvider>({
     rpc,
     method: 'availableModels',
     readCache,
     writeCache,
     reloadEvent: MODELS_CATALOG_EVENT
   });
-  return { providers: items, error, refreshing, refresh };
+  return { providers: items, error, refreshing, refresh, clearError };
 }

@@ -433,6 +433,7 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
   });
 
   zcc.rpc.method('cancelReview', (args) => ({ cancelled: reviews.cancelReview(asString(asRecord(args), 'reviewId')) }));
+  zcc.rpc.method('stopReviewModel', (args) => ({ stopped: reviews.stopModel(asString(asRecord(args), 'runId')) }));
 
   zcc.rpc.method('diff', async (args) => {
     const record = asRecord(args);
@@ -691,6 +692,7 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
     const providerIds = asStringArray(record, 'providerIds');
     return availableModels({
       refresh: record.refresh === true,
+      progressive: true,
       ...(providerIds.length > 0 ? { providerIds } : {})
     });
   });
@@ -699,20 +701,22 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
     const providerIds = asStringArray(record, 'providerIds');
     return availableFixModels(asString(record, 'providerId') || undefined, {
       refresh: record.refresh === true,
+      progressive: true,
       ...(providerIds.length > 0 ? { providerIds } : {})
     });
   });
 
-  async function availableFixModels(providerId?: string, options: { refresh?: boolean; providerIds?: string[] } = {}): Promise<FixProvider[]> {
+  async function availableFixModels(providerId?: string, options: { refresh?: boolean; progressive?: boolean; providerIds?: string[] } = {}): Promise<FixProvider[]> {
     const requestedIds = providerId ? [providerId] : options.providerIds?.length ? options.providerIds : undefined;
     const entries = (await providerCatalog.load({
       refresh: options.refresh,
       providerIds: requestedIds,
-      staleWhileRevalidate: options.refresh !== true
+      staleWhileRevalidate: options.refresh !== true,
+      progressive: options.progressive
     })).filter((entry) => !providerId || entry.providerId === providerId);
     return entries.map((entry) => {
       const permissionModes = entry.permissionModes.filter((mode) => FIX_PERMISSION_MODES.some((allowed) => allowed === mode));
-      if (!permissionModes.length) {
+      if (!permissionModes.length && !entry.loading) {
         return { providerId: entry.providerId, displayName: entry.displayName, permissionModes, models: [], error: 'No supported fix mode.' };
       }
       return {
@@ -720,19 +724,21 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
         displayName: entry.displayName,
         permissionModes,
         models: entry.models,
-        error: entry.error
+        error: entry.error,
+        ...(entry.loading ? { loading: true } : {})
       };
     });
   }
 
-  async function availableModels(options: { refresh?: boolean; providerIds?: string[] } = {}): Promise<AvailableProvider[]> {
+  async function availableModels(options: { refresh?: boolean; progressive?: boolean; providerIds?: string[] } = {}): Promise<AvailableProvider[]> {
     const entries = await providerCatalog.load({
       refresh: options.refresh,
       providerIds: options.providerIds,
-      staleWhileRevalidate: options.refresh !== true
+      staleWhileRevalidate: options.refresh !== true,
+      progressive: options.progressive
     });
     return entries.map((entry) => {
-      if (!pickReviewPermissionMode(entry.permissionModes)) {
+      if (!entry.loading && !pickReviewPermissionMode(entry.permissionModes)) {
         return {
           providerId: entry.providerId,
           displayName: entry.displayName,
@@ -744,10 +750,13 @@ export default async function createCodewinkPlugin(zcc: ZccPluginApi, deps: Code
         providerId: entry.providerId,
         displayName: entry.displayName,
         error: entry.error,
-        models: entry.models
+        models: entry.models,
+        ...(entry.loading ? { loading: true } : {})
       };
     });
   }
+
+  zcc.rpc.method('reviewModels', async () => sanitizeModels(await zcc.storage.kv.get(MODELS_KEY)));
 
   zcc.rpc.method('setModels', async (args) => {
     const models = sanitizeModels(asRecord(args).models);

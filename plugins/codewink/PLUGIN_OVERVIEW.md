@@ -31,6 +31,12 @@ Like Git Tree, this plugin installs from pre-built artifacts committed alongside
 
 ## Changelog
 
+### Unreleased
+
+- **Stop a Review or a Single Model**: While a review runs, each model gets its own **Stop** button in the progress banner. The other models keep going, and the review finishes with whatever they produce. **Cancel review** still stops everything. Stopping every model one by one ends the review as cancelled.
+- **Faster Model Loading**: The model pickers no longer wait for the slowest provider. Providers that answer within about 2.5 seconds show right away, and slower ones show "Loading models…" until they finish. Providers that keep failing are cached too, so they stop holding up later loads. The **AI Model** settings tab opens without waiting for GitHub account lookups.
+- **Dismissible Messages**: Error and notice banners have a close (✕) button.
+
 ### 0.3.0
 
 - **Branch & Commit Local Review Scopes**: Review any local or remote branch (`--scope branch --branch <ref>`) without switching checkouts, or replay and review selected commits (`--scope commits --commits <sha1>,<sha2>`) with paged commit history and commit-level staleness tracking.

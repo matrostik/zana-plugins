@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { REVIEW_THREAD_MODES, type ModelChoice, type ReviewThreadMode } from '../server/types.ts';
 import { ModelPriorityPicker } from './ModelSearchPicker.tsx';
 import { NumberSetting } from './SettingFields.tsx';
 import { useSettingsAction } from './settings-action.ts';
 import type { AvailableProvider, ConfigSnapshot, Rpc } from './types.ts';
+import { Banner } from './Banner.tsx';
 
 const WORKSPACE_LABELS: Record<string, string> = {
   worktree: 'Fresh worktree of the matching Zana project',
@@ -21,8 +22,10 @@ interface ModelsSectionProps {
   rpc: Rpc;
   models: ModelChoice[];
   onSaved(): void;
+  onModelsSaved(models: ModelChoice[]): void;
   providers: AvailableProvider[] | null;
   providersError: string | null;
+  onClearProvidersError(): void;
   refreshingProviders: boolean;
   onRefreshProviders: () => void;
 }
@@ -31,8 +34,10 @@ function ModelsSection({
   rpc,
   models,
   onSaved,
+  onModelsSaved,
   providers,
   providersError,
+  onClearProvidersError,
   refreshingProviders,
   onRefreshProviders
 }: ModelsSectionProps) {
@@ -63,7 +68,7 @@ function ModelsSection({
       <p className="cn-muted cn-small">
         Choose a provider and model for each priority. Reviews use every selected model together for consensus (up to 5).
       </p>
-      {shownError ? <p className="cn-banner cn-banner-error">{shownError}</p> : null}
+      {shownError ? <Banner tone="error" role="alert" onDismiss={() => { action.clearError(); onClearProvidersError(); }}>{shownError}</Banner> : null}
       {!providers ? (
         <p className="cn-muted">Loading providers…</p>
       ) : providers.length === 0 ? (
@@ -76,8 +81,9 @@ function ModelsSection({
         saved={action.saved}
         onSave={() =>
           void action.run(async () => {
-            await rpc.call('setModels', { models: draft });
+            const saved = await rpc.call('setModels', { models: draft });
             dirtyRef.current = false;
+            onModelsSaved(Array.isArray(saved) ? (saved as ModelChoice[]) : draft);
           })
         }
       />
@@ -105,7 +111,7 @@ function SaveModelsBar({ count, saved, onSave }: { count: number; saved: boolean
 
 function ExecutionSection({ rpc, config, onChanged }: { rpc: Rpc; config: ConfigSnapshot; onChanged(): void }) {
   const { settings, limits } = config;
-  const { error, saved, run } = useSettingsAction(onChanged);
+  const { error, saved, run, clearError } = useSettingsAction(onChanged);
   const save = (patch: Record<string, unknown>) => void run(() => rpc.call('setSettings', patch));
   const hasMissingProject = settings.fallbackProjectId !== null && !config.projects.some((project) => project.id === settings.fallbackProjectId);
   const reviewThreadModes = config.reviewThreadModes ?? REVIEW_THREAD_MODES;
@@ -117,7 +123,7 @@ function ExecutionSection({ rpc, config, onChanged }: { rpc: Rpc; config: Config
       <p className="cn-muted cn-small">
         Fine-tune review timeouts, concurrency limits, workspace isolation, and board visibility.
       </p>
-      {error ? <p className="cn-banner cn-banner-error">{error}</p> : null}
+      {error ? <Banner tone="error" role="alert" onDismiss={clearError}>{error}</Banner> : null}
       <div className="cn-fields">
         <NumberSetting
           id="maxConcurrentReviews"
@@ -205,39 +211,56 @@ function ExecutionSection({ rpc, config, onChanged }: { rpc: Rpc; config: Config
 export function ModelTab({
   rpc,
   config,
-  initialModels,
+  configPending,
+  models,
+  onModelsSaved,
   onChanged,
   providers,
   providersError,
+  onClearProvidersError,
   refreshingProviders,
   onRefreshProviders
 }: {
   rpc: Rpc;
   config: ConfigSnapshot | null;
-  initialModels?: ModelChoice[];
+  /** What to show in place of the execution settings while the full config is loading or failed. */
+  configPending?: ReactNode;
+  /** The authoritative saved models; undefined until they are first loaded. */
+  models?: ModelChoice[];
+  onModelsSaved(models: ModelChoice[]): void;
   onChanged(): void;
   providers: AvailableProvider[] | null;
   providersError: string | null;
+  onClearProvidersError(): void;
   refreshingProviders: boolean;
   onRefreshProviders: () => void;
 }) {
   return (
     <>
-      <ModelsSection
-        rpc={rpc}
-        models={config?.models ?? initialModels ?? []}
-        onSaved={onChanged}
-        providers={providers}
-        providersError={providersError}
-        refreshingProviders={refreshingProviders}
-        onRefreshProviders={onRefreshProviders}
-      />
+      {models === undefined ? (
+        <section className="cn-section" aria-labelledby="cn-models-heading">
+          <h3 id="cn-models-heading">Review models</h3>
+          <p className="cn-muted">Loading models…</p>
+        </section>
+      ) : (
+        <ModelsSection
+          rpc={rpc}
+          models={models}
+          onSaved={onChanged}
+          onModelsSaved={onModelsSaved}
+          providers={providers}
+          providersError={providersError}
+          onClearProvidersError={onClearProvidersError}
+          refreshingProviders={refreshingProviders}
+          onRefreshProviders={onRefreshProviders}
+        />
+      )}
       {config ? (
         <ExecutionSection rpc={rpc} config={config} onChanged={onChanged} />
       ) : (
         <section className="cn-section" aria-labelledby="cn-execution-heading">
           <h3 id="cn-execution-heading">Review execution</h3>
-          <p className="cn-muted">Loading execution settings…</p>
+          {configPending ?? <p className="cn-muted">Loading execution settings…</p>}
         </section>
       )}
     </>

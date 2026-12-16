@@ -34,7 +34,7 @@ describe('PrDetail review progress', () => {
     renderDetail(detail('running', { createdAt: NOW - 84_000, completedAt: null }));
     await screen.findByRole('status');
     vi.setSystemTime(NOW + 5_000);
-    expect(await screen.findByText(/1m 29s/, undefined, { timeout: 2_500 })).toBeTruthy();
+    expect(await screen.findByText(/model\(s\) done · 1m 29s/, undefined, { timeout: 2_500 })).toBeTruthy();
   });
 
   it('hides the loading ring and shows the total time after the review completes', async () => {

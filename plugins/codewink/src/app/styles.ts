@@ -176,6 +176,18 @@ export const CODEWINK_STYLES = `
 .cn-banner-warn code { overflow-wrap: anywhere; }
 .cn-banner-watch { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .cn-banner-error { border-color: var(--cn-danger); background: color-mix(in srgb, var(--cn-danger) 10%, var(--cn-card)); color: var(--cn-text); }
+.cn-banner-dismissible { display: flex; align-items: flex-start; gap: 8px; }
+.cn-review-progress .cn-run-progress { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.cn-run-progress-row { display: flex; align-items: center; gap: 10px; min-height: 26px; }
+.cn-run-progress-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50%; }
+.cn-run-dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px; background: var(--cn-muted); }
+.cn-run-dot-running { background: var(--cn-warn); }
+.cn-run-dot-completed { background: var(--cn-ok); }
+.cn-run-dot-failed { background: var(--cn-danger); }
+.cn-banner-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.cn-banner-close { appearance: none; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin: -2px -6px -2px 0; padding: 0; border: none; border-radius: 4px; background: transparent; color: var(--cn-muted); cursor: pointer; }
+.cn-banner-close:hover { background: var(--cn-hover); color: var(--cn-text); }
+.cn-banner-close:focus-visible { outline: 2px solid var(--cn-accent); outline-offset: 1px; }
 .cn-table { width: 100%; border-collapse: collapse; }
 .cn-table th, .cn-table td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--cn-border); vertical-align: middle; }
 .cn-table th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--cn-muted); background: color-mix(in srgb, var(--cn-bg) 50%, var(--cn-card)); }

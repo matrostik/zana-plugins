@@ -52,6 +52,8 @@ export interface FixProvider {
   error: string | null;
   permissionModes: string[];
   models: Array<{ id: string; label: string; reasoningLevels: string[] }>;
+  /** The provider's models are still being fetched; a realtime update follows. */
+  loading?: boolean;
 }
 
 export interface PullRequestRow {
