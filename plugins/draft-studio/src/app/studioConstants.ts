@@ -1,0 +1,152 @@
+import { findTargetLanguage } from '../shared/languages.ts';
+import type { ImproveToneId } from '../shared/protocol.ts';
+
+const STORAGE_KEY = 'zcc:draft-studio:studio-draft:v1';
+
+export function draftStorageKey(projectId?: string): string {
+  return projectId ? `${STORAGE_KEY}:project:${projectId}` : STORAGE_KEY;
+}
+
+export interface ImproveToneOption {
+  id: ImproveToneId;
+  label: string;
+  desc: string;
+}
+
+export const IMPROVE_TONES: ImproveToneOption[] = [
+  { id: 'standard', label: 'Standard', desc: 'Fix grammar & clarity while keeping your natural tone and length.' },
+  { id: 'casual', label: 'Casual', desc: 'Relaxed, everyday phrasing — natural without sounding stiff.' },
+  { id: 'conversational', label: 'Conversational', desc: 'Warm, natural, and easy to read — like speaking clearly.' },
+  { id: 'formal', label: 'Professional', desc: 'Polished, respectful phrasing for emails, PRs, or stakeholders.' },
+  { id: 'technical', label: 'Technical', desc: 'Precise, unambiguous engineering phrasing without fluff.' }
+];
+
+export const PRESET_IDS = {
+  improve: 'improve',
+  executive: 'executive',
+  spec: 'spec',
+  custom: 'custom',
+  translate: 'translate'
+} as const;
+
+export type StudioPresetId = (typeof PRESET_IDS)[keyof typeof PRESET_IDS];
+export const VALID_PRESET_IDS: ReadonlySet<string> = new Set(Object.values(PRESET_IDS));
+
+export interface PresetDef {
+  id: StudioPresetId;
+  title: string;
+  icon: string;
+  desc: string;
+  instruction?: string;
+  tone: ImproveToneId;
+}
+
+export const STUDIO_PRESETS: PresetDef[] = [
+  {
+    id: PRESET_IDS.improve,
+    title: 'Improve writing',
+    icon: '✨',
+    desc: 'Fix grammar, phrasing & punctuation without extending length.',
+    tone: 'standard'
+  },
+  {
+    id: PRESET_IDS.executive,
+    title: 'Summarize',
+    icon: '⚡',
+    desc: 'Condense into punchy bullet points.',
+    instruction: 'Summarize the core request into crisp, high-level executive bullet points.',
+    tone: 'formal'
+  },
+  {
+    id: PRESET_IDS.spec,
+    title: 'Create a technical spec',
+    icon: '📐',
+    desc: 'Format with Goals, Context, Steps.',
+    instruction: 'Transform into a structured technical spec with ## Goal, ## Architecture, and ## Implementation Steps.',
+    tone: 'technical'
+  }
+];
+
+export function getActionButtonLabel(presetId: string, isRunning: boolean): string {
+  switch (presetId) {
+    case PRESET_IDS.improve:
+      return isRunning ? 'Improving...' : 'Improve text';
+    case PRESET_IDS.executive:
+      return isRunning ? 'Summarizing...' : 'Summarize';
+    case PRESET_IDS.spec:
+      return isRunning ? 'Creating spec...' : 'Create spec';
+    case PRESET_IDS.custom:
+      return isRunning ? 'Running...' : 'Run instructions';
+    case PRESET_IDS.translate:
+      return isRunning ? 'Translating...' : 'Translate';
+    default:
+      return isRunning ? 'Transforming...' : 'Transform text';
+  }
+}
+
+export function getPipelineLabel(presetId: string, activeToneLabel: string, targetLanguage: string): string {
+  switch (presetId) {
+    case PRESET_IDS.improve:
+      return `\u2B07 Improve writing \u00B7 ${activeToneLabel}`;
+    case PRESET_IDS.translate:
+      return `\u2B07 Translate \u00B7 ${findTargetLanguage(targetLanguage)?.label ?? targetLanguage}`;
+    case PRESET_IDS.custom:
+      return '\u2B07 Custom instructions';
+    default:
+      return `\u2B07 ${STUDIO_PRESETS.find((p) => p.id === presetId)?.title ?? 'Refine pipeline'}`;
+  }
+}
+
+export interface DiscoveredModelOption {
+  id: string;
+  key: string;
+  label: string;
+  providerId: string;
+  isComposerMatch?: boolean;
+}
+
+export interface ProviderOption {
+  id: string;
+  displayName: string;
+  isComposerMatch?: boolean;
+  error?: string | null;
+  models: DiscoveredModelOption[];
+}
+
+export interface SttProviderOption {
+  id: string;
+  label: string;
+}
+
+/** Short provider names for the dictation card header. */
+export const STT_SHORT_LABELS: Record<string, string> = { system: 'Host STT', openai: 'OpenAI', 'google-gemini': 'Google Gemini', 'local-whisper': 'Local Whisper' };
+
+/** Providers that call a cloud API with the user's own key. */
+export function usesSttApiKey(provider: string): boolean {
+  return provider === 'openai' || provider === 'google-gemini';
+}
+
+export const STT_PROVIDER_OPTIONS: SttProviderOption[] = [
+  { id: 'google-gemini', label: 'Google Gemini' },
+  { id: 'local-whisper', label: 'Local Whisper (on this device)' },
+  { id: 'openai', label: 'OpenAI (Whisper)' },
+  { id: 'system', label: 'System (Zana Voice)' }
+];
+
+export const ZANA_ASSISTANT_FALLBACK: ProviderOption[] = [
+  {
+    id: 'assistant',
+    displayName: 'Zana Assistant',
+    models: [
+      {
+        id: 'assistant',
+        key: 'assistant',
+        label: 'Default Assistant (Host Agent)',
+        providerId: 'assistant'
+      }
+    ]
+  }
+];
+
+export const MODEL_RETRY_DELAYS_MS = [1500, 3000];
+
