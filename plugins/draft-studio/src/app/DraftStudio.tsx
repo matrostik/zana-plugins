@@ -25,7 +25,6 @@ import { appendTranscript } from './appendText.ts';
 import { copyToClipboard } from './clipboard.ts';
 import { DEFAULT_MIC_DEVICE_ID, type AudioPreferences } from '../shared/audioPreferences.ts';
 import { DEFAULT_TARGET_LANGUAGE, TARGET_LANGUAGE_OPTIONS, findTargetLanguage } from '../shared/languages.ts';
-import { sortModelsCheapestFirst } from '../shared/modelSorting.ts';
 import { readCachedAudioPreferences, writeCachedAudioPreferences } from './audioPreferencesStorage.ts';
 import {
   consumePendingStudioTab,
@@ -59,20 +58,33 @@ import {
   STT_SHORT_LABELS,
   STUDIO_PRESETS,
   VALID_PRESET_IDS,
-  ZANA_ASSISTANT_FALLBACK,
   draftStorageKey,
   getActionButtonLabel,
   getPipelineLabel,
   usesSttApiKey,
-  type DiscoveredModelOption,
-  type PresetDef,
-  type ProviderOption,
-  type StudioPresetId,
-  type SttProviderOption
+  type ProviderOption
 } from './studioConstants.ts';
 
 export { DRAFT_STUDIO_STYLES, draftStorageKey };
-
+// Symbols moved to studioConstants.ts stay importable from here so existing consumers keep working.
+export {
+  IMPROVE_TONES,
+  PRESET_IDS,
+  STT_PROVIDER_OPTIONS,
+  STUDIO_PRESETS,
+  VALID_PRESET_IDS,
+  getActionButtonLabel,
+  getPipelineLabel,
+  usesSttApiKey
+} from './studioConstants.ts';
+export type {
+  DiscoveredModelOption,
+  ImproveToneOption,
+  PresetDef,
+  ProviderOption,
+  StudioPresetId,
+  SttProviderOption
+} from './studioConstants.ts';
 
 export function DraftStudioDetachedPlaceholder({
   focusWindow,
@@ -176,7 +188,7 @@ export function DraftStudio({
   const [selectedProviderId, setSelectedProviderId] = useState<string>('assistant');
   const [selectedModelId, setSelectedModelId] = useState<string>('assistant');
   const [savedLlmSettings, setSavedLlmSettings] = useState<{ providerId: string; modelId?: string } | null>(null);
-  const [serverLlmProvider, setServerLlmProvider] = useState<string | null>(null);
+  const [, setServerLlmProvider] = useState<string | null>(null);
   const [autoCleanupEnabled, setAutoCleanupEnabled] = useState(true);
   const [lastUsedModel, setLastUsedModel] = useState<string | null>(null);
 
