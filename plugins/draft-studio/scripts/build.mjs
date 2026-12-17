@@ -137,7 +137,7 @@ function writeArtifactMetadata(filePath) {
 /**
  * Source contents inherit the Git checkout's line endings (CRLF on Windows). They are
  * JSON-escaped inside the map, so `git diff --ignore-space-at-eol` cannot hide them.
- * Canonicalize to LF so committed maps match across platforms.
+ * Canonicalize to LF so locally generated maps match across platforms.
  */
 function normalizeSourceMap(mapPath) {
   const sourceMap = JSON.parse(readFileSync(mapPath, 'utf8'));
@@ -158,7 +158,7 @@ async function buildServerArtifact() {
     platform: 'node',
     target: 'es2022',
     minify: true,
-    sourcemap: true,
+    sourcemap: 'external',
     banner: { js: NODE_ESM_REQUIRE_BANNER },
     plugins: [normalizeLocalEolPlugin()],
     external: ['@zana-ai/zcc-plugin-sdk', '@zana-ai/zcc-plugin-sdk/server']
@@ -179,7 +179,7 @@ async function buildAppArtifact() {
     target: 'es2022',
     jsx: 'automatic',
     minify: true,
-    sourcemap: true,
+    sourcemap: 'external',
     plugins: [hostReactPlugin(), normalizeLocalEolPlugin()],
     external: ['@zana-ai/zcc-plugin-sdk/server']
   });
