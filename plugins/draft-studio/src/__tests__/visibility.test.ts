@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  VISIBILITY_PRESETS,
-  detectVisibilityPreset,
-  isMicVisibleInScope,
+  DEFAULT_COMPOSER_MIC_ENABLED,
+  DEFAULT_SHOW_IN_PROJECTS,
+  isComposerMicVisible,
   normalizeVisibilitySettings,
   parseBooleanSetting,
-  parseMicVisibility
+  parseComposerMicEnabled
 } from '../shared/visibility.ts';
 
 describe('visibility helpers', () => {
@@ -18,64 +18,75 @@ describe('visibility helpers', () => {
     expect(parseBooleanSetting(undefined, false)).toBe(false);
   });
 
-  it('parses mic visibility options with safe fallback', () => {
-    expect(parseMicVisibility('both')).toBe('both');
-    expect(parseMicVisibility('main')).toBe('main');
-    expect(parseMicVisibility('projects')).toBe('projects');
-    expect(parseMicVisibility('off')).toBe('off');
-    expect(parseMicVisibility('everywhere')).toBe('both');
-    expect(parseMicVisibility(123)).toBe('both');
+  it('parses composerMicEnabled with boolean, string, and legacy micVisibility compatibility', () => {
+    expect(parseComposerMicEnabled(undefined)).toBe(DEFAULT_COMPOSER_MIC_ENABLED);
+    expect(parseComposerMicEnabled({ composerMicEnabled: false })).toBe(false);
+    expect(parseComposerMicEnabled({ composerMicEnabled: 'false' })).toBe(false);
+    expect(parseComposerMicEnabled({ composerMicEnabled: 'TRUE' })).toBe(true);
+
+    // Backwards compatibility with legacy micVisibility values
+    expect(parseComposerMicEnabled({ micVisibility: 'off' })).toBe(false);
+    expect(parseComposerMicEnabled({ micVisibility: 'false' })).toBe(false);
+    expect(parseComposerMicEnabled({ micVisibility: 'both' })).toBe(true);
+    expect(parseComposerMicEnabled({ micVisibility: 'main' })).toBe(true);
+    expect(parseComposerMicEnabled({ micVisibility: 'projects' })).toBe(true);
+
+    // Explicit composerMicEnabled takes precedence over legacy micVisibility
+    expect(parseComposerMicEnabled({ composerMicEnabled: false, micVisibility: 'both' })).toBe(false);
+    expect(parseComposerMicEnabled({ composerMicEnabled: true, micVisibility: 'off' })).toBe(true);
   });
 
-  it('normalizes raw visibility settings with defaults', () => {
+  it('normalizes raw visibility settings with defaults and preserves legacy scope until overridden', () => {
     expect(normalizeVisibilitySettings(undefined)).toEqual({
-      showHomeWidget: true,
-      showInProjects: true,
-      micVisibility: 'both'
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: DEFAULT_COMPOSER_MIC_ENABLED
     });
 
     expect(
       normalizeVisibilitySettings({
-        showHomeWidget: 'false',
         showInProjects: false,
-        micVisibility: 'projects'
+        composerMicEnabled: 'false'
       })
     ).toEqual({
-      showHomeWidget: false,
       showInProjects: false,
-      micVisibility: 'projects'
+      composerMicEnabled: false
     });
-  });
 
-  it('detects matching presets or falls back to custom', () => {
-    for (const preset of VISIBILITY_PRESETS) {
-      expect(detectVisibilityPreset(preset.settings)).toBe(preset.id);
-    }
     expect(
-      detectVisibilityPreset({
-        showHomeWidget: true,
-        showInProjects: true,
+      normalizeVisibilitySettings({
+        showInProjects: 'false',
         micVisibility: 'off'
       })
-    ).toBe('custom');
-  });
+    ).toEqual({
+      showInProjects: false,
+      composerMicEnabled: false
+    });
 
-  it('evaluates composer mic visibility across global and project scopes', () => {
-    expect(isMicVisibleInScope('off', { kind: 'new-thread', projectId: 'p1' }, 'p1')).toBe(false);
-    expect(isMicVisibleInScope('both', { kind: 'new-thread', projectId: null }, null)).toBe(true);
-    expect(isMicVisibleInScope('both', { kind: 'new-thread', projectId: 'p1' }, 'p1')).toBe(true);
+    const mainOnly = normalizeVisibilitySettings({ micVisibility: 'main' });
+    expect(mainOnly).toEqual({
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: true,
+      legacyMicScope: 'main'
+    });
+    expect(isComposerMicVisible(mainOnly, false)).toBe(true);
+    expect(isComposerMicVisible(mainOnly, true)).toBe(false);
 
-    // Explicit scope.projectId takes precedence over outer context
-    expect(isMicVisibleInScope('projects', { kind: 'new-thread', projectId: null }, 'p1')).toBe(false);
-    expect(isMicVisibleInScope('main', { kind: 'new-thread', projectId: null }, 'p1')).toBe(true);
+    const projectsOnly = normalizeVisibilitySettings({ micVisibility: 'projects' });
+    expect(projectsOnly).toEqual({
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: true,
+      legacyMicScope: 'projects'
+    });
+    expect(isComposerMicVisible(projectsOnly, false)).toBe(false);
+    expect(isComposerMicVisible(projectsOnly, true)).toBe(true);
 
-    expect(isMicVisibleInScope('projects', { kind: 'new-thread', projectId: 'p1' }, null)).toBe(true);
-    expect(isMicVisibleInScope('main', { kind: 'new-thread', projectId: 'p1' }, null)).toBe(false);
-
-    // Thread scopes without scope.projectId rely on ZccContext.projectId
-    expect(isMicVisibleInScope('projects', { kind: 'thread' }, 'p1')).toBe(true);
-    expect(isMicVisibleInScope('projects', { kind: 'thread' }, null)).toBe(false);
-    expect(isMicVisibleInScope('main', { kind: 'thread' }, 'p1')).toBe(false);
-    expect(isMicVisibleInScope('main', { kind: 'thread' }, null)).toBe(true);
+    // Explicit composerMicEnabled clears the legacy scope restriction
+    const overridden = normalizeVisibilitySettings({ micVisibility: 'main', composerMicEnabled: true });
+    expect(overridden).toEqual({
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: true
+    });
+    expect(isComposerMicVisible(overridden, true)).toBe(true);
+    expect(isComposerMicVisible(overridden, false)).toBe(true);
   });
 });

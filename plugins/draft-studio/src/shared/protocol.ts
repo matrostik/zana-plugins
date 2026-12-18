@@ -72,7 +72,7 @@ export type SttProviderId = (typeof STT_PROVIDER_IDS)[number] | string;
 export const LLM_PROVIDER_IDS = ['none', 'anthropic', 'google', 'openai', 'assistant'] as const;
 export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number] | string;
 
-export const TONE_IDS = ['standard', 'casual', 'conversational', 'formal', 'technical', 'custom'] as const;
+export const TONE_IDS = ['standard', 'grammar', 'casual', 'conversational', 'formal', 'technical', 'custom'] as const;
 export type ToneId = (typeof TONE_IDS)[number];
 export type ImproveToneId = Exclude<ToneId, 'custom'>;
 

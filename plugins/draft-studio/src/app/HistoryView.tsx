@@ -15,6 +15,7 @@ import {
   groupEntriesByDate
 } from './historyFormatters.ts';
 import { useSafeZccNavigate } from './safeSdk.ts';
+import { SELECTION_CONTEXT_MENU_STYLES } from './studioStyles.ts';
 import { useHistoryEntries, type HistoryRpcClient } from './useHistoryEntries.ts';
 
 export { formatDuration, formatEntryKindLabel, formatRelativeTime, groupEntriesByDate };
@@ -319,6 +320,8 @@ export const HISTORY_VIEW_STYLES = `
     color: #facc15;
   }
 
+${SELECTION_CONTEXT_MENU_STYLES}
+
   @media (max-width: 780px) {
     .ds-history-split {
       flex-direction: column;
@@ -599,7 +602,7 @@ function HistoryEmptyOrErrorState({
         <div style={{ fontSize: 12, color: 'var(--ds-text-muted)', lineHeight: 1.45 }}>
           {hasActiveFilters
             ? 'Try clearing your search or adjusting filters to see more entries.'
-            : 'Dictate from any composer, the Home card, or Draft Studio — or refine text in Studio — and it will appear here automatically.'}
+            : 'Dictate from any composer or Draft Studio — or refine text in Studio — and it will appear here automatically.'}
         </div>
         {hasActiveFilters ? (
           <button type="button" className="ds-btn" onClick={onResetFilters}>Reset filters</button>
@@ -815,6 +818,7 @@ export function HistoryView({
               onToggleStar={(entry) => void history.toggleStar(entry)}
               onDelete={(entry) => void history.deleteEntry(entry)}
               onOpenThread={typeof navigate?.toThread === 'function' ? (id) => navigate.toThread(id) : undefined}
+              onStatusNotice={onStatusNotice}
               copiedTarget={copiedTarget}
             />
           ) : null}

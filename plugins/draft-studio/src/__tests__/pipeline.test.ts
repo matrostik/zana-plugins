@@ -517,6 +517,19 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain(expectedPhrase);
   });
 
+  it('builds strict copy-editing prompt for grammar tone without rephrasing or tone changes', () => {
+    const prompt = buildSystemPrompt({
+      tone: 'grammar',
+      customPrompt: '',
+      dictionary: ['Zana']
+    });
+    expect(prompt).toContain('Fix ONLY grammar, spelling, and punctuation errors');
+    expect(prompt).toContain('Do NOT rephrase, rewrite, polish phrasing');
+    expect(prompt).toContain('Do NOT remove conversational words');
+    expect(prompt).toContain('Never translate the text.');
+    expect(prompt).toContain('- Zana');
+  });
+
   it('applies preset transformation instruction while preserving tone and dictionary', () => {
     const prompt = buildSystemPrompt({
       tone: 'formal',
@@ -628,6 +641,13 @@ describe('runRephrase', () => {
       { fetch: vi.fn(), log: logger(), assistant }
     );
     expect(capturedInstructions[2]).toContain('into Ukrainian');
+
+    await runRephrase(
+      { text: 'their going home', tone: 'grammar' },
+      settings({ llmProvider: 'assistant' }),
+      { fetch: vi.fn(), log: logger(), assistant }
+    );
+    expect(capturedInstructions[3]).toContain('Fix ONLY grammar, spelling, and punctuation errors');
 
     const invalidLang = await runRephrase(
       { text: 'hello world', targetLanguage: 'klingon' },

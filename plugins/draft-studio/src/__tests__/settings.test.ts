@@ -15,9 +15,8 @@ describe('normalizeSettings', () => {
     expect(settings.tone).toBe('standard');
     expect(settings.inputLanguage).toBe('auto');
     expect(settings.keys).toEqual({ openai: '', google: '', anthropic: '' });
-    expect(settings.showHomeWidget).toBe(true);
     expect(settings.showInProjects).toBe(true);
-    expect(settings.micVisibility).toBe('both');
+    expect(settings.composerMicEnabled).toBe(true);
   });
 
   it('falls back to defaults for unknown select values', () => {
@@ -25,34 +24,31 @@ describe('normalizeSettings', () => {
       sttProvider: 'unknown-engine',
       llmProvider: 'unknown-llm',
       tone: 'pirate',
-      micVisibility: 'sidebar'
+      composerMicEnabled: 'maybe'
     });
     expect(settings.sttProvider).toBe('system');
     expect(settings.llmProvider).toBe('assistant');
     expect(settings.tone).toBe('standard');
-    expect(settings.micVisibility).toBe('both');
+    expect(settings.composerMicEnabled).toBe(true);
   });
 
-  it('normalizes surface visibility settings from booleans and strings', () => {
+  it('normalizes surface visibility settings from booleans, strings, and legacy micVisibility', () => {
     const disabled = normalizeSettings({
-      showHomeWidget: false,
       showInProjects: 'false',
-      micVisibility: 'projects'
+      composerMicEnabled: false
     });
-    expect(disabled.showHomeWidget).toBe(false);
     expect(disabled.showInProjects).toBe(false);
-    expect(disabled.micVisibility).toBe('projects');
+    expect(disabled.composerMicEnabled).toBe(false);
 
-    const mainOnly = normalizeSettings({
-      showHomeWidget: 'true',
+    const enabled = normalizeSettings({
       showInProjects: false,
-      micVisibility: 'main'
+      composerMicEnabled: 'true'
     });
-    expect(mainOnly.showHomeWidget).toBe(true);
-    expect(mainOnly.showInProjects).toBe(false);
-    expect(mainOnly.micVisibility).toBe('main');
+    expect(enabled.showInProjects).toBe(false);
+    expect(enabled.composerMicEnabled).toBe(true);
 
-    expect(normalizeSettings({ micVisibility: 'off' }).micVisibility).toBe('off');
+    expect(normalizeSettings({ micVisibility: 'off' }).composerMicEnabled).toBe(false);
+    expect(normalizeSettings({ micVisibility: 'projects' }).composerMicEnabled).toBe(true);
   });
 
   it('normalizes mic selection, sound cue toggle, and chime volume with defaults', () => {
@@ -73,7 +69,7 @@ describe('normalizeSettings', () => {
     expect(custom.soundCuesVolume).toBe(100);
   });
 
-  it.each(['standard', 'casual', 'conversational', 'formal', 'technical', 'custom'])('preserves valid tone %s', (tone) => {
+  it.each(['standard', 'grammar', 'casual', 'conversational', 'formal', 'technical', 'custom'])('preserves valid tone %s', (tone) => {
     expect(normalizeSettings({ tone }).tone).toBe(tone);
   });
 

@@ -14,12 +14,9 @@ import {
 import { parseAudioPreferences } from '../shared/audioPreferences.ts';
 import { parseHistoryPreferences } from '../shared/historyPreferences.ts';
 import {
-  DEFAULT_MIC_VISIBILITY,
-  DEFAULT_SHOW_HOME_WIDGET,
+  DEFAULT_COMPOSER_MIC_ENABLED,
   DEFAULT_SHOW_IN_PROJECTS,
-  MIC_VISIBILITY_OPTIONS,
-  normalizeVisibilitySettings,
-  type MicVisibility
+  normalizeVisibilitySettings
 } from '../shared/visibility.ts';
 
 export { DICTIONARY_MAX_TERM_LENGTH, DICTIONARY_MAX_TERMS, parseDictionary };
@@ -45,9 +42,8 @@ export interface DraftStudioSettings {
   historyEnabled: boolean;
   historyMaxEntries: number;
   historyMaxDays: number;
-  showHomeWidget: boolean;
   showInProjects: boolean;
-  micVisibility: MicVisibility;
+  composerMicEnabled: boolean;
   keys: {
     openai: string;
     google: string;
@@ -84,24 +80,17 @@ export const API_KEY_LABELS: Readonly<Record<ApiKeyName, string>> = {
  * keys are only required for the optional direct-API providers.
  */
 export const SETTING_DESCRIPTORS = {
-  showHomeWidget: {
-    type: 'boolean' as const,
-    label: 'Show on main Home screen',
-    description: 'Show a Draft Studio quick card on Zana’s main Home screen.',
-    default: DEFAULT_SHOW_HOME_WIDGET
-  },
   showInProjects: {
     type: 'boolean' as const,
     label: 'Show Draft Studio tab in projects',
     description: 'Display a Draft Studio tab inside each project.',
     default: DEFAULT_SHOW_IN_PROJECTS
   },
-  micVisibility: {
-    type: 'select' as const,
-    label: 'Composer mic button placement',
-    description: 'Choose where the voice dictation mic appears in composers (both, main, projects, or off).',
-    options: [...MIC_VISIBILITY_OPTIONS],
-    default: DEFAULT_MIC_VISIBILITY
+  composerMicEnabled: {
+    type: 'boolean' as const,
+    label: 'Composer mic button',
+    description: 'Show the voice dictation mic button inside chat composers.',
+    default: DEFAULT_COMPOSER_MIC_ENABLED
   },
   tone: {
     type: 'select' as const,
@@ -192,9 +181,8 @@ export function normalizeSettings(raw: Record<string, unknown>): DraftStudioSett
     historyEnabled: history.historyEnabled,
     historyMaxEntries: history.historyMaxEntries,
     historyMaxDays: history.historyMaxDays,
-    showHomeWidget: visibility.showHomeWidget,
     showInProjects: visibility.showInProjects,
-    micVisibility: visibility.micVisibility,
+    composerMicEnabled: visibility.composerMicEnabled,
     keys: {
       openai: asTrimmedString(raw.openaiApiKey, 300),
       google: asTrimmedString(raw.googleApiKey, 300),

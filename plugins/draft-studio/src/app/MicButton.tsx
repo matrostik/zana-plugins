@@ -1,9 +1,9 @@
+import { isComposerMicVisible } from '../shared/visibility.ts';
 import { defaultStartSession, type RecordingSession, type StartRecordingOptions } from './recorder.ts';
-import { useDictation } from './useDictation.ts';
+import { resolveDictationScope, useDictation } from './useDictation.ts';
 import type { DictationPhase } from './dictationMachine.ts';
 import { ensureStylesInjected } from './injectStyles.ts';
 import { useSafeComposerView, useSafeZccContext, useVisibilitySettings } from './safeSdk.ts';
-import { isMicVisibleInScope } from '../shared/visibility.ts';
 
 export { ensureStylesInjected };
 
@@ -36,14 +36,16 @@ const SR_ONLY_STYLE: React.CSSProperties = {
 
 /**
  * Composer action: oval capsule pill with red border and centered mic icon in idle.
- * Respects configured visibility (`both` | `main` | `projects` | `off`) before mounting dictation hooks.
+ * Respects configured `composerMicEnabled` plugin setting (and legacy `micVisibility` scope)
+ * before mounting dictation hooks.
  */
 export function MicButton({ startSession = defaultStartSession }: MicButtonProps) {
   const visibility = useVisibilitySettings();
   const composerView = useSafeComposerView();
   const zccContext = useSafeZccContext();
+  const isProjectScope = Boolean(resolveDictationScope(composerView?.scope, zccContext).projectId);
 
-  if (!isMicVisibleInScope(visibility.micVisibility, composerView?.scope, zccContext?.projectId)) {
+  if (!isComposerMicVisible(visibility, isProjectScope)) {
     return null;
   }
 

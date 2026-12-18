@@ -143,14 +143,14 @@ describe('DraftStudio History tab integration', () => {
     setupDefaultRpc();
     render(<DraftStudio />);
 
-    const draftInput = screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement;
+    const draftInput = screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement;
     fireEvent.change(draftInput, { target: { value: 'Draft kept across tabs' } });
 
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     expect(await screen.findByTestId('ds-history-view')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Studio' }));
-    expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('Draft kept across tabs');
+    expect((screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement).value).toBe('Draft kept across tabs');
   });
 
   it('opens directly to History via subPath="history" and responds to cross-surface tab requests', async () => {
@@ -177,21 +177,21 @@ describe('DraftStudio History tab integration', () => {
     render(<DraftStudio />);
 
     // Wait for active provider/model to settle on Antigravity / gemini-2.5-pro
-    const providerSelect = (await screen.findByRole('combobox', { name: /refinement provider/i })) as HTMLSelectElement;
-    await waitFor(() => expect(providerSelect.value).toBe('antigravity'));
+    const modelSelect = (await screen.findByRole('combobox', { name: /refinement model/i })) as HTMLSelectElement;
+    await waitFor(() => expect(modelSelect.value).toBe('antigravity::gemini-2.5-pro'));
 
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     const loadBtn = await screen.findByRole('button', { name: 'Load into Studio' });
     fireEvent.click(loadBtn);
 
     // Switches back to Studio with restored text & refinement controls
-    expect((await screen.findByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('old raw draft from history');
+    expect((await screen.findByLabelText(/raw input text/i) as HTMLTextAreaElement).value).toBe('old raw draft from history');
     expect(screen.getByDisplayValue('Polished historical output.')).toBeTruthy();
-    expect((screen.getByRole('textbox', { name: /custom instructions/i }) as HTMLTextAreaElement).value).toBe('Make it punchy');
+    expect((screen.getByRole('textbox', { name: /custom instructions/i }) as HTMLInputElement).value).toBe('Make it punchy');
 
     // Active provider/model must NOT have been overwritten by entry's historical openai/gpt-5.4-nano
-    const providerAfter = screen.getByRole('combobox', { name: /refinement provider/i }) as HTMLSelectElement;
-    expect(providerAfter.value).toBe('antigravity');
+    const modelAfter = screen.getByRole('combobox', { name: /refinement model/i }) as HTMLSelectElement;
+    expect(modelAfter.value).toBe('antigravity::gemini-2.5-pro');
   });
 
   it('threads historyEntryId across Studio Dictate -> Refine -> Replace Input -> Refine and resets on Clear', async () => {
@@ -238,7 +238,7 @@ describe('DraftStudio History tab integration', () => {
     await screen.findByRole('button', { name: /stop dictation/i });
     fireEvent.click(screen.getByRole('button', { name: /stop dictation/i }));
     await waitFor(() =>
-      expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('um dictated thoughts')
+      expect((screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement).value).toBe('um dictated thoughts')
     );
 
     const transcribeCall = fakes.call.mock.calls.find(([m]) => m === TRANSCRIBE_METHOD)?.[1] as Record<string, unknown>;
@@ -252,17 +252,19 @@ describe('DraftStudio History tab integration', () => {
     expect(refineCall1.historyEntryId).toBe('entry-1');
 
     // 3. Move output to input & re-refine with Summarize -> STILL passes historyEntryId: 'entry-1'
-    fireEvent.click(screen.getByRole('button', { name: /replace input/i }));
-    fireEvent.click(screen.getByRole('radio', { name: /summarize/i }));
+    fireEvent.click(screen.getByRole('button', { name: /use as draft/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^summarize/i }));
     fireEvent.click(screen.getByRole('button', { name: /summarize/i }));
     expect(await screen.findByDisplayValue('- Summarized thoughts')).toBeTruthy();
 
     const rephraseCalls = fakes.call.mock.calls.filter(([m]) => m === REPHRASE_METHOD);
     expect((rephraseCalls[1]?.[1] as Record<string, unknown>).historyEntryId).toBe('entry-1');
 
-    // 4. Clear Studio -> starts a fresh activity (historyEntryId omitted on next Refine)
-    fireEvent.click(screen.getByTitle('Clear current input and output'));
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'brand new topic' } });
+    // 4. Clear both Draft and Result -> starts a fresh activity (historyEntryId omitted on next Refine)
+    fireEvent.click(screen.getByRole('button', { name: /clear draft/i }));
+    fireEvent.click(screen.getByRole('button', { name: /clear result/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /^improve writing/i }));
+    fireEvent.change(screen.getByLabelText(/raw input text/i), { target: { value: 'brand new topic' } });
     fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
     await waitFor(() => expect(fakes.call.mock.calls.filter(([m]) => m === REPHRASE_METHOD)).toHaveLength(3));
 
@@ -274,7 +276,7 @@ describe('DraftStudio History tab integration', () => {
     setupDefaultRpc([makeRefinementEntry()]);
     render(<DraftStudio />);
 
-    const draftInput = screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement;
+    const draftInput = screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement;
     fireEvent.change(draftInput, { target: { value: 'Unsaved work in progress' } });
 
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
@@ -287,14 +289,14 @@ describe('DraftStudio History tab integration', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(screen.queryByText(/replace your current studio draft/i)).toBeNull();
     fireEvent.click(screen.getByRole('tab', { name: 'Studio' }));
-    expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('Unsaved work in progress');
+    expect((screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement).value).toBe('Unsaved work in progress');
 
     // Confirm replaces draft and switches to Studio
     fireEvent.click(screen.getByRole('tab', { name: 'History' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Load into Studio' }));
     fireEvent.click(await screen.findByRole('button', { name: /replace draft/i }));
 
-    expect((await screen.findByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('old raw draft from history');
+    expect((await screen.findByLabelText(/raw input text/i) as HTMLTextAreaElement).value).toBe('old raw draft from history');
     expect(screen.getByDisplayValue('Polished historical output.')).toBeTruthy();
   });
 
@@ -308,5 +310,29 @@ describe('DraftStudio History tab integration', () => {
       initialPrompt: 'Polished historical output.',
       focusPrompt: true
     });
+  });
+
+  it("renders statusNotice and insertNotice visibly while the History tab is active", async () => {
+    const mockClipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+      readText: vi.fn().mockResolvedValue("")
+    };
+    Object.defineProperty(navigator, "clipboard", {
+      value: mockClipboard,
+      writable: true,
+      configurable: true
+    });
+
+    setupDefaultRpc([makeRefinementEntry()]);
+    render(<DraftStudio subPath="history" />);
+
+    const copyBtn = await screen.findByRole("button", { name: "Copy Output" });
+    await act(async () => {
+      fireEvent.click(copyBtn);
+    });
+    expect(await screen.findByText("Text copied to clipboard.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Insert into Composer" }));
+    expect(await screen.findByText("Inserted into Composer!")).toBeTruthy();
   });
 });

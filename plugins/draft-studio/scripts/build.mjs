@@ -73,6 +73,11 @@ export const jsxs = jsx;
 export const jsxDEV = jsx;
 `;
 
+const REACT_DOM_SHIM = `const ReactDOM = globalThis.__ZCC_HOST_REACT_DOM__;
+export default ReactDOM;
+export const createPortal = ReactDOM?.createPortal;
+`;
+
 function hostReactPlugin() {
   const namespace = 'zcc-host-react';
   const filter = /^(react|react-dom|react-dom\/client|react\/jsx-runtime|react\/jsx-dev-runtime)$/;
@@ -85,6 +90,7 @@ function hostReactPlugin() {
         if (args.path === 'react/jsx-runtime' || args.path === 'react/jsx-dev-runtime') {
           return { contents: JSX_SHIM, loader: 'js' };
         }
+        if (args.path === 'react-dom') return { contents: REACT_DOM_SHIM, loader: 'js' };
         throw new Error(`unhandled react resolve: ${args.path}`);
       });
     }

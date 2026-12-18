@@ -1,30 +1,30 @@
 # Draft Studio (`@zcc-ext/draft-studio`)
 
-Voice dictation, on-device Local Whisper, AI writing refinement, and translation for Zana Command Center. Dictate directly in thread composers, from Zana's Home screen, or inside dedicated global and per-project **Draft Studio** workspaces. Shape spoken, typed, or pasted drafts with tone presets, summarization, technical spec generation, translation, word-level diffs, and searchable activity history — then insert into your composer for review. Nothing is sent automatically.
+Voice dictation, on-device Local Whisper, AI writing refinement, and translation for Zana Command Center. Dictate directly in thread composers or inside dedicated global and per-project **Draft Studio** workspaces. Shape spoken, typed, or pasted drafts with tone presets (including strict **Grammar only** fixes), summarization, technical spec generation, translation, word-level diffs, and searchable activity history — then insert into your composer for review. Nothing is sent automatically.
 
 The defaults use Zana's host services and require no external API key. On-device **Local Whisper** (Windows x64 and Linux x64) and direct **OpenAI**, **Google Gemini**, and **Anthropic** providers are available as optional alternatives.
 
 ## Features
 
-- **Voice Dictation Everywhere**: Record from thread composers, the Home screen quick-dictate card, or the Draft Studio canvas with live audio metering, selectable microphone input, optional sound cues, and a personal spelling dictionary.
+- **Voice Dictation Everywhere**: Record from thread composers (when enabled) or the Draft Studio canvas with live audio metering, selectable microphone input, optional sound cues, and a personal spelling dictionary.
 - **On-Device Local Whisper**: Install a pinned `whisper.cpp` server runtime and download verified multilingual Whisper models directly from **Draft Studio → Settings** for offline transcription.
 - **AI Writing & Transformation Workbench**:
-  - **Improve writing**: Fix grammar, spelling, punctuation, filler words, and phrasing across five tones (`Standard`, `Casual`, `Conversational`, `Professional`, `Technical`) without padding length.
+  - **Improve writing**: Choose **Standard** cleanup, strict **Grammar only** copy-editing (fixes grammar, spelling, and punctuation without rephrasing or changing tone), or **Casual**, **Conversational**, **Professional**, and **Technical** tones.
   - **Summarize**: Condense rough notes into crisp executive bullet points.
   - **Create a technical spec**: Structure rough ideas into `## Goal`, `## Architecture`, and `## Implementation Steps`.
   - **Translate**: Translate drafts naturally into a chosen target language while preserving code blocks, identifiers, URLs, and Markdown.
   - **Custom instructions**: Run freeform transformations on your draft.
+  - **Clear Loading Feedback & Selection Copy**: The primary action button displays an inline spinner and animated sweep while refining without obscuring results, and right-clicking selected text in Draft, Result, Changes diff, or History cards provides a quick **Copy** menu action.
 - **Diff Review & Multi-Model Selection**: Inspect word-level diffs between input and refined output, switch between dynamically discovered Zana host models (sorted cheapest-first) or direct API providers, and sync automatically with the active composer provider.
 - **Activity History & Privacy Controls**: Search, filter, star, and reload past dictations and refinements, with configurable entry/age retention limits and one-click history clearing.
 
 ## Surfaces & Placement
 
-Draft Studio integrates into four host surfaces, configurable from **Plugin Settings → Where Draft Studio Appears** (or **Draft Studio → Settings**):
+Draft Studio integrates into three host surfaces, configurable from **Plugin Settings → Where Draft Studio Appears** (or **Draft Studio → Settings**):
 
-- **Main Home Screen Widget** (`homepageSection`): Quick-dictate directly into a new thread composer, open Draft Studio, or jump to History from Zana's Home screen.
 - **Project-Level Draft Studio** (`projectTab`): A per-project **Draft Studio** tab with isolated per-project drafts, pop-out window support (`detachedPlaceholder`), and new-thread compose fallback when no thread composer is active.
 - **Global Draft Studio** (`navPanel` & Command Palette): Accessible from the sidebar or via `Draft Studio: Open Canvas`, `Draft Studio: Open History`, and `Draft Studio: Open in This Project`.
-- **Composer Mic Pill** (`composer.customize`): Scope-gated dictation button in thread composers (`Everywhere`, `Main screen composers only`, `Project composers only`, or `Hidden`).
+- **Composer Mic Pill** (`composer.customize`): Optional dictation button in thread composers, toggled via **Composer mic button** (`composerMicEnabled`).
 
 ## Settings
 
@@ -32,14 +32,13 @@ Configure in Zana's **Draft Studio** plugin settings and inside **Draft Studio �
 
 | Setting | Default | Notes |
 |---|---|---|
-| Show on main Home screen | `true` | Shows or hides the quick-dictate & studio card on Zana's Home screen |
 | Show Draft Studio tab in projects | `true` | Enables or hides the per-project **Draft Studio** tab via `registerProjectTabAvailability` |
-| Composer mic button placement | `both` | `both`, `main` (main screen only), `projects` (inside projects only), or `off` |
+| Composer mic button | `true` | Shows or hides the voice dictation mic button inside chat composers |
 | Speech-to-text provider | `system` | `system` uses Zana host voice transcription. `local-whisper` requires an installed runtime and model. `openai` and `google-gemini` require an API key. |
 | Speech-to-text model | empty | OpenAI / Gemini only. System transcription always uses the host-configured model. |
 | Cleanup (LLM) provider | `assistant` | `assistant` (Zana assistant inference, no key), `none`, or `openai` / `anthropic` / `google` (require an API key) |
 | Cleanup model | empty | OpenAI / Anthropic / Google / discovered Zana host model |
-| Tone | `standard` | `standard`, `casual`, `conversational`, `formal` (Professional), `technical`, `custom` |
+| Tone | `standard` | `standard`, `grammar`, `casual`, `conversational`, `formal` (Professional), `technical`, `custom` |
 | Custom instructions | empty | Used when Tone is `custom` |
 | Personal dictionary | empty | Names, acronyms, and jargon; one per line or comma-separated |
 | Input language | `auto` | BCP-47 tag such as `en` or `de-DE`, or `auto` |
@@ -62,7 +61,7 @@ Configure in Zana's **Draft Studio** plugin settings and inside **Draft Studio �
 
 ## Activity History
 
-History stores successful transcripts and refinements for review. You can search and filter entries by type, source, project, or starred status, load past items back into Draft Studio, copy outputs, or delete entries. Disabling history stops new entries from being saved while leaving existing entries accessible until deleted or cleared.
+History stores successful transcripts and refinements for review. You can search and filter entries by type, source, project, or starred status, load past items back into Draft Studio, copy outputs (or right-click any text selection to copy), or delete entries. Disabling history stops new entries from being saved while leaving existing entries accessible until deleted or cleared.
 
 Retention limits apply to unstarred entries when new activity is saved, retention settings change, or History is opened. Starred entries are exempt from automatic pruning and can be deleted manually.
 
@@ -99,4 +98,4 @@ npm run build
 - **Breaking change for existing `prompt-voice` installs**: Install `draft-studio@zana-community` (and uninstall the legacy `prompt-voice` plugin if previously installed). Local settings, browser drafts, history, and Local Whisper runtime paths now live under `draft-studio`.
 
 ### 0.1.0
-- Initial release (as `Prompt Voice` / `Prompt Studio`): composer and Home voice dictation, managed Local Whisper runtime/models, Improve writing tones, Summarize, Technical Spec, Translate, Custom instructions, word-level diffs, per-project workspaces, and searchable activity history.
+- Initial release (as `Prompt Voice` / `Prompt Studio`): composer voice dictation, managed Local Whisper runtime/models, Improve writing tones, Summarize, Technical Spec, Translate, Custom instructions, word-level diffs, per-project workspaces, and searchable activity history.

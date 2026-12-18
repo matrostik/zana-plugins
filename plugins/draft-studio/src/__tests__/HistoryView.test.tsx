@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import {
   HISTORY_CHANGED_EVENT,
   HISTORY_CLEAR_METHOD,
@@ -62,6 +62,57 @@ function makeEntry(overrides: Partial<HistoryEntry> = {}): HistoryEntry {
   };
 }
 
+function setupClipboardMock() {
+  const mockClipboard = {
+    writeText: vi.fn().mockResolvedValue(undefined),
+    readText: vi.fn().mockResolvedValue('')
+  };
+  Object.defineProperty(navigator, 'clipboard', {
+    value: mockClipboard,
+    writable: true,
+    configurable: true
+  });
+  return mockClipboard;
+}
+
+async function renderCopyEntry(onStatusNotice = vi.fn()) {
+  const entry = makeEntry({
+    id: 'e-copy',
+    rawText: 'old history wording',
+    outputText: 'Updated history wording.'
+  });
+  const call = vi.fn(async (method: string) => {
+    if (method === HISTORY_LIST_METHOD) {
+      return { entries: [entry], total: 1, hasMore: false, historyEnabled: true, storageAvailable: true };
+    }
+    if (method === HISTORY_PROJECTS_METHOD) return { projects: [] };
+    return { ok: true };
+  });
+
+  render(
+    <HistoryView
+      rpc={{ call: call as never }}
+      onLoadIntoStudio={vi.fn()}
+      onInsertIntoComposer={vi.fn()}
+      onOpenSettings={vi.fn()}
+      onStatusNotice={onStatusNotice}
+    />
+  );
+
+  const detailPane = await screen.findByLabelText('Activity details');
+  const outputBody = await within(detailPane).findByText('Updated history wording.');
+  return { detailPane, outputBody, onStatusNotice };
+}
+
+async function withMockSelection(selection: Partial<Selection>, fn: () => Promise<void> | void) {
+  const spy = vi.spyOn(window, 'getSelection').mockReturnValue(selection as Selection);
+  try {
+    await fn();
+  } finally {
+    spy.mockRestore();
+  }
+}
+
 describe('HistoryView', () => {
   beforeEach(() => {
     fakes.toThread.mockReset();
@@ -79,6 +130,9 @@ describe('HistoryView', () => {
     expect(
       formatEntryKindLabel(makeEntry({ kind: 'dictation_cleanup', source: 'studio', presetId: 'improve', tone: 'formal' }))
     ).toBe('Dictation + Improve · Professional');
+    expect(
+      formatEntryKindLabel(makeEntry({ kind: 'dictation_cleanup', source: 'studio', presetId: 'improve', tone: 'grammar' }))
+    ).toBe('Dictation + Improve · Grammar only');
     expect(
       formatEntryKindLabel(makeEntry({ kind: 'dictation_cleanup', source: 'studio', presetId: 'executive', tone: 'formal' }))
     ).toBe('Dictation + Summarize');
@@ -157,6 +211,51 @@ describe('HistoryView', () => {
     fireEvent.click(screen.getByRole('button', { name: /Polished notes\./i }));
     expect(within(detailPane).getByText('Convert to crisp prose')).toBeTruthy();
     expect(within(detailPane).getByText(/Cleanup fallback example/i)).toBeTruthy();
+  });
+
+  it('ignores right-click on History detail cards when selection is collapsed', async () => {
+    setupClipboardMock();
+    const { outputBody } = await renderCopyEntry();
+
+    await withMockSelection({ isCollapsed: true, rangeCount: 0, toString: () => '' }, () => {
+      fireEvent.contextMenu(outputBody, { clientX: 50, clientY: 50 });
+      expect(screen.queryByRole('menu', { name: /selection actions/i })).toBeNull();
+    });
+  });
+
+  it('copies selected text from Refined Output body via right-click menu', async () => {
+    const mockClipboard = setupClipboardMock();
+    const { outputBody, onStatusNotice } = await renderCopyEntry();
+
+    await withMockSelection(
+      { isCollapsed: false, rangeCount: 1, anchorNode: outputBody, focusNode: outputBody, toString: () => 'history wording' },
+      async () => {
+        fireEvent.contextMenu(outputBody, { clientX: 110, clientY: 160 });
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
+        });
+        expect(mockClipboard.writeText).toHaveBeenCalledWith('history wording');
+        expect(onStatusNotice).toHaveBeenCalledWith('Selected text copied to clipboard!');
+      }
+    );
+  });
+
+  it('copies selected text from Word Diff view via right-click menu', async () => {
+    const mockClipboard = setupClipboardMock();
+    await renderCopyEntry();
+
+    fireEvent.click(screen.getByRole('button', { name: 'View Diff' }));
+    const diffView = screen.getByTestId('history-diff-view');
+    await withMockSelection(
+      { isCollapsed: false, rangeCount: 1, anchorNode: diffView, focusNode: diffView, toString: () => 'Updated' },
+      async () => {
+        fireEvent.contextMenu(diffView, { clientX: 120, clientY: 180 });
+        await act(async () => {
+          fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
+        });
+        expect(mockClipboard.writeText).toHaveBeenLastCalledWith('Updated');
+      }
+    );
   });
 
   it('filters by type, source, project scope, and search, and supports star, delete, and scoped clear', async () => {

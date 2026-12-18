@@ -1186,57 +1186,7 @@
   color: var(--text-primary, #e2e8f0);
 }
 
-/* ─── Home Screen Widget & Visibility Settings ────────────────────────────── */
-.ds-home-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 8px;
-  background-color: var(--bg-panel, #181b20);
-  border: 1px solid var(--border, rgba(255, 255, 255, 0.08));
-  color: var(--text-primary, #e2e8f0);
-}
-.ds-home-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-.ds-home-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.ds-home-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-}
-.ds-home-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--text-muted, #94a3b8);
-}
-.ds-home-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.ds-home-status {
-  font-size: 12px;
-  color: #86efac;
-}
-.ds-home-error {
-  font-size: 12px;
-  color: #fca5a5;
-}
+/* ─── Visibility Settings ────────────────────────────────────────────────── */
 .ds-vis-section {
   display: flex;
   flex-direction: column;
@@ -1275,46 +1225,6 @@
   color: #fca5a5;
   font-size: 12px;
 }
-.ds-vis-presets {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 8px;
-}
-.ds-vis-preset-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--border, #2a2e37);
-  background: var(--bg-input, #0f1115);
-  color: var(--text-primary, #e2e8f0);
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.15s, background-color 0.15s;
-}
-.ds-vis-preset-card:hover:not(:disabled) {
-  border-color: var(--text-subtle, #64748b);
-  background: rgba(255, 255, 255, 0.04);
-}
-.ds-vis-preset-card.active {
-  border-color: var(--accent, #3b82f6);
-  background: rgba(59, 130, 246, 0.14);
-}
-.ds-vis-preset-card:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-.ds-vis-preset-label {
-  font-size: 12px;
-  font-weight: 600;
-}
-.ds-vis-preset-desc {
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--text-muted, #94a3b8);
-}
 .ds-vis-controls {
   display: flex;
   flex-direction: column;
@@ -1322,13 +1232,6 @@
 }
 .ds-vis-help {
   color: var(--text-muted, #94a3b8);
-}
-.ds-vis-select-row {
-  flex-wrap: wrap;
-}
-.ds-vis-select {
-  width: auto !important;
-  min-width: 220px;
 }
 .ds-vis-note {
   margin: 0;

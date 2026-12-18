@@ -3,61 +3,17 @@
  * Keep this file free of Node and browser imports.
  */
 
-export const MIC_VISIBILITY_OPTIONS = ['both', 'main', 'projects', 'off'] as const;
-export type MicVisibility = (typeof MIC_VISIBILITY_OPTIONS)[number];
-
-export const DEFAULT_SHOW_HOME_WIDGET = true;
 export const DEFAULT_SHOW_IN_PROJECTS = true;
-export const DEFAULT_MIC_VISIBILITY: MicVisibility = 'both';
+export const DEFAULT_COMPOSER_MIC_ENABLED = true;
+
+export type LegacyMicVisibilityScope = 'both' | 'main' | 'projects' | 'off';
 
 export interface DraftStudioVisibilitySettings {
-  showHomeWidget: boolean;
   showInProjects: boolean;
-  micVisibility: MicVisibility;
+  composerMicEnabled: boolean;
+  /** Preserved for legacy `micVisibility: 'main' | 'projects'` until `composerMicEnabled` is saved. */
+  legacyMicScope?: LegacyMicVisibilityScope;
 }
-
-export type VisibilityPresetId = 'all' | 'projects' | 'main' | 'mic-only';
-
-export interface VisibilityPreset {
-  id: VisibilityPresetId;
-  label: string;
-  description: string;
-  settings: DraftStudioVisibilitySettings;
-}
-
-export const VISIBILITY_PRESETS: readonly VisibilityPreset[] = [
-  {
-    id: 'all',
-    label: 'Main Screen & Projects',
-    description: 'Show on Zana Home, inside Projects, and in all composers.',
-    settings: { showHomeWidget: true, showInProjects: true, micVisibility: 'both' }
-  },
-  {
-    id: 'projects',
-    label: 'Projects Only',
-    description: 'Show the Draft Studio tab and mic button only inside projects.',
-    settings: { showHomeWidget: false, showInProjects: true, micVisibility: 'projects' }
-  },
-  {
-    id: 'main',
-    label: 'Main Screen Only',
-    description: 'Show on Zana Home and global composers; hide project tabs and project mics.',
-    settings: { showHomeWidget: true, showInProjects: false, micVisibility: 'main' }
-  },
-  {
-    id: 'mic-only',
-    label: 'Composer Mic Only',
-    description: 'Hide the Home widget and project tabs; keep only the composer mic.',
-    settings: { showHomeWidget: false, showInProjects: false, micVisibility: 'both' }
-  }
-];
-
-export const MIC_VISIBILITY_LABELS: Readonly<Record<MicVisibility, string>> = {
-  both: 'Everywhere (Main & Projects)',
-  main: 'Main screen composers only',
-  projects: 'Project composers only',
-  off: 'Hidden'
-};
 
 export function parseBooleanSetting(value: unknown, fallback: boolean): boolean {
   if (typeof value === 'boolean') return value;
@@ -69,63 +25,57 @@ export function parseBooleanSetting(value: unknown, fallback: boolean): boolean 
   return fallback;
 }
 
-export function parseMicVisibility(value: unknown): MicVisibility {
-  if (typeof value === 'string' && (MIC_VISIBILITY_OPTIONS as readonly string[]).includes(value)) {
-    return value as MicVisibility;
+export function parseLegacyMicScope(
+  raw: Record<string, unknown> | undefined
+): LegacyMicVisibilityScope | undefined {
+  const source = raw ?? {};
+  if (source.composerMicEnabled !== undefined) return undefined;
+  if (typeof source.micVisibility !== 'string') return undefined;
+  const normalized = source.micVisibility.trim().toLowerCase();
+  if (normalized === 'off' || normalized === 'false') return 'off';
+  if (normalized === 'main' || normalized === 'projects' || normalized === 'both') {
+    return normalized;
   }
-  return DEFAULT_MIC_VISIBILITY;
+  if (normalized === 'true') return 'both';
+  return undefined;
+}
+
+export function parseComposerMicEnabled(
+  raw: Record<string, unknown> | undefined
+): boolean {
+  const source = raw ?? {};
+  if (source.composerMicEnabled !== undefined) {
+    return parseBooleanSetting(source.composerMicEnabled, DEFAULT_COMPOSER_MIC_ENABLED);
+  }
+  // Backwards compatibility for legacy `micVisibility` values stored before the boolean toggle.
+  const legacyScope = parseLegacyMicScope(source);
+  if (legacyScope === 'off') return false;
+  if (legacyScope) return true;
+  return DEFAULT_COMPOSER_MIC_ENABLED;
+}
+
+export function isComposerMicVisible(
+  visibility: DraftStudioVisibilitySettings,
+  isProjectScope: boolean
+): boolean {
+  if (!visibility.composerMicEnabled) return false;
+  if (visibility.legacyMicScope === 'main') return !isProjectScope;
+  if (visibility.legacyMicScope === 'projects') return isProjectScope;
+  if (visibility.legacyMicScope === 'off') return false;
+  return true;
 }
 
 export function normalizeVisibilitySettings(
   raw: Record<string, unknown> | undefined
 ): DraftStudioVisibilitySettings {
   const source = raw ?? {};
-  return {
-    showHomeWidget: parseBooleanSetting(source.showHomeWidget, DEFAULT_SHOW_HOME_WIDGET),
+  const legacyMicScope = parseLegacyMicScope(source);
+  const result: DraftStudioVisibilitySettings = {
     showInProjects: parseBooleanSetting(source.showInProjects, DEFAULT_SHOW_IN_PROJECTS),
-    micVisibility: parseMicVisibility(source.micVisibility)
+    composerMicEnabled: parseComposerMicEnabled(source)
   };
-}
-
-export function detectVisibilityPreset(
-  settings: DraftStudioVisibilitySettings
-): VisibilityPresetId | 'custom' {
-  for (const preset of VISIBILITY_PRESETS) {
-    if (
-      preset.settings.showHomeWidget === settings.showHomeWidget &&
-      preset.settings.showInProjects === settings.showInProjects &&
-      preset.settings.micVisibility === settings.micVisibility
-    ) {
-      return preset.id;
-    }
+  if (legacyMicScope === 'main' || legacyMicScope === 'projects') {
+    result.legacyMicScope = legacyMicScope;
   }
-  return 'custom';
-}
-
-export type ComposerScopeLike =
-  | string
-  | {
-      kind?: string;
-      projectId?: string | null;
-    }
-  | null
-  | undefined;
-
-/**
- * Determines whether the composer MicButton should render for the active composer scope.
- */
-export function isMicVisibleInScope(
-  micVisibility: MicVisibility,
-  scope: ComposerScopeLike,
-  contextProjectId: string | null | undefined
-): boolean {
-  if (micVisibility === 'off') return false;
-  if (micVisibility === 'both') return true;
-
-  const scopeProjectId =
-    scope && typeof scope === 'object' && 'projectId' in scope ? scope.projectId : undefined;
-  const resolvedProjectId = scopeProjectId !== undefined ? scopeProjectId : contextProjectId;
-  const isProjectContext = typeof resolvedProjectId === 'string' && resolvedProjectId.length > 0;
-
-  return micVisibility === 'projects' ? isProjectContext : !isProjectContext;
+  return result;
 }

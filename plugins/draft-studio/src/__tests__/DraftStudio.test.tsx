@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DraftStudio, DraftStudioDetachedPlaceholder, draftStorageKey } from '../app/DraftStudio.tsx';
 import type { RecordedAudio, RecordingSession } from '../app/recorder.ts';
 import { resetSoundCueContext } from '../app/soundCues.ts';
@@ -15,7 +15,7 @@ const fakes = vi.hoisted(() => ({
   toProject: vi.fn(),
   toPluginPanel: vi.fn(),
   setPluginSettings: vi.fn(async () => undefined),
-  settingsValues: { showHomeWidget: true, showInProjects: true, micVisibility: 'both' } as Record<string, unknown>,
+  settingsValues: { showInProjects: true, composerMicEnabled: true } as Record<string, unknown>,
   composerView: vi.fn((): { providerId?: string; familyId?: string } => ({ providerId: 'assistant', familyId: 'assistant' })),
   realtimeHandlers: new Map<string, (payload: unknown) => void>()
 }));
@@ -62,7 +62,7 @@ beforeEach(() => {
   fakes.realtimeHandlers.clear();
   fakes.composerAvailable = true;
   fakes.composerView.mockReturnValue({ providerId: 'assistant', familyId: 'assistant' });
-  fakes.settingsValues = { showHomeWidget: true, showInProjects: true, micVisibility: 'both' };
+  fakes.settingsValues = { showInProjects: true, composerMicEnabled: true };
   fakes.setPluginSettings.mockResolvedValue(undefined);
   Object.defineProperty(window, 'localStorage', { value: fakeLocalStorage, writable: true });
   Object.defineProperty(globalThis, 'localStorage', { value: fakeLocalStorage, writable: true });
@@ -76,11 +76,49 @@ afterEach(() => {
   resetSoundCueContext();
 });
 
+function getDraftInput(): HTMLTextAreaElement {
+  return screen.getByLabelText(/raw input text/i) as HTMLTextAreaElement;
+}
+
+const TRANSFORM_RADIO_NAMES: Record<string, RegExp> = {
+  improve: /^Improve writing/i,
+  executive: /^Summarize/i,
+  spec: /^Create a technical spec/i,
+  translate: /^Translate/i,
+  custom: /^Custom instructions/i
+};
+
+function getTransformRadio(presetId: keyof typeof TRANSFORM_RADIO_NAMES): HTMLButtonElement {
+  const group = screen.getByRole('radiogroup', { name: /^transform$/i });
+  return within(group).getByRole('radio', { name: TRANSFORM_RADIO_NAMES[presetId] }) as HTMLButtonElement;
+}
+
+function selectTransform(presetId: keyof typeof TRANSFORM_RADIO_NAMES): void {
+  fireEvent.click(getTransformRadio(presetId));
+}
+
+function getToneRadio(label: string): HTMLButtonElement {
+  const group = screen.getByRole('radiogroup', { name: /^tone$/i });
+  return within(group).getByRole('radio', { name: label }) as HTMLButtonElement;
+}
+
+function getModelSelect(): HTMLSelectElement {
+  return screen.getByRole('combobox', { name: /refinement model/i }) as HTMLSelectElement;
+}
+
+function getSttSelect(): HTMLSelectElement {
+  return screen.getByRole('combobox', { name: /speech-to-text provider/i }) as HTMLSelectElement;
+}
+
+function getOptgroupLabels(select: HTMLSelectElement): string[] {
+  return Array.from(select.querySelectorAll('optgroup')).map((g) => g.label.trim().replace(/ ★$/, ''));
+}
+
 describe('DraftStudio Component', () => {
   it('returns from settings without losing the draft', async () => {
     fakes.call.mockResolvedValue({});
     render(<DraftStudio />);
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'Keep this draft' } });
+    fireEvent.change(getDraftInput(), { target: { value: 'Keep this draft' } });
     fireEvent.click(screen.getByRole('button', { name: /^settings$/i }));
     expect(screen.getByRole('heading', { name: /settings/i })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Voice & transcription' })).toBeTruthy();
@@ -101,8 +139,8 @@ describe('DraftStudio Component', () => {
     fakes.call.mockImplementation(async (method: string) => method === 'draftStudio.rephrase'
       ? { ok: true, text: 'A summary' } : []);
     render(<DraftStudio />);
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'A draft' } });
-    fireEvent.click(screen.getByRole('radio', { name: /summarize/i }));
+    fireEvent.change(getDraftInput(), { target: { value: 'A draft' } });
+    selectTransform('executive');
     expect(fakes.call.mock.calls.filter(([method]) => method === 'draftStudio.rephrase')).toHaveLength(0);
     fireEvent.click(screen.getByRole('button', { name: /summarize/i }));
     expect(await screen.findByDisplayValue('A summary')).toBeTruthy();
@@ -113,12 +151,12 @@ describe('DraftStudio Component', () => {
     fakes.call.mockImplementation(async (method: string) => method === 'draftStudio.rephrase'
       ? { ok: true, text: 'Done' } : []);
     render(<DraftStudio />);
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'A draft' } });
-    fireEvent.click(screen.getByRole('radio', { name: /custom instructions/i }));
+    fireEvent.change(getDraftInput(), { target: { value: 'A draft' } });
+    selectTransform('custom');
     const customBtn = screen.getByRole('button', { name: /run instructions/i }) as HTMLButtonElement;
     expect(customBtn.disabled).toBe(true);
     fireEvent.change(screen.getByRole('textbox', { name: /custom instructions/i }), { target: { value: 'Make a poem' } });
-    fireEvent.click(screen.getByRole('radio', { name: /summarize/i }));
+    selectTransform('executive');
     fireEvent.click(screen.getByRole('button', { name: /summarize/i }));
     expect(await screen.findByDisplayValue('Done')).toBeTruthy();
     expect(fakes.call).toHaveBeenCalledWith('draftStudio.rephrase', expect.objectContaining({
@@ -129,17 +167,15 @@ describe('DraftStudio Component', () => {
     expect(payload.customPrompt).toBeUndefined();
   });
 
-  it('defaults to Improve writing with Standard tone and switches among Casual, Conversational, Professional, and Technical tones via dropdown', async () => {
+  it('defaults to Improve writing with Standard tone and switches among Grammar only, Casual, Conversational, Professional, and Technical tones via tone chips', async () => {
     fakes.call.mockImplementation(async (method: string) => method === 'draftStudio.rephrase'
       ? { ok: true, text: 'Clean English text.' } : []);
     render(<DraftStudio />);
 
-    const improveRadio = screen.getByRole('radio', { name: /improve writing/i }) as HTMLInputElement;
-    expect(improveRadio.checked).toBe(true);
-    const toneSelect = screen.getByRole('combobox', { name: /improvement tone/i }) as HTMLSelectElement;
-    expect(toneSelect.value).toBe('standard');
+    expect(getTransformRadio('improve').getAttribute('aria-checked')).toBe('true');
+    expect(getToneRadio('Standard').getAttribute('aria-checked')).toBe('true');
 
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'helo world' } });
+    fireEvent.change(getDraftInput(), { target: { value: 'helo world' } });
     fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
     expect(await screen.findByDisplayValue('Clean English text.')).toBeTruthy();
     expect(fakes.call).toHaveBeenLastCalledWith('draftStudio.rephrase', expect.objectContaining({
@@ -147,15 +183,16 @@ describe('DraftStudio Component', () => {
     }));
 
     const tonePairs: Array<[string, string]> = [
+      ['Grammar only', 'grammar'],
       ['Casual', 'casual'],
       ['Conversational', 'conversational'],
       ['Professional', 'formal'],
       ['Technical', 'technical']
     ];
     for (const [label, expectedTone] of tonePairs) {
-      expect(screen.getByRole('option', { name: label })).toBeTruthy();
-      fireEvent.change(toneSelect, { target: { value: expectedTone } });
-      expect(toneSelect.value).toBe(expectedTone);
+      const chip = getToneRadio(label);
+      fireEvent.click(chip);
+      expect(chip.getAttribute('aria-checked')).toBe('true');
       fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
       await waitFor(() =>
         expect(fakes.call).toHaveBeenLastCalledWith('draftStudio.rephrase', expect.objectContaining({
@@ -164,38 +201,37 @@ describe('DraftStudio Component', () => {
       );
     }
 
-    // Switching to Summarize hides the tone dropdown; switching back restores it
-    fireEvent.click(screen.getByRole('radio', { name: /summarize/i }));
-    expect(screen.queryByRole('combobox', { name: /improvement tone/i })).toBeNull();
-    fireEvent.click(screen.getByRole('radio', { name: /improve writing/i }));
-    const restoredToneSelect = screen.getByRole('combobox', { name: /improvement tone/i }) as HTMLSelectElement;
-    expect(restoredToneSelect.value).toBe('technical');
+    // Switching to Summarize hides the tone selector; switching back restores it
+    selectTransform('executive');
+    expect(screen.queryByRole('radiogroup', { name: /^tone$/i })).toBeNull();
+    selectTransform('improve');
+    expect(getToneRadio('Technical').getAttribute('aria-checked')).toBe('true');
   });
 
   it('migrates legacy polish and chat presets from saved drafts', () => {
     fakes.call.mockResolvedValue({});
     storageMap.set(draftStorageKey(), JSON.stringify({ selectedPresetId: 'chat' }));
     render(<DraftStudio />);
-    expect((screen.getByRole('radio', { name: /improve writing/i }) as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByRole('combobox', { name: /improvement tone/i }) as HTMLSelectElement).value).toBe('conversational');
+    expect(getTransformRadio('improve').getAttribute('aria-checked')).toBe('true');
+    expect(getToneRadio('Conversational').getAttribute('aria-checked')).toBe('true');
   });
 
-  it('places Translate as the last option with a language dropdown and sends targetLanguage', async () => {
+  it('shows a target language dropdown for Translate and sends targetLanguage', async () => {
     fakes.call.mockImplementation(async (method: string) => method === 'draftStudio.rephrase'
       ? { ok: true, text: 'Hola mundo' } : []);
     render(<DraftStudio />);
 
-    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
-    expect(radios[radios.length - 1]?.value).toBe('translate');
+    const transformGroup = screen.getByRole('radiogroup', { name: /^transform$/i });
+    expect(within(transformGroup).getAllByRole('radio')).toHaveLength(5);
     expect(screen.queryByRole('combobox', { name: /target language/i })).toBeNull();
 
-    fireEvent.click(radios[radios.length - 1]!);
+    selectTransform('translate');
     const langSelect = screen.getByRole('combobox', { name: /target language/i }) as HTMLSelectElement;
     expect(langSelect.value).toBe('en');
     expect(screen.queryByRole('option', { name: /detect automatically/i })).toBeNull();
 
     fireEvent.change(langSelect, { target: { value: 'es' } });
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), { target: { value: 'Hello world' } });
+    fireEvent.change(getDraftInput(), { target: { value: 'Hello world' } });
     fireEvent.click(screen.getByRole('button', { name: /translate/i }));
 
     expect(await screen.findByDisplayValue('Hola mundo')).toBeTruthy();
@@ -211,27 +247,77 @@ describe('DraftStudio Component', () => {
 
     expect(screen.getByRole('button', { name: /improve text/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('radio', { name: /summarize/i }));
+    selectTransform('executive');
     expect(screen.getByRole('button', { name: /summarize/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('radio', { name: /create a technical spec/i }));
+    selectTransform('spec');
     expect(screen.getByRole('button', { name: /create spec/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('radio', { name: /custom instructions/i }));
+    selectTransform('custom');
     expect(screen.getByRole('button', { name: /run instructions/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('radio', { name: /translate/i }));
+    selectTransform('translate');
     expect(screen.getByRole('button', { name: /translate/i })).toBeTruthy();
   });
 
-  it('renders vertical canvas and allows typing raw input', () => {
+  it('shows visual loading indicator and aria-busy on Improve button while keeping Result pane readable', async () => {
+    let resolveRephrase!: (value: unknown) => void;
+    fakes.call.mockImplementation((method: string) => {
+      if (method === 'draftStudio.rephrase') {
+        return new Promise((resolve) => {
+          resolveRephrase = resolve;
+        });
+      }
+      if (method === 'draftStudio.status') return Promise.resolve({ llmProvider: 'assistant' });
+      if (method === 'draftStudio.availableModels') return Promise.resolve([]);
+      return Promise.resolve({});
+    });
+
+    const { container } = render(<DraftStudio />);
+    fireEvent.change(getDraftInput(), { target: { value: 'Draft to improve' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
+
+    const loadingBtn = (await screen.findByRole('button', { name: /improving\.\.\./i })) as HTMLButtonElement;
+    expect(loadingBtn.disabled).toBe(true);
+    expect(loadingBtn.getAttribute('aria-busy')).toBe('true');
+    expect(loadingBtn.classList.contains('is-loading')).toBe(true);
+    expect(container.querySelector('.ds-run-spinner')).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: /refined output/i })).toBeTruthy();
+
+    await act(async () => {
+      resolveRephrase({ ok: true, text: 'Improved output.' });
+    });
+
+    expect(await screen.findByDisplayValue('Improved output.')).toBeTruthy();
+    const doneBtn = screen.getByRole('button', { name: /improve text/i }) as HTMLButtonElement;
+    expect(doneBtn.disabled).toBe(false);
+    expect(doneBtn.getAttribute('aria-busy')).toBeNull();
+    expect(container.querySelector('.ds-run-spinner')).toBeNull();
+  });
+
+  it('renders accented title mark, divider, and segmented navigation tabs in the header', () => {
+    fakes.call.mockResolvedValue({});
+    const { container } = render(<DraftStudio />);
+
+    expect(container.querySelector('.ds-header-title-mark')).toBeTruthy();
+    expect(container.querySelector('.ds-header-divider')).toBeTruthy();
+    const tablist = screen.getByRole('tablist', { name: /draft studio views/i });
+    expect(tablist.classList.contains('ds-header-nav')).toBe(true);
+    const studioTab = screen.getByRole('tab', { name: /^studio$/i });
+    const historyTab = screen.getByRole('tab', { name: /^history$/i });
+    expect(studioTab.getAttribute('aria-selected')).toBe('true');
+    expect(historyTab.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('renders compare canvas and allows typing raw input', () => {
     fakes.call.mockResolvedValue({ llmProvider: 'assistant' });
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     expect(textarea).toBeTruthy();
 
     fireEvent.change(textarea, { target: { value: 'Fix bug in auth' } });
-    expect(screen.getAllByText(/4 words/i).length).toBeGreaterThan(0);
+    expect(screen.getByText('4 words')).toBeTruthy();
   });
 
   it('allows selecting a discovered Composer model and passes it to the server', async () => {
@@ -270,15 +356,13 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    await screen.findByRole('option', { name: 'Claude Code' });
+    await screen.findByRole('option', { name: 'Claude Opus 4.6' });
 
-    const providerSelect = screen.getByRole('combobox', { name: /refinement provider/i });
-    fireEvent.change(providerSelect, { target: { value: 'claude-code' } });
+    const modelSelect = getModelSelect();
+    expect(getOptgroupLabels(modelSelect)).toContain('Claude Code');
+    fireEvent.change(modelSelect, { target: { value: 'claude-code::claude-opus-4-6' } });
 
-    const modelSelect = screen.getByRole('combobox', { name: /refinement model/i });
-    fireEvent.change(modelSelect, { target: { value: 'claude-opus-4-6' } });
-
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Fix bug in auth' } });
 
     const refineBtn = screen.getByRole('button', { name: /improve text/i });
@@ -330,10 +414,12 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    // Should show composer match badge
-    expect(await screen.findByText(/synced to composer/i)).toBeTruthy();
+    // Should auto-select composer match and mark it with ★
+    const modelSelect = getModelSelect();
+    await waitFor(() => expect(modelSelect.value).toBe('antigravity::gemini-2.5-pro'));
+    expect(screen.getByRole('option', { name: /Gemini 2\.5 Pro ★/ })).toBeTruthy();
 
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Write a quick spec' } });
 
     const refineBtn = screen.getByRole('button', { name: /improve text/i });
@@ -370,8 +456,9 @@ describe('DraftStudio Component', () => {
       const refreshBtn = screen.getByRole('button', { name: /refresh models/i }) as HTMLButtonElement;
       expect(refreshBtn.disabled).toBe(false);
     });
-    expect(screen.getByRole('option', { name: /Zana Assistant/ })).toBeTruthy();
-    expect(screen.queryByRole('option', { name: 'Hermes ACP' })).toBeNull();
+    const modelSelect = getModelSelect();
+    expect(getOptgroupLabels(modelSelect)).toEqual(['Zana Assistant']);
+    expect(screen.queryByRole('option', { name: 'Hermes 3' })).toBeNull();
 
     const handler = fakes.realtimeHandlers.get(MODELS_UPDATED_EVENT);
     expect(handler).toBeTypeOf('function');
@@ -391,7 +478,8 @@ describe('DraftStudio Component', () => {
       ]);
     });
 
-    expect(await screen.findByRole('option', { name: 'Hermes ACP' })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: 'Hermes 3' })).toBeTruthy();
+    expect(getOptgroupLabels(modelSelect)).toContain('Hermes ACP');
   });
 
   it('restores saved llmProvider and llmModel on main screen when no composer provider is active', async () => {
@@ -422,12 +510,10 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const providerSelect = (await screen.findByRole('combobox', { name: /refinement provider/i })) as HTMLSelectElement;
-    const modelSelect = screen.getByRole('combobox', { name: /refinement model/i }) as HTMLSelectElement;
+    const modelSelect = getModelSelect();
 
     await waitFor(() => {
-      expect(providerSelect.value).toBe('antigravity');
-      expect(modelSelect.value).toBe('gemini-3.8-flash');
+      expect(modelSelect.value).toBe('antigravity::gemini-3.8-flash');
     });
   });
 
@@ -450,14 +536,15 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Fix bug in auth' } });
 
     fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
 
     expect(await screen.findByText('Resolve defect in authentication service.')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /view diff/i })).toBeTruthy();
-    expect(screen.getByTitle('Copy refined text to clipboard')).toBeTruthy();
+    const changesBtn = screen.getByRole('button', { name: /^changes$/i }) as HTMLButtonElement;
+    expect(changesBtn.disabled).toBe(false);
+    expect(screen.getByRole('button', { name: /copy refined output/i })).toBeTruthy();
   });
 
   it('allows toggling diff view in output pane', async () => {
@@ -479,23 +566,113 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const cleanBtn = screen.getByRole('button', { name: /^clean$/i });
+    const changesBtn = screen.getByRole('button', { name: /^changes$/i }) as HTMLButtonElement;
+    expect(cleanBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(changesBtn.disabled).toBe(true);
+
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Fix bug in auth' } });
 
     fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
-    const diffBtn = await screen.findByRole('button', { name: /view diff/i });
-    fireEvent.click(diffBtn);
+    await waitFor(() => expect(changesBtn.disabled).toBe(false));
+    fireEvent.click(changesBtn);
 
-    expect(screen.getByRole('button', { name: /view clean/i })).toBeTruthy();
+    expect(changesBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(cleanBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByLabelText(/refined output diff/i)).toBeTruthy();
+
+    fireEvent.click(cleanBtn);
+    expect(cleanBtn.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('shows right-click Copy context menu only when text is selected across Draft, Result, and Changes diff', async () => {
+    const mockClipboard = {
+      writeText: vi.fn().mockResolvedValue(undefined),
+      readText: vi.fn().mockResolvedValue('')
+    };
+    Object.defineProperty(navigator, 'clipboard', {
+      value: mockClipboard,
+      writable: true,
+      configurable: true
+    });
+
+    fakes.call.mockImplementation(async (method: string) => {
+      if (method === 'draftStudio.status') return { llmProvider: 'assistant' };
+      if (method === 'draftStudio.availableModels') return [];
+      if (method === 'draftStudio.rephrase') {
+        return {
+          ok: true,
+          rawText: 'Fix bug in auth flow',
+          text: 'Resolve defect in authentication flow.'
+        };
+      }
+      return {};
+    });
+
+    render(<DraftStudio />);
+    const draft = getDraftInput();
+    fireEvent.change(draft, { target: { value: 'Fix bug in auth flow' } });
+
+    // No selection -> right-click does not open custom context menu
+    draft.setSelectionRange(4, 4);
+    fireEvent.contextMenu(draft, { clientX: 80, clientY: 90 });
+    expect(screen.queryByRole('menu', { name: /selection actions/i })).toBeNull();
+
+    // Draft selection -> opens menu, Escape closes it, reopening and clicking Copy copies exact substring
+    draft.setSelectionRange(4, 15);
+    fireEvent.contextMenu(draft, { clientX: 120, clientY: 140 });
+    expect(screen.getByRole('menu', { name: /selection actions/i })).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: /selection actions/i })).toBeNull();
+
+    fireEvent.contextMenu(draft, { clientX: 120, clientY: 140 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
+    });
+    expect(mockClipboard.writeText).toHaveBeenCalledWith('bug in auth');
+    expect(screen.queryByRole('menu', { name: /selection actions/i })).toBeNull();
+    expect(screen.getByText(/selected text copied to clipboard/i)).toBeTruthy();
+
+    // Result textarea selection
+    fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
+    const resultTextarea = (await screen.findByDisplayValue('Resolve defect in authentication flow.')) as HTMLTextAreaElement;
+    resultTextarea.setSelectionRange(8, 14);
+    fireEvent.contextMenu(resultTextarea, { clientX: 100, clientY: 220 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
+    });
+    expect(mockClipboard.writeText).toHaveBeenLastCalledWith('defect');
+
+    // Changes diff view DOM selection
+    fireEvent.click(screen.getByRole('button', { name: /^changes$/i }));
+    const diffView = screen.getByLabelText(/refined output diff/i);
+    const getSelectionSpy = vi.spyOn(window, 'getSelection').mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: diffView,
+      focusNode: diffView,
+      toString: () => 'authentication flow'
+    } as unknown as Selection);
+
+    try {
+      fireEvent.contextMenu(diffView, { clientX: 150, clientY: 250 });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: /copy/i }));
+      });
+      expect(mockClipboard.writeText).toHaveBeenLastCalledWith('authentication flow');
+    } finally {
+      getSelectionSpy.mockRestore();
+    }
   });
 
   it('inserts into composer when button is clicked', () => {
     fakes.composerView.mockReturnValue({ providerId: 'assistant', familyId: 'assistant' });
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Ready prompt' } });
 
-    const insertBtn = screen.getByRole('button', { name: /insert into composer/i });
+    const insertBtn = screen.getByRole('button', { name: /insert draft into composer/i });
     fireEvent.click(insertBtn);
 
     expect(fakes.updateText).toHaveBeenCalled();
@@ -563,7 +740,7 @@ describe('DraftStudio Component', () => {
     });
 
     expect(mockClipboard.readText).toHaveBeenCalled();
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement;
+    const textarea = getDraftInput();
     expect(textarea.value).toBe('Pasted instructions from clipboard');
   });
 
@@ -579,7 +756,7 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement;
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'First draft' } });
 
     const pasteBtn = screen.getByRole('button', { name: /paste into input draft/i });
@@ -610,9 +787,9 @@ describe('DraftStudio Component', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /stop dictation/i }));
 
-    const transcribingBtn = await screen.findByRole('button', { name: /transcribing audio/i });
-    expect(transcribingBtn).toBeTruthy();
-    expect(transcribingBtn.textContent).toContain('Transcribing...');
+    const transcribingBtn = (await screen.findByRole('button', { name: /transcribing audio/i })) as HTMLButtonElement;
+    expect(transcribingBtn.disabled).toBe(true);
+    expect(screen.getByText(/transcribing audio with/i)).toBeTruthy();
 
     await act(async () => {
       resolveTranscribe({
@@ -637,7 +814,7 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Text to copy' } });
 
     const copyBtn = screen.getByRole('button', { name: /copy raw input/i });
@@ -668,7 +845,7 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const textarea = screen.getByPlaceholderText(/type your raw thoughts/i);
+    const textarea = getDraftInput();
     fireEvent.change(textarea, { target: { value: 'Fallback text' } });
 
     const copyBtn = screen.getByRole('button', { name: /copy raw input/i });
@@ -723,29 +900,26 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const providerSelect = (await screen.findByRole('combobox', { name: /refinement provider/i })) as HTMLSelectElement;
-    const providerOptionTexts = Array.from(providerSelect.options).map((o) => o.textContent?.trim().replace(/ ★.*$/, ''));
-    expect(providerOptionTexts).toEqual(['Antigravity ACP', 'Codex', 'Zed AI']);
+    const modelSelect = getModelSelect();
+    await waitFor(() => {
+      expect(getOptgroupLabels(modelSelect)).toEqual(['Antigravity ACP', 'Codex', 'Zed AI']);
+    });
 
     // Synced to Codex and auto-defaults to cheapest model (GPT-5.4 Nano), overriding non-manual expensive draft
-    const modelSelect = screen.getByRole('combobox', { name: /refinement model/i }) as HTMLSelectElement;
     await waitFor(() => {
-      expect(providerSelect.value).toBe('codex');
-      expect(modelSelect.value).toBe('gpt-5.4-nano');
+      expect(modelSelect.value).toBe('codex::gpt-5.4-nano');
     });
-    const codexModelOptions = Array.from(modelSelect.options).map((o) => o.textContent?.trim().replace(/ ★.*$/, ''));
-    expect(codexModelOptions).toEqual(['GPT-5.4 Nano', 'GPT-5.4 Mini', 'GPT-5.4', 'GPT-5.4 Pro']);
 
-    // Switch to Antigravity ACP -> orders cheapest to most expensive and selects Flash Model
-    fireEvent.change(providerSelect, { target: { value: 'antigravity' } });
-    const agModelOptions = Array.from(modelSelect.options).map((o) => o.textContent?.trim().replace(/ ★.*$/, ''));
-    expect(agModelOptions).toEqual(['Flash Model', 'Pro Model', 'Claude Opus 4.6']);
-    expect(modelSelect.value).toBe('ag1');
+    const groupOptions = (label: string) => {
+      const group = Array.from(modelSelect.querySelectorAll('optgroup')).find(
+        (g) => g.label.trim().replace(/ ★$/, '') === label
+      );
+      return Array.from(group?.querySelectorAll('option') ?? []).map((o) => o.textContent?.trim().replace(/ ★$/, ''));
+    };
 
-    // Switch to Zed AI -> equal-tier models fall back to alphabetical order
-    fireEvent.change(providerSelect, { target: { value: 'zed' } });
-    const zedModelOptions = Array.from(modelSelect.options).map((o) => o.textContent?.trim().replace(/ ★.*$/, ''));
-    expect(zedModelOptions).toEqual(['Zed Model A', 'Zed Model B']);
+    expect(groupOptions('Codex')).toEqual(['GPT-5.4 Nano', 'GPT-5.4 Mini', 'GPT-5.4', 'GPT-5.4 Pro']);
+    expect(groupOptions('Antigravity ACP')).toEqual(['Flash Model', 'Pro Model', 'Claude Opus 4.6']);
+    expect(groupOptions('Zed AI')).toEqual(['Zed Model A', 'Zed Model B']);
   });
 
   it('falls back only to Zana Assistant without hardcoded Anthropic/Google/OpenAI providers when host models are empty or fail', async () => {
@@ -756,13 +930,12 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const providerSelect = (await screen.findByRole('combobox', { name: /refinement provider/i })) as HTMLSelectElement;
+    const modelSelect = getModelSelect();
     await waitFor(() => {
       const refreshBtn = screen.getByRole('button', { name: /refresh models/i }) as HTMLButtonElement;
       expect(refreshBtn.disabled).toBe(false);
     });
-    const providerOptionTexts = Array.from(providerSelect.options).map((o) => o.textContent?.trim().replace(/ ★.*$/, ''));
-    expect(providerOptionTexts).toEqual(['Zana Assistant']);
+    expect(getOptgroupLabels(modelSelect)).toEqual(['Zana Assistant']);
   });
 
   it('hides providers with no models and reveals them on manual refresh once models load', async () => {
@@ -814,18 +987,15 @@ describe('DraftStudio Component', () => {
       expect(refreshBtn.disabled).toBe(false);
     });
 
-    const providerSelect = screen.getByRole('combobox', { name: /refinement provider/i }) as HTMLSelectElement;
-    expect(Array.from(providerSelect.options).map((o) => o.value)).toEqual(['assistant']);
-    expect(screen.queryByRole('option', { name: /codex/i })).toBeNull();
-    expect(screen.queryByRole('option', { name: /empty cli/i })).toBeNull();
+    const modelSelect = getModelSelect();
+    expect(getOptgroupLabels(modelSelect)).toEqual(['Zana Assistant']);
+    expect(screen.queryByRole('option', { name: /gpt-5 codex/i })).toBeNull();
 
     const refreshBtn = screen.getByRole('button', { name: /refresh models/i });
     fireEvent.click(refreshBtn);
 
-    const codexOption = await screen.findByRole('option', { name: 'Codex' });
-    expect(codexOption).toBeTruthy();
-    fireEvent.change(providerSelect, { target: { value: 'codex' } });
     expect(await screen.findByRole('option', { name: 'GPT-5 Codex' })).toBeTruthy();
+    expect(getOptgroupLabels(modelSelect)).toContain('Codex');
     expect(fakes.call).toHaveBeenCalledWith('draftStudio.availableModels', { refresh: true });
   });
 
@@ -853,7 +1023,7 @@ describe('DraftStudio Component', () => {
     render(<DraftStudio />);
     const cleanupToggle = (await screen.findByRole('checkbox', { name: /auto-cleanup mic dictations/i })) as HTMLInputElement;
     expect(cleanupToggle.checked).toBe(true);
-    await screen.findByRole('option', { name: 'Antigravity' });
+    await screen.findByRole('option', { name: 'Gemini 2.5 Pro' });
 
     // Toggle off
     fireEvent.click(cleanupToggle);
@@ -870,9 +1040,8 @@ describe('DraftStudio Component', () => {
       llmProvider: expect.any(String)
     }));
 
-    // Changing provider while auto-cleanup is enabled updates settings
-    const providerSelect = screen.getByRole('combobox', { name: /refinement provider/i });
-    fireEvent.change(providerSelect, { target: { value: 'antigravity' } });
+    // Changing model while auto-cleanup is enabled updates settings
+    fireEvent.change(getModelSelect(), { target: { value: 'antigravity::gemini-2.5-pro' } });
     expect(fakes.call).toHaveBeenCalledWith('draftStudio.settings.update', expect.objectContaining({
       llmProvider: 'antigravity',
       llmModel: 'gemini-2.5-pro'
@@ -906,8 +1075,8 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const sttSelect = (await screen.findByRole('combobox', { name: /speech-to-text provider/i })) as HTMLSelectElement;
     await waitFor(() => expect(fakes.call).toHaveBeenCalledWith('draftStudio.status'));
+    const sttSelect = getSttSelect();
 
     const options = Array.from(sttSelect.options).map((o) => o.textContent?.trim());
     expect(options).toEqual(['System (Zana Voice)']);
@@ -933,7 +1102,7 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const sttSelect = (await screen.findByRole('combobox', { name: /speech-to-text provider/i })) as HTMLSelectElement;
+    const sttSelect = getSttSelect();
     await screen.findByRole('option', { name: 'OpenAI (Whisper)' });
 
     const options = Array.from(sttSelect.options).map((o) => o.textContent?.trim());
@@ -968,6 +1137,7 @@ describe('DraftStudio Component', () => {
 
     render(<DraftStudio />);
     await waitFor(() => expect(fakes.call).toHaveBeenCalledWith('draftStudio.status'));
+    getSttSelect();
     expect(screen.queryByRole('option', { name: 'OpenAI (Whisper)' })).toBeNull();
 
     availableSttProviders = ['system', 'openai'];
@@ -994,7 +1164,7 @@ describe('DraftStudio Component', () => {
     });
 
     render(<DraftStudio />);
-    const sttSelect = (await screen.findByRole('combobox', { name: /speech-to-text provider/i })) as HTMLSelectElement;
+    const sttSelect = getSttSelect();
     await waitFor(() => expect(sttSelect.value).toBe('google-gemini'));
   });
 
@@ -1055,52 +1225,68 @@ describe('DraftStudio Component', () => {
     });
   });
 
-  it('leaves only one Clear button at the bottom of the canvas (with Insert into Composer) and hides them in Settings', async () => {
-    fakes.call.mockResolvedValue({});
+  it('places Clear in the Draft pane (clearing draft only) and Insert in the command-bar footer, hiding them in Settings', async () => {
+    fakes.call.mockImplementation(async (method: string) =>
+      method === 'draftStudio.rephrase' ? { ok: true, text: 'Refined output text' } : []
+    );
     const { container } = render(<DraftStudio />);
 
     const header = container.querySelector('header.ds-header');
     expect(header).toBeTruthy();
-    const clearAllBtn = screen.getByTitle('Clear current input and output');
-    const insertBtn = screen.getByRole('button', { name: /insert into composer/i });
+    const clearDraftBtn = screen.getByRole('button', { name: /clear draft/i });
+    const insertBtn = screen.getByRole('button', { name: /insert (draft|result) into composer/i });
 
-    expect(screen.queryByTitle('Clear input')).toBeNull();
-    expect(screen.getAllByRole('button', { name: /clear/i })).toHaveLength(1);
-
-    // Buttons live in the bottom action bar inside <main>, not in the header
-    expect(header!.contains(clearAllBtn)).toBe(false);
+    expect(header!.contains(clearDraftBtn)).toBe(false);
     expect(header!.contains(insertBtn)).toBe(false);
-    const main = container.querySelector('main.ds-editor-canvas');
-    expect(main!.contains(clearAllBtn)).toBe(true);
-    expect(main!.contains(insertBtn)).toBe(true);
 
-    const resultSection = screen.getByText('Result').closest('section');
-    expect(resultSection).toBeTruthy();
-    expect(
-      resultSection!.compareDocumentPosition(clearAllBtn) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    // Populate draft and refine to produce result
+    fireEvent.change(getDraftInput(), { target: { value: 'Initial draft' } });
+    fireEvent.click(screen.getByRole('button', { name: /improve text/i }));
+    expect(await screen.findByDisplayValue('Refined output text')).toBeTruthy();
 
-    // Opening settings hides both buttons
+    // Clearing draft keeps result intact
+    fireEvent.click(clearDraftBtn);
+    expect(getDraftInput().value).toBe('');
+    expect(screen.getByDisplayValue('Refined output text')).toBeTruthy();
+
+    // Opening settings hides both Clear and Insert buttons
     fireEvent.click(screen.getByRole('button', { name: /^settings$/i }));
     expect(screen.getByRole('heading', { name: /settings/i })).toBeTruthy();
-    expect(screen.queryByTitle('Clear current input and output')).toBeNull();
-    expect(screen.queryByRole('button', { name: /insert into composer/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /clear draft/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /insert (draft|result) into composer/i })).toBeNull();
   });
 
-  it('places Voice Dictation above Refinement Engine in the sidebar', () => {
+  it('places the mic button before the model picker inside the inspector panel', () => {
     fakes.call.mockResolvedValue({});
-    render(<DraftStudio />);
+    const { container } = render(<DraftStudio />);
 
+    const inspector = container.querySelector('.ds-inspector');
     const dictateBtn = screen.getByRole('button', { name: /start dictation/i });
-    const refinementHeading = screen.getByText('Refinement Engine');
-    const providerSelect = screen.getByRole('combobox', { name: /refinement provider/i });
+    const modelSelect = getModelSelect();
 
+    expect(inspector!.contains(dictateBtn)).toBe(true);
+    expect(inspector!.contains(modelSelect)).toBe(true);
     expect(
-      dictateBtn.compareDocumentPosition(refinementHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+      dictateBtn.compareDocumentPosition(modelSelect) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
-    expect(
-      dictateBtn.compareDocumentPosition(providerSelect) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+  });
+
+  it('updates the pipeline bridge label with the active transform and runs refine on Ctrl+Enter', async () => {
+    fakes.call.mockImplementation(async (method: string) =>
+      method === 'draftStudio.rephrase' ? { ok: true, text: 'Shortcut result' } : []
+    );
+    const { container } = render(<DraftStudio />);
+
+    const pipelineChip = container.querySelector('.ds-pipeline-chip');
+    expect(pipelineChip?.textContent).toContain('Improve writing · Standard');
+
+    selectTransform('executive');
+    expect(pipelineChip?.textContent).toContain('Summarize');
+
+    // Ctrl+Enter triggers refine
+    fireEvent.change(getDraftInput(), { target: { value: 'Quick note' } });
+    fireEvent.keyDown(container.querySelector('.ds-container')!, { key: 'Enter', ctrlKey: true });
+    expect(await screen.findByDisplayValue('Shortcut result')).toBeTruthy();
   });
 
   it('passes saved mic deviceId to startSession and plays sound cues during dictation', async () => {
@@ -1222,21 +1408,21 @@ describe('DraftStudio Component', () => {
     storageMap.set(draftStorageKey('proj-b'), JSON.stringify({ inputText: 'Beta project prompt', outputText: '' }));
 
     const view = render(<DraftStudio projectId="proj-a" />);
-    expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('Alpha project prompt');
+    expect(getDraftInput().value).toBe('Alpha project prompt');
 
     const writes = vi.spyOn(localStorage, 'setItem');
     view.rerender(<DraftStudio projectId="proj-b" />);
-    expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('Beta project prompt');
+    expect(getDraftInput().value).toBe('Beta project prompt');
     expect(writes.mock.calls.filter(([key, value]) => key === draftStorageKey('proj-b') && JSON.parse(value).inputText === 'Alpha project prompt')).toHaveLength(0);
     writes.mockRestore();
 
     // Switching back verifies proj-a draft was not overwritten by proj-b during switch
     view.rerender(<DraftStudio projectId="proj-a" />);
-    expect((screen.getByPlaceholderText(/type your raw thoughts/i) as HTMLTextAreaElement).value).toBe('Alpha project prompt');
+    expect(getDraftInput().value).toBe('Alpha project prompt');
   });
 
   it('shows hidden-in-projects notice when showInProjects is false and re-enables via plugin settings', async () => {
-    fakes.settingsValues = { showHomeWidget: true, showInProjects: false, micVisibility: 'both' };
+    fakes.settingsValues = { showInProjects: false, composerMicEnabled: true };
     fakes.call.mockResolvedValue({});
 
     render(<DraftStudio pluginId="draft-studio" projectId="proj-1" />);
@@ -1253,10 +1439,10 @@ describe('DraftStudio Component', () => {
     fakes.call.mockResolvedValue({});
 
     render(<DraftStudio projectId="proj-1" />);
-    fireEvent.change(screen.getByPlaceholderText(/type your raw thoughts/i), {
+    fireEvent.change(getDraftInput(), {
       target: { value: 'New thread from project studio' }
     });
-    fireEvent.click(screen.getByRole('button', { name: /insert into composer/i }));
+    fireEvent.click(screen.getByRole('button', { name: /insert draft into composer/i }));
 
     expect(fakes.toCompose).toHaveBeenCalledWith({
       initialPrompt: 'New thread from project studio',
@@ -1311,6 +1497,6 @@ describe('DraftStudio Component', () => {
     await waitFor(() => expect(modelsCall).toBe(1));
     fireEvent.click(screen.getByRole('button', { name: /^settings$/i }));
     fireEvent.click(screen.getByRole('button', { name: /back to studio/i }));
-    expect(await screen.findByRole('option', { name: 'OpenAI' })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: 'GPT-5.4 Nano' })).toBeTruthy();
   });
 });
