@@ -145,7 +145,11 @@ function useDraftStudioController(props: DraftStudioProps) {
   const notices = useStudioNotices();
   const [activityBusy, setActivityBusy] = useState(false);
   const draft = useStudioDraftPersistence(props.projectId, activityBusy);
+  const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const customPromptInputRef = useRef<HTMLTextAreaElement>(null);
+  const onPasteUnavailable = useCallback(() => {
+    draftInputRef.current?.focus();
+  }, []);
 
   const syncSettersRef = useRef({
     setAutoCleanupEnabled: (_v: boolean) => {},
@@ -218,14 +222,15 @@ function useDraftStudioController(props: DraftStudioProps) {
     activeProvider: models.activeProvider, activeModelId: models.activeModel?.id,
     setSettingsOpen: nav.setSettingsOpen, setActiveTab: nav.setActiveTab,
     setPendingLoadEntry: nav.setPendingLoadEntry,
-    flashStatusNotice: notices.flashStatusNotice, flashInsertNotice: notices.flashInsertNotice
+    flashStatusNotice: notices.flashStatusNotice, flashInsertNotice: notices.flashInsertNotice,
+    onPasteUnavailable
   });
 
   const busy = voice.isStarting || voice.isRecording || voice.isTranscribing || actions.isRefining;
   useEffect(() => { setActivityBusy(busy); }, [busy]);
   useEffect(() => { models.loadAvailableModels(); }, [models.loadAvailableModels]);
 
-  return { rpc, visibility, nav, notices, draft, sync, models, voice, actions, customPromptInputRef };
+  return { rpc, visibility, nav, notices, draft, sync, models, voice, actions, draftInputRef, customPromptInputRef };
 }
 
 export function DraftStudio(props: DraftStudioProps): React.ReactElement {
@@ -350,6 +355,7 @@ export function DraftStudio(props: DraftStudioProps): React.ReactElement {
             <DraftStagePane
               inputText={c.draft.inputText}
               isCopiedInput={c.actions.isCopiedInput}
+              textareaRef={c.draftInputRef}
               onChange={c.draft.setInputText}
               onPaste={() => void c.actions.handlePasteInput()}
               onCopy={() => void c.actions.handleCopyInput()}

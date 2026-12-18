@@ -8,7 +8,7 @@ import {
   type ToneId
 } from '../shared/protocol.ts';
 import { appendTranscript } from './appendText.ts';
-import { copyToClipboard } from './clipboard.ts';
+import { copyToClipboard, getPasteShortcutLabel, readFromClipboard } from './clipboard.ts';
 import type { StudioTabId } from './historyNavigation.ts';
 import { IMPROVE_TONES, PRESET_IDS, STUDIO_PRESETS, VALID_PRESET_IDS, type ProviderOption } from './studioConstants.ts';
 import { computeWordDiff, type DiffToken } from './textDiff.ts';
@@ -35,12 +35,14 @@ function useStudioClipboardActions({
   inputText,
   outputText,
   setInputText,
-  flashStatusNotice
+  flashStatusNotice,
+  onPasteUnavailable
 }: {
   inputText: string;
   outputText: string;
   setInputText: React.Dispatch<React.SetStateAction<string>>;
   flashStatusNotice: (msg: string, durationMs?: number) => void;
+  onPasteUnavailable?: () => void;
 }) {
   const [isCopiedOutput, setIsCopiedOutput] = useState(false);
   const [isCopiedInput, setIsCopiedInput] = useState(false);
@@ -53,18 +55,19 @@ function useStudioClipboardActions({
   }, []);
 
   const handlePasteInput = useCallback(async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text || !text.trim()) {
-        flashStatusNotice('Clipboard is empty.');
-        return;
-      }
-      setInputText((prev) => appendTranscript(prev, text));
+    const result = await readFromClipboard();
+    if (result.status === 'ok') {
+      setInputText((prev) => appendTranscript(prev, result.text));
       flashStatusNotice('Pasted from clipboard into input draft!');
-    } catch {
-      flashStatusNotice('Clipboard access denied or unavailable.');
+      return;
     }
-  }, [flashStatusNotice, setInputText]);
+    if (result.status === 'empty') {
+      flashStatusNotice('Clipboard is empty.');
+      return;
+    }
+    onPasteUnavailable?.();
+    flashStatusNotice(`Clipboard access blocked — press ${getPasteShortcutLabel()} to paste.`, 4000);
+  }, [flashStatusNotice, onPasteUnavailable, setInputText]);
 
   const handleCopyInput = useCallback(async () => {
     if (!inputText) return;
@@ -263,6 +266,7 @@ export interface UseStudioRefinementAndActionsParams {
   setPendingLoadEntry: (entry: HistoryEntry | null) => void;
   flashStatusNotice: (msg: string, durationMs?: number) => void;
   flashInsertNotice: (msg: string, durationMs?: number) => void;
+  onPasteUnavailable?: () => void;
 }
 
 export function useStudioRefinementAndActions(p: UseStudioRefinementAndActionsParams) {

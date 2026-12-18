@@ -767,6 +767,67 @@ describe('DraftStudio Component', () => {
     expect(textarea.value).toBe('First draft additional points');
   });
 
+  it('falls back to execCommand paste when navigator.clipboard.readText rejects', async () => {
+    const mockClipboard = {
+      readText: vi.fn().mockRejectedValue(new Error('Permission denied')),
+      writeText: vi.fn().mockResolvedValue(undefined)
+    };
+    Object.defineProperty(navigator, 'clipboard', {
+      value: mockClipboard,
+      writable: true,
+      configurable: true
+    });
+    const execCommandSpy = vi.fn((cmd: string) => {
+      if (cmd === 'paste' && document.activeElement instanceof HTMLTextAreaElement) {
+        document.activeElement.value = 'Fallback pasted text';
+        return true;
+      }
+      return false;
+    });
+    Object.defineProperty(document, 'execCommand', {
+      value: execCommandSpy,
+      writable: true,
+      configurable: true
+    });
+
+    render(<DraftStudio />);
+    const pasteBtn = screen.getByRole('button', { name: /paste into input draft/i });
+    await act(async () => {
+      fireEvent.click(pasteBtn);
+    });
+
+    expect(mockClipboard.readText).toHaveBeenCalled();
+    expect(execCommandSpy).toHaveBeenCalledWith('paste');
+    expect(getDraftInput().value).toBe('Fallback pasted text');
+  });
+
+  it('focuses draft and hints shortcut when clipboard read is blocked', async () => {
+    const mockClipboard = {
+      readText: vi.fn().mockRejectedValue(new Error('Permission denied')),
+      writeText: vi.fn().mockResolvedValue(undefined)
+    };
+    Object.defineProperty(navigator, 'clipboard', {
+      value: mockClipboard,
+      writable: true,
+      configurable: true
+    });
+    Object.defineProperty(document, 'execCommand', {
+      value: vi.fn(() => false),
+      writable: true,
+      configurable: true
+    });
+
+    render(<DraftStudio />);
+    const textarea = getDraftInput();
+    const pasteBtn = screen.getByRole('button', { name: /paste into input draft/i });
+    await act(async () => {
+      fireEvent.click(pasteBtn);
+    });
+
+    expect(document.activeElement).toBe(textarea);
+    expect(await screen.findByText(/Clipboard access blocked — press (Ctrl\+V|⌘V) to paste\./)).toBeTruthy();
+  });
+
   it('displays processing feedback while transcription is running', async () => {
     const session = fakeSession();
     let resolveTranscribe: (val: any) => void;
