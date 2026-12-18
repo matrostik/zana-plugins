@@ -78,6 +78,7 @@ export function StudioFooter({
 export function DraftStagePane({
   inputText,
   isCopiedInput,
+  textareaRef,
   onChange,
   onPaste,
   onCopy,
@@ -86,6 +87,7 @@ export function DraftStagePane({
 }: {
   inputText: string;
   isCopiedInput: boolean;
+  textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
   onChange: (value: string) => void;
   onPaste: () => void;
   onCopy: () => void;
@@ -114,6 +116,7 @@ export function DraftStagePane({
         </div>
       </div>
       <textarea
+        ref={textareaRef}
         className="ds-textarea ds-draft-textarea"
         placeholder="Type, paste, or dictate from the panel on the right..."
         value={inputText}
