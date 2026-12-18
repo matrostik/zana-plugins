@@ -16,7 +16,8 @@ import { parseHistoryPreferences } from '../shared/historyPreferences.ts';
 import {
   DEFAULT_COMPOSER_MIC_ENABLED,
   DEFAULT_SHOW_IN_PROJECTS,
-  normalizeVisibilitySettings
+  normalizeVisibilitySettings,
+  type LegacyMicVisibilityScope
 } from '../shared/visibility.ts';
 
 export { DICTIONARY_MAX_TERM_LENGTH, DICTIONARY_MAX_TERMS, parseDictionary };
@@ -44,6 +45,8 @@ export interface DraftStudioSettings {
   historyMaxDays: number;
   showInProjects: boolean;
   composerMicEnabled: boolean;
+  /** Preserved for legacy `micVisibility: 'main' | 'projects'` until `composerMicEnabled` is saved. */
+  legacyMicScope?: LegacyMicVisibilityScope;
   keys: {
     openai: string;
     google: string;
@@ -183,6 +186,7 @@ export function normalizeSettings(raw: Record<string, unknown>): DraftStudioSett
     historyMaxDays: history.historyMaxDays,
     showInProjects: visibility.showInProjects,
     composerMicEnabled: visibility.composerMicEnabled,
+    ...(visibility.legacyMicScope ? { legacyMicScope: visibility.legacyMicScope } : {}),
     keys: {
       openai: asTrimmedString(raw.openaiApiKey, 300),
       google: asTrimmedString(raw.googleApiKey, 300),

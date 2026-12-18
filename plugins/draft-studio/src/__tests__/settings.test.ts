@@ -49,6 +49,9 @@ describe('normalizeSettings', () => {
 
     expect(normalizeSettings({ micVisibility: 'off' }).composerMicEnabled).toBe(false);
     expect(normalizeSettings({ micVisibility: 'projects' }).composerMicEnabled).toBe(true);
+    expect(normalizeSettings({ micVisibility: 'main' }).legacyMicScope).toBe('main');
+    expect(normalizeSettings({ micVisibility: 'projects' }).legacyMicScope).toBe('projects');
+    expect(normalizeSettings({ micVisibility: 'main', composerMicEnabled: true }).legacyMicScope).toBeUndefined();
   });
 
   it('normalizes mic selection, sound cue toggle, and chime volume with defaults', () => {

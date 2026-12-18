@@ -29,6 +29,14 @@ export function parseLegacyMicScope(
   raw: Record<string, unknown> | undefined
 ): LegacyMicVisibilityScope | undefined {
   const source = raw ?? {};
+  if (
+    (source.legacyMicScope === 'main' || source.legacyMicScope === 'projects') &&
+    source.micVisibility === undefined &&
+    (source.composerMicEnabled === undefined ||
+      parseBooleanSetting(source.composerMicEnabled, DEFAULT_COMPOSER_MIC_ENABLED) === true)
+  ) {
+    return source.legacyMicScope;
+  }
   if (source.composerMicEnabled !== undefined) return undefined;
   if (typeof source.micVisibility !== 'string') return undefined;
   const normalized = source.micVisibility.trim().toLowerCase();

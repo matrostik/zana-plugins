@@ -75,6 +75,29 @@ function HistoryDetailTextCards({
   );
 }
 
+function CustomInstructionsCard({
+  customPrompt,
+  onContextMenu
+}: {
+  customPrompt: string;
+  onContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
+}): React.ReactElement {
+  return (
+    <div className="ds-history-text-card">
+      <div className="ds-pane-header">
+        <span className="ds-pane-title">Custom Instructions</span>
+      </div>
+      <div
+        className="ds-history-text-body"
+        style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}
+        onContextMenu={onContextMenu}
+      >
+        {customPrompt}
+      </div>
+    </div>
+  );
+}
+
 export function HistoryDetailContent({
   entry,
   hasDistinctOutput,
@@ -94,20 +117,8 @@ export function HistoryDetailContent({
   return (
     <>
       {entry.customPrompt ? (
-        <div className="ds-history-text-card">
-          <div className="ds-pane-header">
-            <span className="ds-pane-title">Custom Instructions</span>
-          </div>
-          <div
-            className="ds-history-text-body"
-            style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}
-            onContextMenu={selectionMenu.handleContextMenu}
-          >
-            {entry.customPrompt}
-          </div>
-        </div>
+        <CustomInstructionsCard customPrompt={entry.customPrompt} onContextMenu={selectionMenu.handleContextMenu} />
       ) : null}
-
       {showDiff && hasDistinctOutput ? (
         <HistoryDetailDiffCard
           rawText={entry.rawText}
@@ -121,7 +132,6 @@ export function HistoryDetailContent({
           onContextMenu={selectionMenu.handleContextMenu}
         />
       )}
-
       <SelectionContextMenu
         menu={selectionMenu.menu}
         menuRef={selectionMenu.menuRef}

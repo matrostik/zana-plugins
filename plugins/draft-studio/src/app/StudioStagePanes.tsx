@@ -199,21 +199,35 @@ function ResultToolbar({
   );
 }
 
-export function ResultStagePane({
+function ResultBody({
   outputText,
   showDiff,
   diffTokens,
-  isCopiedOutput,
-  insertNotice,
-  statusNotice,
-  lastUsedModel,
-  onSetShowDiff,
-  onReplaceInput,
-  onCopy,
-  onClear,
   onChange,
   onContextMenu
 }: {
+  outputText: string;
+  showDiff: boolean;
+  diffTokens: DiffToken[];
+  onChange: (value: string) => void;
+  onContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
+}): React.ReactElement {
+  if (showDiff && outputText) {
+    return <ResultDiffView diffTokens={diffTokens} onContextMenu={onContextMenu} />;
+  }
+  return (
+    <textarea
+      className="ds-textarea ds-result-textarea"
+      placeholder="Your improved, structured, or translated text will appear here..."
+      value={outputText}
+      onChange={(e) => onChange(e.target.value)}
+      onContextMenu={onContextMenu}
+      aria-label="Refined output"
+    />
+  );
+}
+
+export interface ResultStagePaneProps {
   outputText: string;
   showDiff: boolean;
   diffTokens: DiffToken[];
@@ -227,38 +241,33 @@ export function ResultStagePane({
   onClear: () => void;
   onChange: (value: string) => void;
   onContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
-}): React.ReactElement {
-  const wordCount = useMemo(() => formatWordCount(outputText), [outputText]);
+}
+
+export function ResultStagePane(props: ResultStagePaneProps): React.ReactElement {
+  const wordCount = useMemo(() => formatWordCount(props.outputText), [props.outputText]);
   return (
     <section className="ds-panel ds-panel-result" aria-labelledby="ds-result-heading">
       <ResultToolbar
-        outputText={outputText}
+        outputText={props.outputText}
         wordCount={wordCount}
-        showDiff={showDiff}
-        isCopiedOutput={isCopiedOutput}
-        onSetShowDiff={onSetShowDiff}
-        onReplaceInput={onReplaceInput}
-        onCopy={onCopy}
-        onClear={onClear}
+        showDiff={props.showDiff}
+        isCopiedOutput={props.isCopiedOutput}
+        onSetShowDiff={props.onSetShowDiff}
+        onReplaceInput={props.onReplaceInput}
+        onCopy={props.onCopy}
+        onClear={props.onClear}
       />
-
-      {showDiff && outputText ? (
-        <ResultDiffView diffTokens={diffTokens} onContextMenu={onContextMenu} />
-      ) : (
-        <textarea
-          className="ds-textarea ds-result-textarea"
-          placeholder="Your improved, structured, or translated text will appear here..."
-          value={outputText}
-          onChange={(e) => onChange(e.target.value)}
-          onContextMenu={onContextMenu}
-          aria-label="Refined output"
-        />
-      )}
-
+      <ResultBody
+        outputText={props.outputText}
+        showDiff={props.showDiff}
+        diffTokens={props.diffTokens}
+        onChange={props.onChange}
+        onContextMenu={props.onContextMenu}
+      />
       <StudioFooter
-        insertNotice={insertNotice}
-        statusNotice={statusNotice}
-        idleText={lastUsedModel ? `Last refined · ${lastUsedModel}` : 'Ready'}
+        insertNotice={props.insertNotice}
+        statusNotice={props.statusNotice}
+        idleText={props.lastUsedModel ? `Last refined · ${props.lastUsedModel}` : 'Ready'}
       />
     </section>
   );

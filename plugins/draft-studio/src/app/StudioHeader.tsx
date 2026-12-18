@@ -48,6 +48,40 @@ function StudioBrandTitle({ showProjectBadge }: { showProjectBadge: boolean }): 
   );
 }
 
+function StudioHeaderNav({
+  settingsOpen,
+  activeTab,
+  onSelectTab
+}: {
+  settingsOpen: boolean;
+  activeTab: StudioTabId;
+  onSelectTab: (tab: StudioTabId) => void;
+}): React.ReactElement {
+  const isSelected = (tab: StudioTabId) => !settingsOpen && activeTab === tab;
+  return (
+    <nav className="ds-header-nav" role="tablist" aria-label="Draft Studio views">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={isSelected('studio')}
+        className={`ds-header-tab ${isSelected('studio') ? 'active' : ''}`}
+        onClick={() => onSelectTab('studio')}
+      >
+        Studio
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={isSelected('history')}
+        className={`ds-header-tab ${isSelected('history') ? 'active' : ''}`}
+        onClick={() => onSelectTab('history')}
+      >
+        History
+      </button>
+    </nav>
+  );
+}
+
 export function StudioHeader({
   projectId,
   settingsOpen,
@@ -68,34 +102,10 @@ export function StudioHeader({
       <div className="ds-header-left">
         <StudioBrandTitle showProjectBadge={Boolean(projectId)} />
         <span className="ds-header-divider" aria-hidden="true" />
-        <nav className="ds-header-nav" role="tablist" aria-label="Draft Studio views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!settingsOpen && activeTab === 'studio'}
-            className={`ds-header-tab ${!settingsOpen && activeTab === 'studio' ? 'active' : ''}`}
-            onClick={() => onSelectTab('studio')}
-          >
-            Studio
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={!settingsOpen && activeTab === 'history'}
-            className={`ds-header-tab ${!settingsOpen && activeTab === 'history' ? 'active' : ''}`}
-            onClick={() => onSelectTab('history')}
-          >
-            History
-          </button>
-        </nav>
+        <StudioHeaderNav settingsOpen={settingsOpen} activeTab={activeTab} onSelectTab={onSelectTab} />
       </div>
       <div className="ds-header-actions">
-        <button
-          type="button"
-          className="ds-btn ds-btn-ghost"
-          aria-pressed={settingsOpen}
-          onClick={onToggleSettings}
-        >
+        <button type="button" className="ds-btn ds-btn-ghost" aria-pressed={settingsOpen} onClick={onToggleSettings}>
           Settings
         </button>
         {headerActions}

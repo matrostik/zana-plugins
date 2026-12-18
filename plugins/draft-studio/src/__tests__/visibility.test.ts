@@ -89,4 +89,38 @@ describe('visibility helpers', () => {
     expect(isComposerMicVisible(overridden, true)).toBe(true);
     expect(isComposerMicVisible(overridden, false)).toBe(true);
   });
+
+  it('is idempotent when re-normalizing legacyMicScope payloads emitted over realtime', () => {
+    const mainFromLegacy = normalizeVisibilitySettings({ micVisibility: 'main' });
+    const renormalizedMain = normalizeVisibilitySettings(mainFromLegacy as unknown as Record<string, unknown>);
+    expect(renormalizedMain).toEqual({
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: true,
+      legacyMicScope: 'main'
+    });
+    expect(isComposerMicVisible(renormalizedMain, true)).toBe(false);
+    expect(isComposerMicVisible(renormalizedMain, false)).toBe(true);
+
+    const projectsFromLegacy = normalizeVisibilitySettings({ micVisibility: 'projects' });
+    const renormalizedProjects = normalizeVisibilitySettings(projectsFromLegacy as unknown as Record<string, unknown>);
+    expect(renormalizedProjects).toEqual({
+      showInProjects: DEFAULT_SHOW_IN_PROJECTS,
+      composerMicEnabled: true,
+      legacyMicScope: 'projects'
+    });
+    expect(isComposerMicVisible(renormalizedProjects, false)).toBe(false);
+    expect(isComposerMicVisible(renormalizedProjects, true)).toBe(true);
+
+    // Turning composerMicEnabled off drops legacyMicScope
+    expect(
+      normalizeVisibilitySettings({
+        showInProjects: true,
+        composerMicEnabled: false,
+        legacyMicScope: 'main'
+      })
+    ).toEqual({
+      showInProjects: true,
+      composerMicEnabled: false
+    });
+  });
 });

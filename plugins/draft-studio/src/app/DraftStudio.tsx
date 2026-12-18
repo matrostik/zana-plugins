@@ -162,7 +162,8 @@ function useDraftStudioController(props: DraftStudioProps) {
     setSttModel: draft.setSttModel,
     setSttKeyConfigured: (v) => syncSettersRef.current.setSttKeyConfigured(v),
     setAvailableSttProviders: (v) => syncSettersRef.current.setAvailableSttProviders(v),
-    updateAudioPrefsIfChanged: (p) => syncSettersRef.current.updateAudioPrefsIfChanged(p)
+    updateAudioPrefsIfChanged: (p) => syncSettersRef.current.updateAudioPrefsIfChanged(p),
+    onErrorNotice: (msg) => notices.flashStatusNotice(msg)
   });
 
   const models = useStudioModels({
@@ -175,6 +176,7 @@ function useDraftStudioController(props: DraftStudioProps) {
     selectedModelId: draft.selectedModelId,
     setSelectedModelId: draft.setSelectedModelId,
     userManuallySelectedModel: draft.userManuallySelectedModel,
+    onManualModelSelect: draft.markUserManuallySelected,
     savedLlmSettings: sync.savedLlmSettings,
     onModelsRealtimeRefresh: sync.refreshStatus,
     onErrorNotice: (msg) => notices.flashStatusNotice(msg)

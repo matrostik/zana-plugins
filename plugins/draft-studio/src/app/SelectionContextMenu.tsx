@@ -136,6 +136,46 @@ export function useSelectionContextMenu(options?: {
   return { menu, menuRef, closeMenu, handleContextMenu, handleCopySelection };
 }
 
+const MENU_VIEWPORT_MARGIN = 8;
+const MENU_ESTIMATED_WIDTH = 156;
+const MENU_ESTIMATED_HEIGHT = 44;
+const DEFAULT_VIEWPORT_WIDTH = 1024;
+const DEFAULT_VIEWPORT_HEIGHT = 768;
+
+function getClampedMenuPosition(menu: SelectionMenuState): { left: number; top: number } {
+  const viewportWidth =
+    typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : DEFAULT_VIEWPORT_WIDTH;
+  const viewportHeight =
+    typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : DEFAULT_VIEWPORT_HEIGHT;
+  return {
+    left: Math.max(MENU_VIEWPORT_MARGIN, Math.min(menu.x, viewportWidth - MENU_ESTIMATED_WIDTH)),
+    top: Math.max(MENU_VIEWPORT_MARGIN, Math.min(menu.y, viewportHeight - MENU_ESTIMATED_HEIGHT))
+  };
+}
+
+function CopyMenuButton({
+  buttonRef,
+  onCopy
+}: {
+  buttonRef: React.RefObject<HTMLButtonElement | null>;
+  onCopy: () => void;
+}): React.ReactElement {
+  return (
+    <button
+      ref={buttonRef}
+      type="button"
+      role="menuitem"
+      className="ds-context-menu-item"
+      onClick={onCopy}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z" />
+      </svg>
+      <span>Copy</span>
+    </button>
+  );
+}
+
 export function SelectionContextMenu({
   menu,
   menuRef,
@@ -148,18 +188,12 @@ export function SelectionContextMenu({
   const copyButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (menu) {
-      copyButtonRef.current?.focus({ preventScroll: true });
-    }
+    if (menu) copyButtonRef.current?.focus({ preventScroll: true });
   }, [menu]);
 
   if (!menu) return null;
 
-  const viewportWidth = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024;
-  const viewportHeight = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768;
-  const left = Math.max(8, Math.min(menu.x, viewportWidth - 156));
-  const top = Math.max(8, Math.min(menu.y, viewportHeight - 44));
-
+  const { left, top } = getClampedMenuPosition(menu);
   const menuNode = (
     <div
       ref={menuRef}
@@ -169,18 +203,7 @@ export function SelectionContextMenu({
       style={{ left, top }}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <button
-        ref={copyButtonRef}
-        type="button"
-        role="menuitem"
-        className="ds-context-menu-item"
-        onClick={onCopy}
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z" />
-        </svg>
-        <span>Copy</span>
-      </button>
+      <CopyMenuButton buttonRef={copyButtonRef} onCopy={onCopy} />
     </div>
   );
 

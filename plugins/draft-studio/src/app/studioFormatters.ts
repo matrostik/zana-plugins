@@ -78,7 +78,11 @@ function resolvePresetAndTone(parsed: Record<string, unknown>): {
 
 export function parseSavedDraft(raw: string | null): ParsedStudioDraft {
   if (!raw) return EMPTY_PARSED_DRAFT;
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const parsedValue: unknown = JSON.parse(raw);
+  if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue)) {
+    return EMPTY_PARSED_DRAFT;
+  }
+  const parsed = parsedValue as Record<string, unknown>;
   const inputText = typeof parsed.inputText === 'string' ? parsed.inputText : '';
   const outputText = typeof parsed.outputText === 'string' ? parsed.outputText : '';
   const rawHistoryId = parseTrimmedId(parsed.historyEntryId);

@@ -17,6 +17,7 @@ interface ServerSyncCallbacks {
   setSttKeyConfigured: (v: boolean) => void;
   setAvailableSttProviders: (v: string[]) => void;
   updateAudioPrefsIfChanged: (prefs: AudioPreferences) => void;
+  onErrorNotice?: (message: string) => void;
 }
 
 type SavedLlmSettings = { providerId: string; modelId?: string } | null;
@@ -66,7 +67,11 @@ export function useStudioServerSync(callbacks: { rpc: RpcClient } & ServerSyncCa
       if (mountedRef.current && statusRequestIdRef.current === requestId) {
         applyStatus(res as StatusResponse);
       }
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
+      console.warn(`[DraftStudio] ${STATUS_METHOD} failed:`, err);
+      cbRef.current.onErrorNotice?.('Could not refresh Draft Studio status.');
+    });
   }, [applyStatus]);
 
   const loadStudioSettings = useCallback(() => {
@@ -74,7 +79,11 @@ export function useStudioServerSync(callbacks: { rpc: RpcClient } & ServerSyncCa
     rpcRef.current.call(SETTINGS_GET_METHOD).then((res) => {
       if (!mountedRef.current || settingsRequestIdRef.current !== requestId) return;
       applySettingsPayload(res, cbRef.current, setSavedLlmSettings);
-    }).catch(() => undefined);
+    }).catch((err: unknown) => {
+      if (!mountedRef.current || settingsRequestIdRef.current !== requestId) return;
+      console.warn(`[DraftStudio] ${SETTINGS_GET_METHOD} failed:`, err);
+      cbRef.current.onErrorNotice?.('Could not load Draft Studio settings.');
+    });
   }, []);
 
   useEffect(() => {

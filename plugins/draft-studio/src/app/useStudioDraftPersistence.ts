@@ -12,27 +12,19 @@ function readStoredDraft(storageKey: string): ParsedStudioDraft {
   }
 }
 
-export function useStudioDraftPersistence(
-  projectId: string | undefined,
-  activityBusy: boolean
-) {
-  const storageKey = draftStorageKey(projectId);
-  const userManuallySelectedModel = useRef(false);
-  const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
-  const [inputText, setInputText] = useState('');
-  const [outputText, setOutputText] = useState('');
+function writeStoredDraft(storageKey: string, snapshot: ParsedStudioDraft): void {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(snapshot));
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+function useHistoryIdPair() {
   const [draftHistoryId, setDraftHistoryId] = useState<string | null>(null);
   const draftHistoryIdRef = useRef<string | null>(null);
   const [resultHistoryId, setResultHistoryId] = useState<string | null>(null);
   const resultHistoryIdRef = useRef<string | null>(null);
-  const [selectedProviderId, setSelectedProviderId] = useState('assistant');
-  const [selectedModelId, setSelectedModelId] = useState('assistant');
-  const [sttProvider, setSttProvider] = useState('system');
-  const [sttModel, setSttModel] = useState('');
-  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_IDS.improve);
-  const [selectedToneId, setSelectedToneId] = useState<ImproveToneId>('standard');
-  const [targetLanguage, setTargetLanguage] = useState<string>(DEFAULT_TARGET_LANGUAGE);
-  const [customPrompt, setCustomPrompt] = useState('');
 
   const updateDraftHistoryId = useCallback((nextId: string | null) => {
     draftHistoryIdRef.current = nextId;
@@ -44,21 +36,36 @@ export function useStudioDraftPersistence(
     setResultHistoryId(nextId);
   }, []);
 
-  const applyParsedDraft = useCallback((next: ParsedStudioDraft) => {
-    setInputText(next.inputText);
-    setOutputText(next.outputText);
-    updateDraftHistoryId(next.historyEntryId);
-    updateResultHistoryId(next.resultHistoryEntryId);
-    setSelectedProviderId(next.selectedProviderId);
-    setSelectedModelId(next.selectedModelId);
-    userManuallySelectedModel.current = next.userManuallySelected;
-    setSttProvider(next.sttProvider);
-    setSttModel(next.sttModel);
-    setSelectedPresetId(next.selectedPresetId);
-    setSelectedToneId(next.selectedToneId);
-    setTargetLanguage(next.targetLanguage);
-    setCustomPrompt(next.customPrompt);
-  }, [updateDraftHistoryId, updateResultHistoryId]);
+  return {
+    draftHistoryId,
+    draftHistoryIdRef,
+    updateDraftHistoryId,
+    resultHistoryId,
+    resultHistoryIdRef,
+    updateResultHistoryId
+  };
+}
+
+function useDraftStorageEffects({
+  storageKey,
+  activityBusy,
+  snapshot,
+  draftHistoryIdRef,
+  resultHistoryIdRef,
+  updateDraftHistoryId,
+  updateResultHistoryId,
+  applyParsedDraft
+}: {
+  storageKey: string;
+  activityBusy: boolean;
+  snapshot: ParsedStudioDraft;
+  draftHistoryIdRef: React.RefObject<string | null>;
+  resultHistoryIdRef: React.RefObject<string | null>;
+  updateDraftHistoryId: (id: string | null) => void;
+  updateResultHistoryId: (id: string | null) => void;
+  applyParsedDraft: (next: ParsedStudioDraft) => void;
+}) {
+  const [loadedStorageKey, setLoadedStorageKey] = useState<string | null>(null);
 
   useEffect(() => {
     applyParsedDraft(readStoredDraft(storageKey));
@@ -67,42 +74,89 @@ export function useStudioDraftPersistence(
 
   useEffect(() => {
     if (loadedStorageKey !== storageKey || activityBusy) return;
-    if (!inputText.trim() && draftHistoryIdRef.current !== null) updateDraftHistoryId(null);
-    if (!outputText.trim() && resultHistoryIdRef.current !== null) updateResultHistoryId(null);
-  }, [loadedStorageKey, storageKey, inputText, outputText, activityBusy, updateDraftHistoryId, updateResultHistoryId]);
+    if (!snapshot.inputText.trim() && draftHistoryIdRef.current !== null) updateDraftHistoryId(null);
+    if (!snapshot.outputText.trim() && resultHistoryIdRef.current !== null) updateResultHistoryId(null);
+  }, [
+    loadedStorageKey, storageKey, snapshot.inputText, snapshot.outputText, activityBusy,
+    draftHistoryIdRef, resultHistoryIdRef, updateDraftHistoryId, updateResultHistoryId
+  ]);
 
   useEffect(() => {
     if (loadedStorageKey !== storageKey) return;
-    try {
-      localStorage.setItem(
-        storageKey,
-        JSON.stringify({
-          inputText, outputText, historyEntryId: draftHistoryId, resultHistoryEntryId: resultHistoryId,
-          selectedProviderId, selectedModelId, userManuallySelected: userManuallySelectedModel.current,
-          sttProvider, sttModel, selectedPresetId, selectedToneId, targetLanguage, customPrompt
-        })
-      );
-    } catch {
-      // Ignore storage write errors
-    }
-  }, [
-    loadedStorageKey, storageKey, inputText, outputText, draftHistoryId, resultHistoryId,
-    selectedProviderId, selectedModelId, sttProvider, sttModel,
-    selectedPresetId, selectedToneId, targetLanguage, customPrompt
-  ]);
+    writeStoredDraft(storageKey, snapshot);
+  }, [loadedStorageKey, storageKey, snapshot]);
+}
+
+export function useStudioDraftPersistence(
+  projectId: string | undefined,
+  activityBusy: boolean
+) {
+  const storageKey = draftStorageKey(projectId);
+  const userManuallySelectedModel = useRef(false);
+  const [userManuallySelected, setUserManuallySelected] = useState(false);
+  const [inputText, setInputText] = useState('');
+  const [outputText, setOutputText] = useState('');
+  const historyIds = useHistoryIdPair();
+  const [selectedProviderId, setSelectedProviderId] = useState('assistant');
+  const [selectedModelId, setSelectedModelId] = useState('assistant');
+  const [sttProvider, setSttProvider] = useState('system');
+  const [sttModel, setSttModel] = useState('');
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_IDS.improve);
+  const [selectedToneId, setSelectedToneId] = useState<ImproveToneId>('standard');
+  const [targetLanguage, setTargetLanguage] = useState<string>(DEFAULT_TARGET_LANGUAGE);
+  const [customPrompt, setCustomPrompt] = useState('');
+
+  const markUserManuallySelected = useCallback(() => {
+    userManuallySelectedModel.current = true;
+    setUserManuallySelected(true);
+  }, []);
+
+  const applyParsedDraft = useCallback((next: ParsedStudioDraft) => {
+    setInputText(next.inputText);
+    setOutputText(next.outputText);
+    historyIds.updateDraftHistoryId(next.historyEntryId);
+    historyIds.updateResultHistoryId(next.resultHistoryEntryId);
+    setSelectedProviderId(next.selectedProviderId);
+    setSelectedModelId(next.selectedModelId);
+    userManuallySelectedModel.current = next.userManuallySelected;
+    setUserManuallySelected(next.userManuallySelected);
+    setSttProvider(next.sttProvider);
+    setSttModel(next.sttModel);
+    setSelectedPresetId(next.selectedPresetId);
+    setSelectedToneId(next.selectedToneId);
+    setTargetLanguage(next.targetLanguage);
+    setCustomPrompt(next.customPrompt);
+  }, [historyIds.updateDraftHistoryId, historyIds.updateResultHistoryId]);
+
+  const snapshot: ParsedStudioDraft = {
+    inputText, outputText,
+    historyEntryId: historyIds.draftHistoryId,
+    resultHistoryEntryId: historyIds.resultHistoryId,
+    selectedProviderId, selectedModelId,
+    userManuallySelected: userManuallySelected || userManuallySelectedModel.current,
+    sttProvider, sttModel, selectedPresetId, selectedToneId, targetLanguage, customPrompt
+  };
+
+  useDraftStorageEffects({
+    storageKey, activityBusy, snapshot,
+    draftHistoryIdRef: historyIds.draftHistoryIdRef,
+    resultHistoryIdRef: historyIds.resultHistoryIdRef,
+    updateDraftHistoryId: historyIds.updateDraftHistoryId,
+    updateResultHistoryId: historyIds.updateResultHistoryId,
+    applyParsedDraft
+  });
 
   return {
     inputText, setInputText, outputText, setOutputText,
-    draftHistoryIdRef, updateDraftHistoryId,
-    resultHistoryIdRef, updateResultHistoryId,
+    draftHistoryIdRef: historyIds.draftHistoryIdRef,
+    updateDraftHistoryId: historyIds.updateDraftHistoryId,
+    resultHistoryIdRef: historyIds.resultHistoryIdRef,
+    updateResultHistoryId: historyIds.updateResultHistoryId,
     selectedProviderId, setSelectedProviderId,
     selectedModelId, setSelectedModelId,
-    userManuallySelectedModel,
-    sttProvider, setSttProvider,
-    sttModel, setSttModel,
-    selectedPresetId, setSelectedPresetId,
-    selectedToneId, setSelectedToneId,
-    targetLanguage, setTargetLanguage,
-    customPrompt, setCustomPrompt
+    userManuallySelectedModel, markUserManuallySelected,
+    sttProvider, setSttProvider, sttModel, setSttModel,
+    selectedPresetId, setSelectedPresetId, selectedToneId, setSelectedToneId,
+    targetLanguage, setTargetLanguage, customPrompt, setCustomPrompt
   };
 }

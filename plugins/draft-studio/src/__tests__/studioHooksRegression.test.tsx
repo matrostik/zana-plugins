@@ -6,6 +6,7 @@ import {
   AVAILABLE_MODELS_METHOD,
   MODELS_UPDATED_EVENT,
   REPHRASE_METHOD,
+  SETTINGS_CHANGED_EVENT,
   SETTINGS_GET_METHOD,
   SETTINGS_UPDATE_METHOD,
   STATUS_METHOD,
@@ -35,6 +36,8 @@ import { MicButton } from '../app/MicButton.tsx';
 import { useStudioDraftPersistence } from '../app/useStudioDraftPersistence.ts';
 import { useStudioModels } from '../app/useStudioModels.ts';
 import { useStudioRefinementAndActions } from '../app/useStudioRefinementAndActions.ts';
+import { draftStorageKey } from '../app/studioConstants.ts';
+import { EMPTY_PARSED_DRAFT, parseSavedDraft } from '../app/studioFormatters.ts';
 import { useStudioServerSync } from '../app/useStudioServerSync.ts';
 import { useStudioVoiceDictation } from '../app/useStudioVoiceDictation.ts';
 
@@ -345,5 +348,107 @@ describe('studio hook regressions', () => {
     sdkState.composerView = { scope: { kind: 'global', projectId: null } };
     view.rerender(<MicButton />);
     expect(screen.queryByRole('button', { name: 'Dictation' })).toBeNull();
+  });
+
+  it('preserves legacyMicScope on realtime SETTINGS_CHANGED_EVENT updates', () => {
+    sdkState.settingsValues = { micVisibility: 'main' };
+    sdkState.composerView = { scope: { kind: 'project', projectId: 'p1' } };
+    render(<MicButton />);
+    expect(screen.queryByRole('button', { name: 'Dictation' })).toBeNull();
+
+    // Server publishes already-normalized visibility payload when an unrelated setting changes
+    act(() => {
+      sdkState.handlers.get(SETTINGS_CHANGED_EVENT)?.({
+        showInProjects: true,
+        composerMicEnabled: true,
+        legacyMicScope: 'main'
+      });
+    });
+    expect(screen.queryByRole('button', { name: 'Dictation' })).toBeNull();
+  });
+
+  it('reverts autoCleanupEnabled on save failure and ignores unknown model selections', async () => {
+    const call = vi.fn((method: string) => {
+      if (method === SETTINGS_UPDATE_METHOD) return Promise.reject(new Error('save failed'));
+      return Promise.resolve([]);
+    });
+    const onErrorNotice = vi.fn();
+
+    const { result } = renderHook(() => {
+      const mountedRef = useRef(true);
+      const userManuallySelectedModel = useRef(false);
+      const [selectedProviderId, setSelectedProviderId] = useState('assistant');
+      const [selectedModelId, setSelectedModelId] = useState('assistant');
+      const models = useStudioModels({
+        rpc: { call: call as never },
+        mountedRef,
+        selectedProviderId,
+        setSelectedProviderId,
+        selectedModelId,
+        setSelectedModelId,
+        userManuallySelectedModel,
+        savedLlmSettings: null,
+        onModelsRealtimeRefresh: vi.fn(),
+        onErrorNotice
+      });
+      return { models, userManuallySelectedModel };
+    });
+
+    expect(result.current.models.autoCleanupEnabled).toBe(true);
+    await act(async () => {
+      result.current.models.handleToggleAutoCleanup(false);
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(result.current.models.autoCleanupEnabled).toBe(true));
+    expect(onErrorNotice).toHaveBeenCalledWith('Could not update cleanup setting.');
+
+    call.mockClear();
+    act(() => result.current.models.handleGroupedModelChange('unknown::missing-model'));
+    expect(result.current.userManuallySelectedModel.current).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('persists manual model selection flag even when provider/model state does not change', () => {
+    const { result } = renderHook(() => useStudioDraftPersistence('proj-manual', false));
+    act(() => result.current.markUserManuallySelected());
+
+    const stored = JSON.parse(localStorage.getItem(draftStorageKey('proj-manual')) ?? '{}');
+    expect(stored.userManuallySelected).toBe(true);
+  });
+
+  it('returns EMPTY_PARSED_DRAFT for null or non-object JSON in parseSavedDraft', () => {
+    expect(parseSavedDraft('null')).toEqual(EMPTY_PARSED_DRAFT);
+    expect(parseSavedDraft('42')).toEqual(EMPTY_PARSED_DRAFT);
+    expect(parseSavedDraft('[]')).toEqual(EMPTY_PARSED_DRAFT);
+  });
+
+  it('surfaces error notices when STATUS_METHOD or SETTINGS_GET_METHOD fails', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const onErrorNotice = vi.fn();
+    const call = vi.fn((method: string) => {
+      if (method === STATUS_METHOD) return Promise.reject(new Error('status down'));
+      if (method === SETTINGS_GET_METHOD) return Promise.reject(new Error('settings down'));
+      return Promise.resolve({});
+    });
+
+    renderHook(() =>
+      useStudioServerSync({
+        rpc: { call: call as never },
+        setAutoCleanupEnabled: vi.fn(),
+        setSttProvider: vi.fn(),
+        setSttModel: vi.fn(),
+        setSttKeyConfigured: vi.fn(),
+        setAvailableSttProviders: vi.fn(),
+        updateAudioPrefsIfChanged: vi.fn(),
+        onErrorNotice
+      })
+    );
+
+    await waitFor(() => {
+      expect(onErrorNotice).toHaveBeenCalledWith('Could not refresh Draft Studio status.');
+      expect(onErrorNotice).toHaveBeenCalledWith('Could not load Draft Studio settings.');
+    });
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
   });
 });
