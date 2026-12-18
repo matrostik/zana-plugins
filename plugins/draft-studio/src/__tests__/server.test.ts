@@ -97,7 +97,7 @@ function fakeZcc(
 
   const zcc = {
     settings: {
-      define: vi.fn(() => ({
+      define: vi.fn((_schema?: Record<string, unknown>) => ({
         get: vi.fn(async () => currentSettings),
         onChange: vi.fn((cb: (next: Record<string, unknown>) => void) => {
           onChangeHandler = cb;
@@ -152,14 +152,16 @@ describe('createDraftStudioPlugin', () => {
     expect(zcc.settings.define).toHaveBeenCalledWith(
       expect.objectContaining({
         tone: expect.objectContaining({ default: 'standard' }),
-        showHomeWidget: expect.objectContaining({ default: true }),
         showInProjects: expect.objectContaining({ default: true }),
-        micVisibility: expect.objectContaining({ default: 'both' }),
+        composerMicEnabled: expect.objectContaining({ default: true }),
         openaiApiKey: expect.objectContaining({ secret: true }),
         googleApiKey: expect.objectContaining({ secret: true }),
         anthropicApiKey: expect.objectContaining({ secret: true })
       })
     );
+    const definedSchema = zcc.settings.define.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(definedSchema).not.toHaveProperty('showHomeWidget');
+    expect(definedSchema).not.toHaveProperty('micVisibility');
     expect([...methods.keys()].sort()).toEqual(
       [
         AVAILABLE_MODELS_METHOD,
@@ -208,15 +210,13 @@ describe('createDraftStudioPlugin', () => {
     await createDraftStudioPlugin(zcc as never, { localWhisper: null });
 
     triggerSettingsChange({
-      showHomeWidget: false,
       showInProjects: 'true',
-      micVisibility: 'projects'
+      composerMicEnabled: 'false'
     });
 
     expect(zcc.realtime.publish).toHaveBeenCalledWith(SETTINGS_CHANGED_EVENT, {
-      showHomeWidget: false,
       showInProjects: true,
-      micVisibility: 'projects'
+      composerMicEnabled: false
     });
   });
 
@@ -231,7 +231,7 @@ describe('createDraftStudioPlugin', () => {
 
     // Updating tone / visibility / sound cues via RPC or settings.onChange does NOT re-probe host providers
     await methods.get(SETTINGS_UPDATE_METHOD)?.({ tone: 'formal', soundCuesEnabled: false });
-    triggerSettingsChange({ showHomeWidget: false, tone: 'formal' });
+    triggerSettingsChange({ composerMicEnabled: false, tone: 'formal' });
     await methods.get(AVAILABLE_MODELS_METHOD)?.({});
     expect(zcc.sdk.providers.list).toHaveBeenCalledTimes(1);
 

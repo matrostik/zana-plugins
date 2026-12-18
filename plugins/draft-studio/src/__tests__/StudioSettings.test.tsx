@@ -157,7 +157,7 @@ describe('StudioSettings', () => {
     const { call } = setup({});
     const audioHeading = await screen.findByRole('heading', { name: /audio & feedback/i });
     const voiceHeading = screen.getByRole('heading', { name: /voice & transcription/i });
-    expect(audioHeading.compareDocumentPosition(voiceHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(voiceHeading.compareDocumentPosition(audioHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const micSelect = (await screen.findByLabelText(/input microphone/i)) as HTMLSelectElement;
     await waitFor(() => expect(within(micSelect).getByRole('option', { name: 'Blue Yeti USB' })).toBeTruthy());
@@ -278,7 +278,7 @@ describe('StudioSettings', () => {
     expect(micSelect.value).toBe('default');
   });
 
-  it('defaults Cleanup tone to Standard (Fix & clarify) and offers Casual, Conversational, Professional, and Technical', async () => {
+  it('defaults Cleanup tone to Standard (Fix & clarify) and offers Grammar only, Casual, Conversational, Professional, and Technical', async () => {
     const { call } = setup({});
     const toneSelect = (await screen.findByLabelText(/cleanup tone/i)) as HTMLSelectElement;
     await waitFor(() => expect(toneSelect.value).toBe('standard'));
@@ -286,12 +286,19 @@ describe('StudioSettings', () => {
     const optionLabels = Array.from(toneSelect.options).map((o) => o.textContent);
     expect(optionLabels).toEqual([
       'Standard (Fix & clarify)',
+      'Grammar only',
       'Casual',
       'Conversational',
       'Professional',
       'Technical',
       'Custom'
     ]);
+
+    fireEvent.change(toneSelect, { target: { value: 'grammar' } });
+    expect(call).toHaveBeenCalledWith(
+      'draftStudio.settings.update',
+      expect.objectContaining({ tone: 'grammar' })
+    );
 
     fireEvent.change(toneSelect, { target: { value: 'formal' } });
     expect(call).toHaveBeenCalledWith(
@@ -394,5 +401,32 @@ describe('StudioSettings', () => {
     expect(css).toContain('.ds-dict-pill');
     expect(css).toContain('.ds-switch');
     expect(css).toContain('.ds-volume-slider');
+  });
+
+  it("updates active section via sidebar navigation and scroll-spy", async () => {
+    setup({});
+    const audioNav = await screen.findByRole("button", { name: "Audio & Feedback" });
+    const voiceNav = screen.getByRole("button", { name: "Voice & transcription" });
+    expect(voiceNav.getAttribute("aria-current")).toBe("true");
+
+    const audioSec = document.getElementById("ds-sec-audio")!;
+    audioSec.scrollIntoView = vi.fn();
+    fireEvent.click(audioNav);
+    expect(audioNav.getAttribute("aria-current")).toBe("true");
+    expect(audioSec.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+
+    const scroller = document.querySelector(".ds-settings-scroll") as HTMLElement;
+    Object.defineProperty(scroller, "offsetTop", { value: 0, configurable: true });
+    Object.defineProperty(audioSec, "offsetTop", { value: 200, configurable: true });
+    const studioSec = document.getElementById("ds-sec-studio")!;
+    Object.defineProperty(document.getElementById("ds-sec-whisper")!, "offsetTop", { value: 100, configurable: true });
+    Object.defineProperty(studioSec, "offsetTop", { value: 450, configurable: true });
+    Object.defineProperty(document.getElementById("ds-sec-history")!, "offsetTop", { value: 700, configurable: true });
+    Object.defineProperty(document.getElementById("ds-sec-connections")!, "offsetTop", { value: 900, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", { value: 420, configurable: true });
+
+    fireEvent.scroll(scroller);
+    const studioNav = screen.getByRole("button", { name: "Draft Studio" });
+    expect(studioNav.getAttribute("aria-current")).toBe("true");
   });
 });

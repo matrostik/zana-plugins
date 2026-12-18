@@ -15,6 +15,7 @@ export interface ImproveToneOption {
 
 export const IMPROVE_TONES: ImproveToneOption[] = [
   { id: 'standard', label: 'Standard', desc: 'Fix grammar & clarity while keeping your natural tone and length.' },
+  { id: 'grammar', label: 'Grammar only', desc: 'Fix only grammar, spelling, and punctuation without rewording or changing tone.' },
   { id: 'casual', label: 'Casual', desc: 'Relaxed, everyday phrasing — natural without sounding stiff.' },
   { id: 'conversational', label: 'Conversational', desc: 'Warm, natural, and easy to read — like speaking clearly.' },
   { id: 'formal', label: 'Professional', desc: 'Polished, respectful phrasing for emails, PRs, or stakeholders.' },
@@ -149,4 +150,3 @@ export const ZANA_ASSISTANT_FALLBACK: ProviderOption[] = [
 ];
 
 export const MODEL_RETRY_DELAYS_MS = [1500, 3000];
-

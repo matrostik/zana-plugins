@@ -1,5 +1,4 @@
 import { definePluginApp } from '@zana-ai/zcc-plugin-sdk/app';
-import { HomeVoiceSection } from './src/app/HomeVoiceSection.tsx';
 import { requestPendingStudioTab } from './src/app/historyNavigation.ts';
 import { MicButton, ensureStylesInjected } from './src/app/MicButton.tsx';
 import { DraftStudio, DraftStudioDetachedPlaceholder } from './src/app/DraftStudio.tsx';
@@ -21,12 +20,12 @@ interface CommandPaletteContextLike {
 
 /**
  * Registers Draft Studio's composer mic button, global and per-project studio workspaces,
- * Home quick-dictate section, visibility settings section, and command palette shortcuts.
+ * visibility settings section, and command palette shortcuts.
  */
 export default definePluginApp((app) => {
   ensureStylesInjected();
 
-  // Thread Composer mic action (scope-gated via MicButton)
+  // Thread Composer mic action (toggled via composerMicEnabled plugin setting)
   app.composer.customize({
     id: 'draft-studio-mic',
     actions: [{ id: 'draft-studio-mic', component: MicButton }]
@@ -54,18 +53,11 @@ export default definePluginApp((app) => {
     detachedPlaceholder: DraftStudioDetachedPlaceholder
   });
 
-  // Toggleable main Home screen widget
-  app.slots.homepageSection?.({
-    id: 'draft-studio-home',
-    title: 'Draft Studio',
-    component: HomeVoiceSection
-  });
-
   // Surface & visibility controls in Draft Studio plugin settings
   app.slots.settingsSection?.({
     id: 'draft-studio-visibility',
     title: 'Where Draft Studio Appears',
-    description: 'Choose whether Draft Studio appears on the main Home screen, inside projects, and in composers.',
+    description: 'Choose whether Draft Studio appears inside projects and in chat composers.',
     component: VisibilitySettingsSection
   });
 

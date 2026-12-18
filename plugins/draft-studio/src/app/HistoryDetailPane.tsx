@@ -1,14 +1,13 @@
-import React, { useMemo } from 'react';
+import React from 'react';
 import type { HistoryEntry } from '../shared/protocol.ts';
+import { HistoryDetailContent } from './HistoryDetailCards.tsx';
 import {
   PROVIDER_LABELS,
   SOURCE_LABELS,
   formatDuration,
   formatEntryKindLabel,
-  formatFullTimestamp,
-  wordCharSummary
+  formatFullTimestamp
 } from './historyFormatters.ts';
-import { computeWordDiff } from './textDiff.ts';
 
 export interface HistoryDetailPaneProps {
   entry: HistoryEntry;
@@ -21,6 +20,7 @@ export interface HistoryDetailPaneProps {
   onToggleStar: (entry: HistoryEntry) => void;
   onDelete: (entry: HistoryEntry) => void;
   onOpenThread?: (threadId: string) => void;
+  onStatusNotice?: (message: string) => void;
   copiedTarget: 'output' | 'raw' | null;
 }
 
@@ -134,57 +134,6 @@ function HistoryDetailActions({
   );
 }
 
-function HistoryDetailDiffCard({ rawText, outputText }: { rawText: string; outputText: string }) {
-  const diffTokens = useMemo(() => computeWordDiff(rawText, outputText), [outputText, rawText]);
-  return (
-    <div className="ds-history-text-card">
-      <div className="ds-pane-header">
-        <span className="ds-pane-title">Word Diff (Raw → Refined)</span>
-      </div>
-      <div className="ds-history-text-body" data-testid="history-diff-view">
-        {diffTokens.map((token, idx) => (
-          <span
-            key={idx}
-            className={
-              token.type === 'added'
-                ? 'ds-diff-added'
-                : token.type === 'removed'
-                  ? 'ds-diff-removed'
-                  : 'ds-diff-unchanged'
-            }
-          >
-            {token.text}
-          </span>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function HistoryDetailTextCards({ entry, hasDistinctOutput }: { entry: HistoryEntry; hasDistinctOutput: boolean }) {
-  const rawTitle = entry.kind === 'refinement' ? 'Original Input' : hasDistinctOutput ? 'Raw Transcript' : 'Transcript';
-  return (
-    <>
-      {hasDistinctOutput ? (
-        <div className="ds-history-text-card">
-          <div className="ds-pane-header">
-            <span className="ds-pane-title">Refined Output</span>
-            <span style={{ fontSize: 11, color: 'var(--ds-text-subtle)' }}>{wordCharSummary(entry.outputText)}</span>
-          </div>
-          <div className="ds-history-text-body">{entry.outputText}</div>
-        </div>
-      ) : null}
-      <div className="ds-history-text-card">
-        <div className="ds-pane-header">
-          <span className="ds-pane-title">{rawTitle}</span>
-          <span style={{ fontSize: 11, color: 'var(--ds-text-subtle)' }}>{wordCharSummary(entry.rawText)}</span>
-        </div>
-        <div className="ds-history-text-body">{entry.rawText}</div>
-      </div>
-    </>
-  );
-}
-
 export function HistoryDetailPane({
   entry,
   projectName,
@@ -196,6 +145,7 @@ export function HistoryDetailPane({
   onToggleStar,
   onDelete,
   onOpenThread,
+  onStatusNotice,
   copiedTarget
 }: HistoryDetailPaneProps): React.ReactElement {
   const hasDistinctOutput = entry.rawText !== entry.outputText;
@@ -236,22 +186,12 @@ export function HistoryDetailPane({
         </div>
       ) : null}
 
-      {entry.customPrompt ? (
-        <div className="ds-history-text-card">
-          <div className="ds-pane-header">
-            <span className="ds-pane-title">Custom Instructions</span>
-          </div>
-          <div className="ds-history-text-body" style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}>
-            {entry.customPrompt}
-          </div>
-        </div>
-      ) : null}
-
-      {showDiff && hasDistinctOutput ? (
-        <HistoryDetailDiffCard rawText={entry.rawText} outputText={entry.outputText} />
-      ) : (
-        <HistoryDetailTextCards entry={entry} hasDistinctOutput={hasDistinctOutput} />
-      )}
+      <HistoryDetailContent
+        entry={entry}
+        hasDistinctOutput={hasDistinctOutput}
+        showDiff={showDiff}
+        onStatusNotice={onStatusNotice}
+      />
     </section>
   );
 }

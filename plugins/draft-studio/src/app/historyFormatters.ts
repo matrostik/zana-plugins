@@ -11,6 +11,7 @@ const PRESET_LABELS: Record<string, string> = {
 
 const TONE_LABELS: Record<string, string> = {
   standard: 'Standard',
+  grammar: 'Grammar only',
   casual: 'Casual',
   conversational: 'Conversational',
   formal: 'Professional',

@@ -12,6 +12,7 @@ export interface PromptContext {
 
 const TONE_INSTRUCTIONS: Record<ImproveToneId, string> = {
   standard: 'Fix grammar, spelling, punctuation, and awkward phrasing into clear, natural, well-written text while preserving the speaker’s natural register.',
+  grammar: 'Fix only grammar, spelling, and punctuation errors. Do not rephrase, swap words, restructure sentences, or change tone.',
   casual: 'Use relaxed, everyday casual language while keeping the writing clean and natural.',
   conversational: 'Write as if speaking naturally in a conversation. Keep it warm, clear, and direct.',
   formal: 'Use polished, professional language suitable for workplace communication. Avoid slang.',
@@ -36,6 +37,7 @@ function dictionarySection(terms: string[]): string {
  * - Translation (`targetLanguage`) takes precedence over saved custom cleanup settings.
  * - Custom prompts (`tone === 'custom'`) apply the user's instructions directly.
  * - Preset transformations (`instruction`) apply the preset format + selected tone.
+ * - Grammar-only (`tone === 'grammar'`) fixes strictly grammar, spelling, and punctuation without rephrasing.
  * - Standard improvement/cleanup fixes grammar, phrasing, and transcription errors without extending length.
  */
 export function buildSystemPrompt(ctx: PromptContext): string {
@@ -69,6 +71,19 @@ Rules:
 - Preserve the original language or languages exactly. Never translate the text.
 - Preserve the user's intended meaning without inventing facts
 - Output ONLY the transformed text, with no explanations or commentary${dict}`;
+  }
+
+  if (ctx.tone === 'grammar') {
+    return `You are a strict copy-editing assistant. Fix ONLY grammar, spelling, and punctuation errors in the user's text.
+
+Rules:
+- Correct grammar, spelling, capitalization, and punctuation mistakes
+- Do NOT rephrase, rewrite, polish phrasing, swap synonyms, or change sentence structure
+- Do NOT alter the speaker's tone, style, register, or word choices
+- Do NOT remove conversational words or add/expand any content
+- Preserve the original language or languages exactly. Never translate the text.
+- Preserve code blocks, inline code identifiers, URLs, Markdown formatting, and special terms from the dictionary
+- Output ONLY the corrected text, with no explanations or commentary${dict}`;
   }
 
   return `You are a writing and voice dictation assistant. Your job is to improve the user's text into clean, natural, proper text.

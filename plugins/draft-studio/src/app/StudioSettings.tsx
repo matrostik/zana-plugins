@@ -83,6 +83,7 @@ const defaults: Settings = { sttProvider: 'system', inputLanguage: 'auto', tone:
 const names: Record<string, string> = {
   ...Object.fromEntries(INPUT_LANGUAGE_OPTIONS.map((lang) => [lang.code, lang.label])),
   standard: 'Standard (Fix & clarify)',
+  grammar: 'Grammar only',
   casual: 'Casual',
   conversational: 'Conversational',
   formal: 'Professional',
@@ -143,25 +144,29 @@ function MicrophonePicker({
   };
 
   return (
-    <div className="ds-field-group">
-      <label htmlFor="ds-mic-select" className="ds-field-label">Input microphone</label>
-      <div className="ds-mic-row">
-        <select id="ds-mic-select" aria-label="Input microphone" className="ds-select" value={prefs.micDeviceId} onChange={(e) => handleChange(e.target.value)}>
-          <option value={DEFAULT_MIC_DEVICE_ID}>{systemDefaultText}</option>
-          {audio.devices.map((device) => (
-            <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
-          ))}
-          {isDisconnected && (
-            <option value={prefs.micDeviceId}>{`${prefs.micLabel || prefs.micDeviceId} (Disconnected)`}</option>
-          )}
-        </select>
-        <button type="button" className="ds-btn" onClick={() => void audio.refresh(true)} disabled={audio.isRefreshing} aria-label="Refresh microphones" title="Refresh connected audio input devices">
-          {audio.isRefreshing ? 'Refreshing…' : '↻ Refresh'}
-        </button>
+    <div className="ds-settings-row">
+      <div className="ds-settings-row-info">
+        <label htmlFor="ds-mic-select" className="ds-settings-row-label">Input microphone</label>
+        <div className="ds-audio-status" role={audio.error ? 'alert' : undefined}>
+          <span className={`ds-audio-dot ${status.warn ? 'warn' : ''}`} aria-hidden="true" />
+          <span>{status.text}</span>
+        </div>
       </div>
-      <div className="ds-audio-status" role={audio.error ? 'alert' : undefined}>
-        <span className={`ds-audio-dot ${status.warn ? 'warn' : ''}`} aria-hidden="true" />
-        <span>{status.text}</span>
+      <div className="ds-settings-row-control">
+        <div className="ds-mic-row">
+          <select id="ds-mic-select" aria-label="Input microphone" className="ds-select" value={prefs.micDeviceId} onChange={(e) => handleChange(e.target.value)}>
+            <option value={DEFAULT_MIC_DEVICE_ID}>{systemDefaultText}</option>
+            {audio.devices.map((device) => (
+              <option key={device.deviceId} value={device.deviceId}>{device.label}</option>
+            ))}
+            {isDisconnected && (
+              <option value={prefs.micDeviceId}>{`${prefs.micLabel || prefs.micDeviceId} (Disconnected)`}</option>
+            )}
+          </select>
+          <button type="button" className="ds-btn" onClick={() => void audio.refresh(true)} disabled={audio.isRefreshing} aria-label="Refresh microphones" title="Refresh connected audio input devices">
+            {audio.isRefreshing ? 'Refreshing…' : '↻ Refresh'}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -181,21 +186,26 @@ function SoundCuesControls({
   };
   return (
     <>
-      <div className="ds-toggle-card">
-        <div className="ds-toggle-copy">
-          <span id="ds-sound-cues-label" className="ds-toggle-title">Sound cues &amp; chimes</span>
-          <small style={{ color: 'var(--ds-text-muted)' }}>Play a subtle chime when dictation starts, finishes, or encounters an error.</small>
+      <div className="ds-settings-row">
+        <div className="ds-settings-row-info">
+          <span id="ds-sound-cues-label" className="ds-settings-row-label">Sound cues &amp; chimes</span>
+          <small className="ds-settings-row-help">Play a subtle chime when dictation starts, finishes, or encounters an error.</small>
         </div>
-        <button type="button" className="ds-switch" role="switch" aria-checked={prefs.soundCuesEnabled} aria-labelledby="ds-sound-cues-label" onClick={onToggle} />
+        <div className="ds-settings-row-control end">
+          <button type="button" className="ds-switch" role="switch" aria-checked={prefs.soundCuesEnabled} aria-labelledby="ds-sound-cues-label" onClick={onToggle} />
+        </div>
       </div>
-      <div className={`ds-volume-card ${prefs.soundCuesEnabled ? '' : 'disabled'}`}>
-        <div className="ds-volume-header">
-          <label htmlFor="ds-chime-volume" className="ds-field-label">Chime volume</label>
-          <button type="button" className="ds-btn" style={{ padding: '3px 9px', fontSize: 11 }} disabled={!prefs.soundCuesEnabled} onClick={previewChime}>Test chime</button>
+      <div className="ds-settings-row">
+        <div className="ds-settings-row-info">
+          <label htmlFor="ds-chime-volume" className="ds-settings-row-label">Chime volume</label>
+          <small className="ds-settings-row-help">Adjust playback volume for start, stop, and error cues.</small>
         </div>
-        <div className="ds-volume-controls">
-          <input id="ds-chime-volume" type="range" className="ds-volume-slider" aria-label="Chime volume" min={0} max={100} step={5} value={prefs.soundCuesVolume} disabled={!prefs.soundCuesEnabled} onChange={(e) => onVolumeChange(Number(e.target.value))} onPointerUp={previewChime} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) previewChime(); }} />
-          <span className="ds-volume-pct">{prefs.soundCuesVolume}%</span>
+        <div className={`ds-settings-row-control ${prefs.soundCuesEnabled ? '' : 'disabled'}`}>
+          <div className="ds-volume-controls">
+            <input id="ds-chime-volume" type="range" className="ds-volume-slider" aria-label="Chime volume" min={0} max={100} step={5} value={prefs.soundCuesVolume} disabled={!prefs.soundCuesEnabled} onChange={(e) => onVolumeChange(Number(e.target.value))} onPointerUp={previewChime} onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) previewChime(); }} />
+            <span className="ds-volume-pct">{prefs.soundCuesVolume}%</span>
+            <button type="button" className="ds-btn" disabled={!prefs.soundCuesEnabled} onClick={previewChime}>Test chime</button>
+          </div>
         </div>
       </div>
     </>
@@ -220,15 +230,13 @@ function AudioFeedbackSection({ values, onSave }: { values: Settings; onSave: (p
   });
 
   return (
-    <section className="ds-pane" style={{ flex: 'none' }} aria-labelledby="ds-audio-feedback-title">
-      <div className="ds-pane-header">
-        <h2 id="ds-audio-feedback-title" className="ds-pane-title" style={{ margin: 0 }}>Audio &amp; Feedback</h2>
-        <button type="button" className="ds-btn" onClick={handleReset}>Reset</button>
+    <section id="ds-sec-audio" className="ds-settings-section" aria-labelledby="ds-audio-feedback-title">
+      <div className="ds-settings-section-head">
+        <h2 id="ds-audio-feedback-title" className="ds-settings-section-title">Audio &amp; Feedback</h2>
+        <button type="button" className="ds-btn ds-btn-ghost" onClick={handleReset}>Reset</button>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14 }}>
-        <MicrophonePicker prefs={prefs} audio={audio} onSelect={(micDeviceId, micLabel) => onSave({ micDeviceId, micLabel })} />
-        <SoundCuesControls prefs={prefs} onToggle={handleToggle} onVolumeChange={(v) => onSave({ soundCuesVolume: String(v) })} />
-      </div>
+      <MicrophonePicker prefs={prefs} audio={audio} onSelect={(micDeviceId, micLabel) => onSave({ micDeviceId, micLabel })} />
+      <SoundCuesControls prefs={prefs} onToggle={handleToggle} onVolumeChange={(v) => onSave({ soundCuesVolume: String(v) })} />
     </section>
   );
 }
@@ -249,21 +257,23 @@ function withCurrentOption(options: readonly number[], current: number): number[
 
 function HistoryRecordingToggle({ enabled, onToggle }: { enabled: boolean; onToggle: () => void }) {
   return (
-    <div className="ds-toggle-card">
-      <div className="ds-toggle-copy">
-        <span id="ds-history-enabled-label" className="ds-toggle-title">Save activity history</span>
-        <small style={{ color: 'var(--ds-text-muted)' }}>
+    <div className="ds-settings-row">
+      <div className="ds-settings-row-info">
+        <span id="ds-history-enabled-label" className="ds-settings-row-label">Save activity history</span>
+        <small className="ds-settings-row-help">
           Store text and metadata from dictations and Draft Studio refinements locally. Audio recordings are never saved.
         </small>
       </div>
-      <button
-        type="button"
-        className="ds-switch"
-        role="switch"
-        aria-checked={enabled}
-        aria-labelledby="ds-history-enabled-label"
-        onClick={onToggle}
-      />
+      <div className="ds-settings-row-control end">
+        <button
+          type="button"
+          className="ds-switch"
+          role="switch"
+          aria-checked={enabled}
+          aria-labelledby="ds-history-enabled-label"
+          onClick={onToggle}
+        />
+      </div>
     </div>
   );
 }
@@ -273,37 +283,47 @@ function HistoryRetentionControls({ prefs, onSave }: { prefs: HistoryPreferences
   const dayOptions = useMemo(() => withCurrentOption(HISTORY_MAX_DAYS_OPTIONS, prefs.historyMaxDays), [prefs.historyMaxDays]);
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
-      <label className="ds-field-group">
-        <span className="ds-field-label">Maximum entries</span>
-        <select
-          className="ds-select"
-          aria-label="Maximum history entries"
-          value={String(prefs.historyMaxEntries)}
-          onChange={(e) => onSave({ historyMaxEntries: e.target.value })}
-        >
-          {entryOptions.map((opt) => (
-            <option key={opt} value={String(opt)}>{formatMaxEntriesLabel(opt)}</option>
-          ))}
-        </select>
-        <small style={{ color: 'var(--ds-text-muted)' }}>Starred entries are exempt from automatic pruning.</small>
-      </label>
+    <>
+      <div className="ds-settings-row">
+        <div className="ds-settings-row-info">
+          <label htmlFor="ds-history-max-entries" className="ds-settings-row-label">Maximum entries</label>
+          <small className="ds-settings-row-help">Starred entries are exempt from automatic pruning.</small>
+        </div>
+        <div className="ds-settings-row-control">
+          <select
+            id="ds-history-max-entries"
+            className="ds-select"
+            aria-label="Maximum history entries"
+            value={String(prefs.historyMaxEntries)}
+            onChange={(e) => onSave({ historyMaxEntries: e.target.value })}
+          >
+            {entryOptions.map((opt) => (
+              <option key={opt} value={String(opt)}>{formatMaxEntriesLabel(opt)}</option>
+            ))}
+          </select>
+        </div>
+      </div>
 
-      <label className="ds-field-group">
-        <span className="ds-field-label">Retention period</span>
-        <select
-          className="ds-select"
-          aria-label="History retention period"
-          value={String(prefs.historyMaxDays)}
-          onChange={(e) => onSave({ historyMaxDays: e.target.value })}
-        >
-          {dayOptions.map((opt) => (
-            <option key={opt} value={String(opt)}>{formatMaxDaysLabel(opt)}</option>
-          ))}
-        </select>
-        <small style={{ color: 'var(--ds-text-muted)' }}>Older non-starred entries are pruned automatically.</small>
-      </label>
-    </div>
+      <div className="ds-settings-row">
+        <div className="ds-settings-row-info">
+          <label htmlFor="ds-history-max-days" className="ds-settings-row-label">Retention period</label>
+          <small className="ds-settings-row-help">Older non-starred entries are pruned automatically.</small>
+        </div>
+        <div className="ds-settings-row-control">
+          <select
+            id="ds-history-max-days"
+            className="ds-select"
+            aria-label="History retention period"
+            value={String(prefs.historyMaxDays)}
+            onChange={(e) => onSave({ historyMaxDays: e.target.value })}
+          >
+            {dayOptions.map((opt) => (
+              <option key={opt} value={String(opt)}>{formatMaxDaysLabel(opt)}</option>
+            ))}
+          </select>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -324,17 +344,7 @@ function ClearHistoryConfirmDialog({
     <div
       role="alertdialog"
       aria-label="Confirm clear activity history"
-      style={{
-        display: 'flex',
-        flexWrap: 'wrap',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 10,
-        padding: '10px 12px',
-        borderRadius: 6,
-        background: 'rgba(239, 68, 68, 0.1)',
-        border: '1px solid rgba(239, 68, 68, 0.35)'
-      }}
+      className="ds-settings-confirm"
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         <strong style={{ fontSize: 12 }}>Clear all activity history?</strong>
@@ -383,23 +393,31 @@ function HistoryClearControl({ rpc }: { rpc: Rpc }) {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 4, borderTop: '1px solid var(--ds-border)' }}>
+    <div className={`ds-settings-row ${confirmOpen ? 'stacked' : ''}`}>
       {!confirmOpen ? (
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-          <small style={{ color: 'var(--ds-text-muted)' }}>
-            Remove stored dictation and refinement history from this machine.
-          </small>
-          <button
-            type="button"
-            className="ds-btn ds-btn-danger"
-            onClick={() => {
-              setIncludeStarred(false);
-              setConfirmOpen(true);
-            }}
-          >
-            Clear history
-          </button>
-        </div>
+        <>
+          <div className="ds-settings-row-info">
+            <span className="ds-settings-row-label">Clear history</span>
+            <small className="ds-settings-row-help">
+              Remove stored dictation and refinement history from this machine.
+            </small>
+            {clearNotice ? (
+              <div role="status" style={{ fontSize: 11.5, color: 'var(--ds-text-muted)', marginTop: 4 }}>{clearNotice}</div>
+            ) : null}
+          </div>
+          <div className="ds-settings-row-control end">
+            <button
+              type="button"
+              className="ds-btn ds-btn-danger"
+              onClick={() => {
+                setIncludeStarred(false);
+                setConfirmOpen(true);
+              }}
+            >
+              Clear history
+            </button>
+          </div>
+        </>
       ) : (
         <ClearHistoryConfirmDialog
           includeStarred={includeStarred}
@@ -409,9 +427,6 @@ function HistoryClearControl({ rpc }: { rpc: Rpc }) {
           onConfirm={() => void handleClearHistory()}
         />
       )}
-      {clearNotice ? (
-        <div role="status" style={{ fontSize: 11.5, color: 'var(--ds-text-muted)' }}>{clearNotice}</div>
-      ) : null}
     </div>
   );
 }
@@ -434,19 +449,17 @@ function HistoryPrivacySection({
     });
 
   return (
-    <section className="ds-pane" style={{ flex: 'none' }} aria-labelledby="ds-history-privacy-title">
-      <div className="ds-pane-header">
-        <h2 id="ds-history-privacy-title" className="ds-pane-title" style={{ margin: 0 }}>History &amp; Privacy</h2>
-        <button type="button" className="ds-btn" onClick={handleReset}>Reset</button>
+    <section id="ds-sec-history" className="ds-settings-section" aria-labelledby="ds-history-privacy-title">
+      <div className="ds-settings-section-head">
+        <h2 id="ds-history-privacy-title" className="ds-settings-section-title">History &amp; Privacy</h2>
+        <button type="button" className="ds-btn ds-btn-ghost" onClick={handleReset}>Reset</button>
       </div>
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14 }}>
-        <HistoryRecordingToggle
-          enabled={prefs.historyEnabled}
-          onToggle={() => onSave({ historyEnabled: String(!prefs.historyEnabled) })}
-        />
-        <HistoryRetentionControls prefs={prefs} onSave={onSave} />
-        <HistoryClearControl rpc={rpc} />
-      </div>
+      <HistoryRecordingToggle
+        enabled={prefs.historyEnabled}
+        onToggle={() => onSave({ historyEnabled: String(!prefs.historyEnabled) })}
+      />
+      <HistoryRetentionControls prefs={prefs} onSave={onSave} />
+      <HistoryClearControl rpc={rpc} />
     </section>
   );
 }
@@ -525,9 +538,11 @@ function DictionaryField({
   };
 
   return (
-    <div className="ds-field-group">
-      <label htmlFor="ds-dictionary-input" className="ds-field-label">{label}</label>
-      {help && <small style={{ color: 'var(--ds-text-muted)' }}>{help}</small>}
+    <div className="ds-settings-row stacked">
+      <div className="ds-settings-row-info">
+        <label htmlFor="ds-dictionary-input" className="ds-settings-row-label">{label}</label>
+        {help && <small className="ds-settings-row-help">{help}</small>}
+      </div>
       <div className="ds-dict-container">
         <div className="ds-dict-input-row">
           <input id="ds-dictionary-input" type="text" className="ds-dict-input" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commitDraft(); } }} onPaste={handlePaste} placeholder="Type a term and press Enter (or paste comma-separated)..." disabled={atLimit} />
@@ -537,6 +552,25 @@ function DictionaryField({
       </div>
     </div>
   );
+}
+
+function resolveSettingOptions(
+  field: Field,
+  currentValue: string,
+  availableSttProviders: readonly string[]
+): { optionValues?: string[]; isUnconfiguredSelection: boolean } {
+  let optionValues = field.options;
+  if (optionValues && field.key === 'inputLanguage' && currentValue && !optionValues.includes(currentValue)) {
+    optionValues = [...optionValues, currentValue];
+  } else if (optionValues && field.key === 'sttProvider') {
+    const allowed = new Set(availableSttProviders);
+    allowed.add('system');
+    optionValues = optionValues.filter((opt) => allowed.has(opt));
+  }
+  const isUnconfiguredSelection = Boolean(
+    field.key === 'sttProvider' && currentValue && optionValues && !optionValues.includes(currentValue)
+  );
+  return { optionValues, isUnconfiguredSelection };
 }
 
 function SettingField({
@@ -556,45 +590,111 @@ function SettingField({
     return <DictionaryField label={field.label} help={field.help} value={values.dictionary ?? ''} resetSignal={resetSignal} onChange={(dictionary) => onSave({ dictionary })} />;
   }
   const currentValue = values[field.key] ?? defaults[field.key] ?? '';
-  let optionValues = field.options;
-  if (optionValues && field.key === 'inputLanguage' && currentValue && !optionValues.includes(currentValue)) {
-    optionValues = [...optionValues, currentValue];
-  } else if (optionValues && field.key === 'sttProvider') {
-    const allowed = new Set(availableSttProviders);
-    allowed.add('system');
-    optionValues = optionValues.filter((opt) => allowed.has(opt));
-  }
-  const isUnconfiguredSelection =
-    field.key === 'sttProvider' &&
-    Boolean(currentValue) &&
-    Boolean(optionValues) &&
-    !optionValues!.includes(currentValue);
+  const { optionValues, isUnconfiguredSelection } = resolveSettingOptions(field, currentValue, availableSttProviders);
+  const inputId = `ds-setting-${field.key}`;
   return (
-    <label className="ds-field-group">
-      <span className="ds-field-label">{field.label}</span>
-      {optionValues
-        ? (
-            <select
-              className="ds-select"
-              value={isUnconfiguredSelection ? '' : currentValue}
-              onChange={(e) => onSave({ [field.key]: e.target.value })}
-            >
-              {isUnconfiguredSelection && (
-                <option value="" disabled hidden>{`${names[currentValue] ?? currentValue} (Not configured)`}</option>
-              )}
-              {optionValues.map((opt) => <option key={opt} value={opt}>{names[opt] ?? opt}</option>)}
-            </select>
-          )
-        : field.multiline
-          ? <textarea className="ds-custom-prompt-input" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} />
-          : <input type={field.secret ? 'password' : 'text'} className="ds-select" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} placeholder={field.secret ? 'Enter API key…' : undefined} />}
-      {field.help && <small style={{ color: 'var(--ds-text-muted)' }}>{field.help}</small>}
-    </label>
+    <div className={`ds-settings-row ${field.multiline ? 'stacked' : ''}`}>
+      <div className="ds-settings-row-info">
+        <label htmlFor={inputId} className="ds-settings-row-label">{field.label}</label>
+        {field.help && <small className="ds-settings-row-help">{field.help}</small>}
+      </div>
+      <div className="ds-settings-row-control">
+        {optionValues ? (
+          <select id={inputId} className="ds-select" value={isUnconfiguredSelection ? '' : currentValue} onChange={(e) => onSave({ [field.key]: e.target.value })}>
+            {isUnconfiguredSelection && <option value="" disabled hidden>{`${names[currentValue] ?? currentValue} (Not configured)`}</option>}
+            {optionValues.map((opt) => <option key={opt} value={opt}>{names[opt] ?? opt}</option>)}
+          </select>
+        ) : field.multiline ? (
+          <textarea id={inputId} className="ds-custom-prompt-input" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} />
+        ) : (
+          <input id={inputId} type={field.secret ? 'password' : 'text'} className="ds-select" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} placeholder={field.secret ? 'Enter API key…' : undefined} />
+        )}
+      </div>
+    </div>
   );
 }
 
-export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: () => void; pluginId?: string }) {
-  ensureStylesInjected();
+export function useActiveSection(navItems: ReadonlyArray<{ id: string }>) {
+  const [activeSectionId, setActiveSectionId] = useState(navItems[0]?.id ?? 'ds-sec-voice');
+  const scrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const handleScroll = () => {
+      const top = scroller.scrollTop + 40;
+      let current = navItems[0]?.id ?? 'ds-sec-voice';
+      for (const item of navItems) {
+        const el = document.getElementById(item.id);
+        if (el && el.offsetTop - scroller.offsetTop <= top) current = item.id;
+      }
+      setActiveSectionId(current);
+    };
+    scroller.addEventListener('scroll', handleScroll, { passive: true });
+    return () => scroller.removeEventListener('scroll', handleScroll);
+  }, [navItems]);
+
+  const jumpToSection = useCallback((id: string) => {
+    setActiveSectionId(id);
+    const target = document.getElementById(id);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, []);
+
+  return { activeSectionId, scrollRef, jumpToSection };
+}
+
+export function SettingsCategorySection({
+  category,
+  id,
+  titleId,
+  values,
+  availableSttProviders,
+  resetSignal,
+  onSave,
+  onResetVoice
+}: {
+  category: string;
+  id: string;
+  titleId: string;
+  values: Settings;
+  availableSttProviders: readonly string[];
+  resetSignal: number;
+  onSave: (patch: Settings) => void;
+  onResetVoice: () => void;
+}) {
+  const fields = sections[category] ?? [];
+  return (
+    <section id={id} className="ds-settings-section" aria-labelledby={titleId}>
+      <div className="ds-settings-section-head">
+        <h2 id={titleId} className="ds-settings-section-title">{category}</h2>
+        {category !== 'Connections' ? (
+          <button
+            type="button"
+            className="ds-btn ds-btn-ghost"
+            onClick={() => {
+              if (category === 'Voice & transcription') onResetVoice();
+              onSave(Object.fromEntries(fields.map((f) => [f.key, defaults[f.key] ?? ''])));
+            }}
+          >
+            Reset
+          </button>
+        ) : null}
+      </div>
+      {category === 'Connections' ? (
+        <p className="ds-settings-note">Manage API keys in Zana’s Draft Studio plugin settings.</p>
+      ) : null}
+      {fields
+        .filter((f) => !(f.key === 'customPrompt' && values.tone !== 'custom'))
+        .map((field) => (
+          <SettingField key={field.key} field={field} values={values} availableSttProviders={availableSttProviders} resetSignal={resetSignal} onSave={onSave} />
+        ))}
+    </section>
+  );
+}
+
+function useStudioSettingsState(rpc: Rpc) {
   const [values, setValues] = useState<Settings>({});
   const [availableSttProviders, setAvailableSttProviders] = useState<string[]>(['system']);
   const [status, setStatus] = useState('Loading…');
@@ -607,22 +707,13 @@ export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: ()
   rpcRef.current = rpc;
 
   const refreshStatus = useCallback(() => {
-    rpcRef.current
-      .call(STATUS_METHOD)
-      .then((res) => {
-        if (!mountedRef.current) return;
-        setAvailableSttProviders(resolveAvailableSttProviders(res as StatusResponse | null | undefined));
-      })
-      .catch(() => undefined);
+    rpcRef.current.call(STATUS_METHOD).then((res) => {
+      if (mountedRef.current) setAvailableSttProviders(resolveAvailableSttProviders(res as StatusResponse | null | undefined));
+    }).catch(() => undefined);
   }, []);
 
-  useSafeRealtime(SETTINGS_CHANGED_EVENT, () => {
-    refreshStatus();
-  });
-
-  useSafeRealtime(MODELS_UPDATED_EVENT, () => {
-    refreshStatus();
-  });
+  useSafeRealtime(SETTINGS_CHANGED_EVENT, refreshStatus);
+  useSafeRealtime(MODELS_UPDATED_EVENT, refreshStatus);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -636,13 +727,10 @@ export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: ()
       setStatus('Saved');
     }).catch(() => { if (active) setStatus('Could not load settings'); });
     refreshStatus();
-    return () => {
-      active = false;
-      mountedRef.current = false;
-    };
+    return () => { active = false; mountedRef.current = false; };
   }, [refreshStatus]);
 
-  const save = (patch: Settings) => {
+  const save = useCallback((patch: Settings) => {
     const version = ++saveVersion.current;
     const pending = (latestValues.current = { ...latestValues.current, ...patch });
     setValues(pending);
@@ -651,58 +739,72 @@ export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: ()
     rpcRef.current.call(SETTINGS_UPDATE_METHOD, pending).then(() => {
       if (version === saveVersion.current) { setFailedPatch(null); setStatus('Saved'); }
     }).catch(() => { if (version === saveVersion.current) { setFailedPatch(pending); setStatus('Could not save settings.'); } });
-  };
+  }, []);
+
+  const triggerVoiceReset = useCallback(() => setResetSignal((n) => n + 1), []);
+  return { values, availableSttProviders, status, failedPatch, resetSignal, refreshStatus, save, triggerVoiceReset };
+}
+
+export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: () => void; pluginId?: string }) {
+  ensureStylesInjected();
+  const state = useStudioSettingsState(rpc);
+  const navItems = useMemo(
+    () => [
+      { id: 'ds-sec-voice', label: 'Voice & transcription' },
+      { id: 'ds-sec-whisper', label: 'Local Whisper' },
+      { id: 'ds-sec-audio', label: 'Audio & Feedback' },
+      { id: 'ds-sec-studio', label: 'Draft Studio' },
+      { id: 'ds-sec-history', label: 'History & Privacy' },
+      { id: 'ds-sec-connections', label: 'Connections' },
+      ...(pluginId ? [{ id: 'ds-sec-visibility', label: 'Visibility' }] : [])
+    ],
+    [pluginId]
+  );
+  const { activeSectionId, scrollRef, jumpToSection } = useActiveSection(navItems);
 
   return (
-    <div className="ds-workspace">
-      <main className="ds-editor-canvas" style={{ overflowY: 'auto' }}>
-        <div style={{ width: '100%', maxWidth: 760, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-            <div><h1 style={{ fontSize: 18, margin: '4px 0' }}>Settings</h1><span style={{ color: 'var(--ds-text-muted)', fontSize: 12 }}>Configure voice and cleanup defaults</span></div>
-            <button className="ds-btn" onClick={onBack}>← Back to Studio</button>
-          </div>
-          <div style={{ color: 'var(--ds-text-muted)', fontSize: 11 }}><span role="status">{status}</span>{failedPatch && <button className="ds-btn" onClick={() => save(failedPatch)}>Retry</button>}</div>
-          <AudioFeedbackSection values={values} onSave={save} />
-          <HistoryPrivacySection rpc={rpc} values={values} onSave={save} />
-          {Object.entries(sections).map(([category, fields]) => (
-            <React.Fragment key={category}>
-              <section className="ds-pane" style={{ flex: 'none' }}>
-                <div className="ds-pane-header">
-                  <h2 className="ds-pane-title" style={{ margin: 0 }}>{category}</h2>
-                  {category !== 'Connections' && <button className="ds-btn" onClick={() => { if (category === 'Voice & transcription') setResetSignal((n) => n + 1); save(Object.fromEntries(fields.map((f) => [f.key, defaults[f.key] ?? '']))); }}>Reset</button>}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14 }}>
-                  {category === 'Connections' && <p>Manage API keys in Zana’s Draft Studio plugin settings.</p>}
-                  {fields.filter((f) => !(f.key === 'customPrompt' && values.tone !== 'custom')).map((field) => (
-                    <SettingField
-                      key={field.key}
-                      field={field}
-                      values={values}
-                      availableSttProviders={availableSttProviders}
-                      resetSignal={resetSignal}
-                      onSave={save}
-                    />
-                  ))}
-                </div>
-              </section>
-              {category === 'Voice & transcription' && (
-                <LocalWhisperSettings
-                  rpc={rpc}
-                  sttProvider={values.sttProvider ?? defaults.sttProvider}
-                  llmProvider={values.llmProvider}
-                  onApplyPreset={save}
-                  onReadyChange={refreshStatus}
-                />
-              )}
-            </React.Fragment>
-          ))}
-          {pluginId ? (
-            <section className="ds-pane" style={{ flex: 'none', padding: 14 }}>
-              <VisibilitySettingsSection pluginId={pluginId} />
-            </section>
-          ) : null}
+    <div className="ds-settings-shell">
+      <div className="ds-settings-topbar">
+        <div className="ds-settings-heading-group">
+          <h1 className="ds-settings-title">Settings</h1>
+          <span className="ds-settings-subtitle">Configure voice and cleanup defaults</span>
         </div>
-      </main>
+        <div className="ds-settings-topbar-right">
+          <div className="ds-settings-status">
+            <span role="status">{state.status}</span>
+            {state.failedPatch ? <button type="button" className="ds-btn" onClick={() => state.save(state.failedPatch!)}>Retry</button> : null}
+          </div>
+          <button type="button" className="ds-btn" onClick={onBack}>Back to Studio</button>
+        </div>
+      </div>
+
+      <div className="ds-settings-body">
+        <nav className="ds-settings-nav" aria-label="Settings sections">
+          {navItems.map((item) => (
+            <button key={item.id} type="button" className="ds-settings-nav-item" aria-current={activeSectionId === item.id ? 'true' : undefined} onClick={() => jumpToSection(item.id)}>
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <main className="ds-settings-scroll" ref={scrollRef}>
+          <div className="ds-settings-content">
+            <SettingsCategorySection category="Voice & transcription" id="ds-sec-voice" titleId="ds-voice-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
+            <div id="ds-sec-whisper" className="ds-settings-section">
+              <LocalWhisperSettings rpc={rpc} sttProvider={state.values.sttProvider ?? defaults.sttProvider} llmProvider={state.values.llmProvider} onApplyPreset={state.save} onReadyChange={state.refreshStatus} />
+            </div>
+            <AudioFeedbackSection values={state.values} onSave={state.save} />
+            <SettingsCategorySection category="Draft Studio" id="ds-sec-studio" titleId="ds-studio-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
+            <HistoryPrivacySection rpc={rpc} values={state.values} onSave={state.save} />
+            <SettingsCategorySection category="Connections" id="ds-sec-connections" titleId="ds-connections-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
+            {pluginId ? (
+              <div id="ds-sec-visibility" className="ds-settings-section">
+                <VisibilitySettingsSection pluginId={pluginId} />
+              </div>
+            ) : null}
+          </div>
+        </main>
+      </div>
     </div>
   );
 }

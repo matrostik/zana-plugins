@@ -10,7 +10,7 @@ const fakes = vi.hoisted(() => ({
   updateText: vi.fn(),
   focus: vi.fn(),
   call: vi.fn(),
-  settingsValues: { showHomeWidget: true, showInProjects: true, micVisibility: 'both' } as Record<string, unknown>,
+  settingsValues: { showInProjects: true, composerMicEnabled: true } as Record<string, unknown>,
   composerView: null as { scope?: { kind?: string; projectId?: string | null; threadId?: string | null }; threadId?: string | null } | null,
   zccContext: { projectId: null as string | null, threadId: null as string | null }
 }));
@@ -35,7 +35,7 @@ function fakeSession(): RecordingSession {
 }
 
 beforeEach(() => {
-  fakes.settingsValues = { showHomeWidget: true, showInProjects: true, micVisibility: 'both' };
+  fakes.settingsValues = { showInProjects: true, composerMicEnabled: true };
   fakes.composerView = null;
   fakes.zccContext = { projectId: null, threadId: null };
 });
@@ -487,8 +487,8 @@ describe('MicButton', () => {
     }
   });
 
-  it('hides composer mic when micVisibility is off without firing settings RPC', () => {
-    fakes.settingsValues = { micVisibility: 'off' };
+  it('hides composer mic when composerMicEnabled is false without firing settings RPC', () => {
+    fakes.settingsValues = { composerMicEnabled: false };
     fakes.composerView = { scope: { kind: 'project', projectId: 'proj-1' } };
 
     render(<MicButton />);
@@ -496,30 +496,22 @@ describe('MicButton', () => {
     expect(fakes.call).not.toHaveBeenCalled();
   });
 
-  it('renders composer mic only in project scope when micVisibility is projects', () => {
-    fakes.settingsValues = { micVisibility: 'projects' };
+  it('renders composer mic in both global and project scopes when composerMicEnabled is true', () => {
+    fakes.settingsValues = { composerMicEnabled: true };
     fakes.composerView = { scope: { kind: 'global', projectId: null } };
-    fakes.zccContext = { projectId: 'proj-1', threadId: null };
 
     const view = render(<MicButton />);
-    expect(screen.queryByRole('button', { name: BUTTON_NAME })).toBeNull();
-    expect(fakes.call).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: BUTTON_NAME })).toBeTruthy();
 
     fakes.composerView = { scope: { kind: 'project', projectId: 'proj-1' } };
     view.rerender(<MicButton />);
     expect(screen.getByRole('button', { name: BUTTON_NAME })).toBeTruthy();
   });
 
-  it('renders composer mic only on main screen when micVisibility is main', () => {
-    fakes.settingsValues = { micVisibility: 'main' };
-    fakes.composerView = { scope: { kind: 'project', projectId: 'proj-1' } };
-
-    const view = render(<MicButton />);
+  it('hides composer mic for legacy micVisibility="off" settings for backwards compatibility', () => {
+    fakes.settingsValues = { micVisibility: 'off' };
+    render(<MicButton />);
     expect(screen.queryByRole('button', { name: BUTTON_NAME })).toBeNull();
     expect(fakes.call).not.toHaveBeenCalled();
-
-    fakes.composerView = { scope: { kind: 'global', projectId: null } };
-    view.rerender(<MicButton />);
-    expect(screen.getByRole('button', { name: BUTTON_NAME })).toBeTruthy();
   });
 });

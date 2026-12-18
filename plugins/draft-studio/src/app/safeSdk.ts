@@ -160,7 +160,7 @@ export function useVisibilitySettings(): DraftStudioVisibilitySettings {
 
   useEffect(() => {
     setRealtimeOverride(null);
-  }, [hostVisibility.showHomeWidget, hostVisibility.showInProjects, hostVisibility.micVisibility]);
+  }, [hostVisibility.showInProjects, hostVisibility.composerMicEnabled, hostVisibility.legacyMicScope]);
 
   useSafeRealtime(SETTINGS_CHANGED_EVENT, (payload) => {
     if (payload && typeof payload === 'object') {
