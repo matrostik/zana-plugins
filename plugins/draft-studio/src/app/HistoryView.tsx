@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActivitySource,
   HistoryEntry,
@@ -714,24 +714,44 @@ export function HistoryView({
 }: HistoryViewProps): React.ReactElement {
   const navigate = useSafeZccNavigate();
   const history = useHistoryEntries({ rpc, projectId, onStatusNotice });
-  const [showDiff, setShowDiff] = useState(false);
-  const [copiedTarget, setCopiedTarget] = useState<'output' | 'raw' | null>(null);
+  const selectedEntryId = history.selectedEntry?.id ?? null;
+  const [diffEntryId, setDiffEntryId] = useState<string | null>(null);
+  const [copiedState, setCopiedState] = useState<{ entryId: string; target: 'output' | 'raw' } | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearIncludeStarred, setClearIncludeStarred] = useState(false);
 
+  const showDiff = selectedEntryId !== null && diffEntryId === selectedEntryId;
+  const copiedTarget =
+    selectedEntryId !== null && copiedState?.entryId === selectedEntryId ? copiedState.target : null;
+
   useEffect(() => {
-    setShowDiff(false);
-    setCopiedTarget(null);
-  }, [history.selectedEntry?.id]);
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleSelectEntry = (id: string) => {
+    setDiffEntryId(null);
+    setCopiedState(null);
+    history.setSelectedId(id);
+  };
 
   const handleCopyText = async (text: string, target: 'output' | 'raw') => {
+    const entryId = history.selectedEntry?.id ?? null;
     const ok = await copyToClipboard(text);
     if (!ok) {
       onStatusNotice?.('Failed to copy to clipboard.');
       return;
     }
-    setCopiedTarget(target);
-    setTimeout(() => setCopiedTarget((curr) => (curr === target ? null : curr)), 2000);
+    if (entryId) {
+      setCopiedState({ entryId, target });
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(
+        () => setCopiedState((curr) => (curr?.entryId === entryId && curr.target === target ? null : curr)),
+        2000
+      );
+    }
     onStatusNotice?.(target === 'raw' ? 'Raw text copied to clipboard.' : 'Text copied to clipboard.');
   };
 
@@ -803,7 +823,7 @@ export function HistoryView({
             scopeMode={history.scopeMode}
             hasMore={history.hasMore}
             loadingMore={history.loadingMore}
-            onSelect={history.setSelectedId}
+            onSelect={handleSelectEntry}
             onLoadMore={() => void history.fetchEntries({ offset: history.entries.length, append: true })}
           />
           {history.selectedEntry ? (
@@ -811,7 +831,7 @@ export function HistoryView({
               entry={history.selectedEntry}
               projectName={selectedProjectName}
               showDiff={showDiff}
-              onToggleDiff={() => setShowDiff((v) => !v)}
+              onToggleDiff={() => setDiffEntryId((curr) => (selectedEntryId !== null && curr !== selectedEntryId ? selectedEntryId : null))}
               onCopyText={(text, target) => void handleCopyText(text, target)}
               onLoadIntoStudio={onLoadIntoStudio}
               onInsertIntoComposer={onInsertIntoComposer}
