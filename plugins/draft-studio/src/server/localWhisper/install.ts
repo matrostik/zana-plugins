@@ -92,7 +92,7 @@ export async function installRuntime(options: RuntimeInstallOptions): Promise<st
   try {
     await downloadVerified({ file: artifact, destination: archivePath, fetch: options.fetch, signal: options.signal, onProgress: options.onProgress, freeBytes: options.freeBytes });
     const directory = runtimeDirectory(root, artifact);
-    const tar = systemTar(artifact.platform, options.env ?? process.env);
+    const tar = systemTar(process.platform, options.env ?? process.env);
     await extractArchive({ archivePath, destination: directory, tar, run: options.run });
 
     const executable = serverExecutable(root, artifact);
