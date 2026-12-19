@@ -19,10 +19,10 @@ describe('normalizeSettings', () => {
     expect(settings.composerMicEnabled).toBe(true);
   });
 
-  it('falls back to defaults for unknown select values', () => {
+  it('falls back to defaults for unknown or malformed select values', () => {
     const settings = normalizeSettings({
       sttProvider: 'unknown-engine',
-      llmProvider: 'unknown-llm',
+      llmProvider: 'bad provider!',
       tone: 'pirate',
       composerMicEnabled: 'maybe'
     });
@@ -30,6 +30,15 @@ describe('normalizeSettings', () => {
     expect(settings.llmProvider).toBe('assistant');
     expect(settings.tone).toBe('standard');
     expect(settings.composerMicEnabled).toBe(true);
+  });
+
+  it('preserves valid host Composer llmProvider IDs and falls back for malformed values', () => {
+    expect(normalizeSettings({ llmProvider: 'antigravity' }).llmProvider).toBe('antigravity');
+    expect(normalizeSettings({ llmProvider: 'codex' }).llmProvider).toBe('codex');
+    expect(normalizeSettings({ llmProvider: 'claude-code' }).llmProvider).toBe('claude-code');
+    expect(normalizeSettings({ llmProvider: '' }).llmProvider).toBe('assistant');
+    expect(normalizeSettings({ llmProvider: '../evil' }).llmProvider).toBe('assistant');
+    expect(normalizeSettings({ llmProvider: 42 }).llmProvider).toBe('assistant');
   });
 
   it('normalizes surface visibility settings from booleans, strings, and legacy micVisibility', () => {

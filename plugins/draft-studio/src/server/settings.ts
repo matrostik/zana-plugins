@@ -140,12 +140,25 @@ export const SETTING_DESCRIPTORS = {
   }
 };
 
+const HOST_PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
 function asTrimmedString(value: unknown, maxChars: number): string {
   return typeof value === 'string' ? value.trim().slice(0, maxChars) : '';
 }
 
 function pickOption<T extends string>(value: unknown, options: readonly T[], fallback: T): T {
   return typeof value === 'string' && (options as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
+/**
+ * Accepts built-in cleanup provider IDs as well as host-discovered Composer provider IDs
+ * (e.g. `antigravity`, `codex`, `claude-code`). Malformed or missing values fall back to `assistant`.
+ */
+function normalizeLlmProvider(value: unknown): LlmProviderId {
+  if (typeof value !== 'string') return 'assistant';
+  const trimmed = value.trim();
+  if ((LLM_PROVIDER_IDS as readonly string[]).includes(trimmed)) return trimmed as LlmProviderId;
+  return HOST_PROVIDER_ID_PATTERN.test(trimmed) ? trimmed : 'assistant';
 }
 
 function normalizeLanguage(value: unknown): string {
@@ -171,7 +184,7 @@ export function normalizeSettings(raw: Record<string, unknown>): DraftStudioSett
   return {
     sttProvider: pickOption(raw.sttProvider, STT_PROVIDER_IDS, 'system'),
     sttModel: asTrimmedString(raw.sttModel, 120),
-    llmProvider: pickOption(raw.llmProvider, LLM_PROVIDER_IDS, 'assistant'),
+    llmProvider: normalizeLlmProvider(raw.llmProvider),
     llmModel: asTrimmedString(raw.llmModel, 120),
     tone: pickOption(raw.tone, TONE_IDS, 'standard'),
     customPrompt: asTrimmedString(raw.customPrompt, CUSTOM_PROMPT_MAX_CHARS),

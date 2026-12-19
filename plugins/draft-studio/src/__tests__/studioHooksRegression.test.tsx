@@ -220,6 +220,8 @@ describe('studio hook regressions', () => {
         setSelectedPresetId: vi.fn(),
         selectedToneId: 'standard',
         setSelectedToneId: vi.fn(),
+        selectedPromptStyle: 'general',
+        setSelectedPromptStyle: vi.fn(),
         targetLanguage: 'es',
         setTargetLanguage: vi.fn(),
         customPrompt: '',

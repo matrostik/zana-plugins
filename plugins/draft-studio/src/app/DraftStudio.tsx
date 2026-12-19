@@ -26,6 +26,7 @@ import { SelectionContextMenu, useSelectionContextMenu } from './SelectionContex
 import {
   IMPROVE_TONES,
   PRESET_IDS,
+  PROMPT_STYLES,
   draftStorageKey,
   getPipelineLabel,
   usesSttApiKey
@@ -49,6 +50,7 @@ export { DRAFT_STUDIO_STYLES, draftStorageKey };
 export {
   IMPROVE_TONES,
   PRESET_IDS,
+  PROMPT_STYLES,
   STT_PROVIDER_OPTIONS,
   STUDIO_PRESETS,
   VALID_PRESET_IDS,
@@ -60,6 +62,7 @@ export type {
   DiscoveredModelOption,
   ImproveToneOption,
   PresetDef,
+  PromptStyleOption,
   ProviderOption,
   StudioPresetId,
   SttProviderOption
@@ -217,6 +220,7 @@ function useDraftStudioController(props: DraftStudioProps) {
     resultHistoryIdRef: draft.resultHistoryIdRef, updateResultHistoryId: draft.updateResultHistoryId,
     selectedPresetId: draft.selectedPresetId, setSelectedPresetId: draft.setSelectedPresetId,
     selectedToneId: draft.selectedToneId, setSelectedToneId: draft.setSelectedToneId,
+    selectedPromptStyle: draft.selectedPromptStyle, setSelectedPromptStyle: draft.setSelectedPromptStyle,
     targetLanguage: draft.targetLanguage, setTargetLanguage: draft.setTargetLanguage,
     customPrompt: draft.customPrompt, setCustomPrompt: draft.setCustomPrompt,
     activeProvider: models.activeProvider, activeModelId: models.activeModel?.id,
@@ -287,6 +291,7 @@ export function DraftStudio(props: DraftStudioProps): React.ReactElement {
 
   const { activeProvider, activeModel, providerOptions } = c.models;
   const activeToneLabel = IMPROVE_TONES.find((t) => t.id === c.draft.selectedToneId)?.label ?? c.draft.selectedToneId;
+  const activePromptStyleLabel = PROMPT_STYLES.find((s) => s.id === c.draft.selectedPromptStyle)?.label ?? c.draft.selectedPromptStyle;
   const canRefine = Boolean(
     !c.actions.isRefining && c.draft.inputText.trim() && activeModel &&
     (c.draft.selectedPresetId !== PRESET_IDS.custom || c.draft.customPrompt.trim())
@@ -363,7 +368,9 @@ export function DraftStudio(props: DraftStudioProps): React.ReactElement {
               onContextMenu={selectionMenu.handleContextMenu}
             />
             <div className="ds-pipeline-bridge" aria-hidden="true">
-              <span className="ds-pipeline-chip">{getPipelineLabel(c.draft.selectedPresetId, activeToneLabel, c.draft.targetLanguage)}</span>
+              <span className="ds-pipeline-chip">
+                {getPipelineLabel(c.draft.selectedPresetId, activeToneLabel, c.draft.targetLanguage, activePromptStyleLabel)}
+              </span>
             </div>
             <ResultStagePane
               outputText={c.draft.outputText}
@@ -398,6 +405,7 @@ export function DraftStudio(props: DraftStudioProps): React.ReactElement {
             onSttModelChange={c.voice.handleSttModelChange}
             selectedPresetId={c.draft.selectedPresetId}
             selectedToneId={c.draft.selectedToneId}
+            selectedPromptStyle={c.draft.selectedPromptStyle}
             targetLanguage={c.draft.targetLanguage}
             customPrompt={c.draft.customPrompt}
             customPromptInputRef={c.customPromptInputRef}
@@ -405,6 +413,7 @@ export function DraftStudio(props: DraftStudioProps): React.ReactElement {
             canRefine={canRefine}
             onSelectPreset={c.draft.setSelectedPresetId}
             onSelectTone={c.draft.setSelectedToneId}
+            onSelectPromptStyle={c.draft.setSelectedPromptStyle}
             onTargetLanguageChange={c.draft.setTargetLanguage}
             onCustomPromptChange={c.draft.setCustomPrompt}
             providerOptions={providerOptions}

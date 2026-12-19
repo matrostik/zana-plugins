@@ -55,7 +55,8 @@ const HISTORY_MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS history_migrations (
     id TEXT PRIMARY KEY,
     applied_at INTEGER NOT NULL
-  )`
+  )`,
+  'ALTER TABLE activity_history ADD COLUMN prompt_style TEXT'
 ];
 
 export interface RecordHistoryInput {
@@ -73,6 +74,7 @@ export interface RecordHistoryInput {
   presetId?: string | null;
   tone?: string | null;
   targetLanguage?: string | null;
+  promptStyle?: string | null;
   customPrompt?: string | null;
   audioDurationMs?: number | null;
   processingDurationMs?: number | null;
@@ -124,6 +126,7 @@ interface HistoryRow {
   preset_id: string | null;
   tone: string | null;
   target_language: string | null;
+  prompt_style: string | null;
   custom_prompt: string | null;
   audio_duration_ms: number | null;
   processing_duration_ms: number | null;
@@ -212,6 +215,7 @@ function rowToEntry(row: HistoryRow): HistoryEntry {
     presetId: row.preset_id ?? null,
     tone: row.tone ?? null,
     targetLanguage: row.target_language ?? null,
+    promptStyle: row.prompt_style ?? null,
     customPrompt: row.custom_prompt ?? null,
     audioDurationMs: row.audio_duration_ms === null ? null : Number(row.audio_duration_ms),
     processingDurationMs: row.processing_duration_ms === null ? null : Number(row.processing_duration_ms),
@@ -273,17 +277,17 @@ function prepareHistoryStatements(db: PluginDatabase): HistoryStatements {
       `INSERT INTO activity_history (
         id, kind, source, created_at, project_id, thread_id,
         raw_text, output_text, stt_provider, stt_model, llm_provider, llm_model,
-        preset_id, tone, target_language, custom_prompt,
+        preset_id, tone, target_language, prompt_style, custom_prompt,
         audio_duration_ms, processing_duration_ms,
         refine_notice_code, refine_notice_message, starred
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`
     ),
     updateCoalescedStmt: db.prepare(
       `UPDATE activity_history
        SET kind = ?, source = ?, created_at = ?, project_id = ?, thread_id = ?,
            raw_text = ?, output_text = ?, stt_provider = ?, stt_model = ?,
            llm_provider = ?, llm_model = ?, preset_id = ?, tone = ?,
-           target_language = ?, custom_prompt = ?, audio_duration_ms = ?,
+           target_language = ?, prompt_style = ?, custom_prompt = ?, audio_duration_ms = ?,
            processing_duration_ms = ?, refine_notice_code = ?,
            refine_notice_message = ?, starred = ?
        WHERE id = ?`
@@ -316,7 +320,7 @@ function runUpdateRow(stmt: PreparedStatement, row: HistoryRow): void {
     row.kind, row.source, row.created_at, row.project_id, row.thread_id,
     row.raw_text, row.output_text, row.stt_provider, row.stt_model,
     row.llm_provider, row.llm_model, row.preset_id, row.tone,
-    row.target_language, row.custom_prompt, row.audio_duration_ms,
+    row.target_language, row.prompt_style, row.custom_prompt, row.audio_duration_ms,
     row.processing_duration_ms, row.refine_notice_code, row.refine_notice_message,
     row.starred, row.id
   );
@@ -400,6 +404,7 @@ function buildNewEntry(input: RecordHistoryInput, now: () => number, createId: (
     presetId: nullableText(input.presetId),
     tone: nullableText(input.tone),
     targetLanguage: nullableText(input.targetLanguage),
+    promptStyle: nullableText(input.promptStyle),
     customPrompt: nullableText(input.customPrompt),
     audioDurationMs: nullableInt(input.audioDurationMs),
     processingDurationMs: nullableInt(input.processingDurationMs),
@@ -448,6 +453,7 @@ function buildCoalescedRefinementEntry(existing: HistoryEntry, input: RecordHist
     presetId: nullableText(input.presetId),
     tone: nullableText(input.tone),
     targetLanguage: nullableText(input.targetLanguage),
+    promptStyle: nullableText(input.promptStyle),
     customPrompt: nullableText(input.customPrompt),
     processingDurationMs: sumNullableDuration(existing.processingDurationMs, input.processingDurationMs),
     refineNotice: input.refineNotice ?? null
@@ -477,7 +483,7 @@ function insertHistoryEntry(
   stmts.insertStmt.run(
     entry.id, entry.kind, entry.source, entry.createdAt, entry.projectId, entry.threadId,
     entry.rawText, entry.outputText, entry.sttProvider, entry.sttModel, entry.llmProvider,
-    entry.llmModel, entry.presetId, entry.tone, entry.targetLanguage, entry.customPrompt,
+    entry.llmModel, entry.presetId, entry.tone, entry.targetLanguage, entry.promptStyle ?? null, entry.customPrompt,
     entry.audioDurationMs, entry.processingDurationMs,
     entry.refineNotice?.code ?? null, entry.refineNotice?.message ?? null
   );
@@ -493,7 +499,7 @@ function saveUpdatedHistoryEntry(
   stmts.updateCoalescedStmt.run(
     entry.kind, entry.source, entry.createdAt, entry.projectId, entry.threadId,
     entry.rawText, entry.outputText, entry.sttProvider, entry.sttModel, entry.llmProvider,
-    entry.llmModel, entry.presetId, entry.tone, entry.targetLanguage, entry.customPrompt,
+    entry.llmModel, entry.presetId, entry.tone, entry.targetLanguage, entry.promptStyle ?? null, entry.customPrompt,
     entry.audioDurationMs, entry.processingDurationMs,
     entry.refineNotice?.code ?? null, entry.refineNotice?.message ?? null,
     entry.starred ? 1 : 0, entry.id

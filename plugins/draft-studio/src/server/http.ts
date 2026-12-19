@@ -6,6 +6,9 @@ export type FetchLike = typeof fetch;
 /** Per-request timeout for provider calls. Dictation should fail fast rather than hang the composer. */
 export const PROVIDER_TIMEOUT_MS = 30_000;
 
+/** Per-request timeout for explicit Draft Studio refinements (structured prompts, specs, reasoning/host providers). */
+export const STUDIO_REPHRASE_TIMEOUT_MS = 120_000;
+
 /**
  * Provider error bodies can echo submitted content or credentials, so they are never logged.
  * Only short identifier-like fields (error code/type/status, request ID) are kept for diagnosis.
@@ -73,7 +76,7 @@ export interface ProviderCall {
  * Sends a request with the plugin timeout applied. Non-2xx responses become a
  * DraftStudioError with a safe user message. Only allowlisted identifiers from the
  * body go to the detail field (for logs). Transport errors propagate unchanged for the caller to classify.
- * `timeoutMs` overrides the default for local inference, which can take longer than a cloud call.
+ * `timeoutMs` overrides the default for local inference or longer Studio refinements.
  */
 export async function sendRequest(
   fetchImpl: FetchLike,
@@ -118,13 +121,15 @@ export async function postJson<T>(
   url: string,
   headers: Record<string, string>,
   body: unknown,
-  call: ProviderCall
+  call: ProviderCall,
+  options?: { timeoutMs?: number }
 ): Promise<T> {
   const response = await sendRequest(
     fetchImpl,
     url,
     { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) },
-    call
+    call,
+    options
   );
   return parseJsonResponse<T>(response, call);
 }

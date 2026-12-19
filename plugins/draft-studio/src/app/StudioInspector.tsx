@@ -1,11 +1,12 @@
 import React from 'react';
 import { TARGET_LANGUAGE_OPTIONS } from '../shared/languages.ts';
-import type { ImproveToneId } from '../shared/protocol.ts';
+import type { ImproveToneId, PromptStyleId } from '../shared/protocol.ts';
 import {
   IMPROVE_TONES,
   PRESET_IDS,
+  PROMPT_STYLES,
   STT_SHORT_LABELS,
-  STUDIO_PRESETS,
+  STUDIO_TRANSFORM_CARDS,
   getActionButtonLabel,
   usesSttApiKey,
   type ProviderOption,
@@ -19,6 +20,30 @@ function getVoiceHint(sttProvider: string, sttKeyConfigured: boolean): string {
   if (sttProvider === 'local-whisper') return 'Transcribes on this device. Manage runtime and models in Settings.';
   if (sttKeyConfigured) return `Using direct ${sttProvider === 'openai' ? 'OpenAI Whisper' : 'Google Gemini'}.`;
   return 'Requires an API key in Zana Settings.';
+}
+
+function handleRadioGroupKeyDown<T extends string>(
+  e: React.KeyboardEvent<HTMLButtonElement>,
+  options: readonly { id: T }[],
+  index: number,
+  onSelect: (id: T) => void
+): void {
+  if (e.currentTarget.disabled || options.length === 0) return;
+  let nextIndex: number | null = null;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+    nextIndex = (index + 1) % options.length;
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+    nextIndex = (index - 1 + options.length) % options.length;
+  } else if (e.key === 'Home') {
+    nextIndex = 0;
+  } else if (e.key === 'End') {
+    nextIndex = options.length - 1;
+  }
+  if (nextIndex === null) return;
+  e.preventDefault();
+  onSelect(options[nextIndex]!.id);
+  const radios = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  radios?.[nextIndex]?.focus();
 }
 
 function VoiceDictationCard({
@@ -138,102 +163,147 @@ function TransformPresetList({
   isRefining: boolean;
   onSelectPreset: (id: string) => void;
 }): React.ReactElement {
+  const hasMatch = STUDIO_TRANSFORM_CARDS.some((card) => card.id === selectedPresetId);
   return (
     <div className="ds-ins-section">
       <span className="ds-ins-label" id="ds-transform-label">Transform</span>
       <div className="ds-preset-list" role="radiogroup" aria-labelledby="ds-transform-label">
-        {STUDIO_PRESETS.map((p) => (
-          <button
-            key={p.id}
-            type="button"
-            role="radio"
-            aria-checked={selectedPresetId === p.id}
-            className={`ds-preset-card${selectedPresetId === p.id ? ' active' : ''}`}
-            onClick={() => onSelectPreset(p.id)}
-            disabled={isRefining}
-          >
-            <span className="ds-preset-icon" aria-hidden="true">{p.icon}</span>
-            <span>
-              <div className="ds-preset-title">{p.title}</div>
-              <div className="ds-preset-desc">{p.desc}</div>
-            </span>
-          </button>
-        ))}
-        <button
-          type="button"
-          role="radio"
-          aria-checked={selectedPresetId === PRESET_IDS.translate}
-          className={`ds-preset-card${selectedPresetId === PRESET_IDS.translate ? ' active' : ''}`}
-          onClick={() => onSelectPreset(PRESET_IDS.translate)}
-          disabled={isRefining}
-        >
-          <span className="ds-preset-icon" aria-hidden="true">🌐</span>
-          <span>
-            <div className="ds-preset-title">Translate</div>
-            <div className="ds-preset-desc">Translate draft into another language.</div>
-          </span>
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={selectedPresetId === PRESET_IDS.custom}
-          className={`ds-preset-card${selectedPresetId === PRESET_IDS.custom ? ' active' : ''}`}
-          onClick={() => onSelectPreset(PRESET_IDS.custom)}
-          disabled={isRefining}
-        >
-          <span className="ds-preset-icon" aria-hidden="true">⌘</span>
-          <span>
-            <div className="ds-preset-title">Custom instructions</div>
-            <div className="ds-preset-desc">Describe any rewrite rule.</div>
-          </span>
-        </button>
+        {STUDIO_TRANSFORM_CARDS.map((card, index) => {
+          const isSelected = selectedPresetId === card.id;
+          return (
+            <button
+              key={card.id}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              tabIndex={isSelected || (!hasMatch && index === 0) ? 0 : -1}
+              className={`ds-preset-card${isSelected ? ' active' : ''}`}
+              onClick={() => onSelectPreset(card.id)}
+              onKeyDown={(e) => handleRadioGroupKeyDown(e, STUDIO_TRANSFORM_CARDS, index, onSelectPreset)}
+              disabled={isRefining}
+            >
+              <span className="ds-preset-icon" aria-hidden="true">{card.icon}</span>
+              <span>
+                <div className="ds-preset-title">{card.title}</div>
+                <div className="ds-preset-desc">{card.desc}</div>
+              </span>
+            </button>
+          );
+        })}
       </div>
     </div>
+  );
+}
+
+function ChipRadioGroup<T extends string>({
+  labelId,
+  label,
+  options,
+  selectedId,
+  disabled,
+  onSelect
+}: {
+  labelId: string;
+  label: string;
+  options: readonly { id: T; label: string; desc: string }[];
+  selectedId: T;
+  disabled: boolean;
+  onSelect: (id: T) => void;
+}): React.ReactElement {
+  const hasMatch = options.some((opt) => opt.id === selectedId);
+  return (
+    <div className="ds-ins-section">
+      <span className="ds-ins-label" id={labelId}>{label}</span>
+      <div className="ds-tone-grid" role="radiogroup" aria-labelledby={labelId}>
+        {options.map((opt, index) => {
+          const isSelected = selectedId === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={isSelected}
+              tabIndex={isSelected || (!hasMatch && index === 0) ? 0 : -1}
+              className={`ds-tone-chip${isSelected ? ' active' : ''}`}
+              onClick={() => onSelect(opt.id)}
+              onKeyDown={(e) => handleRadioGroupKeyDown(e, options, index, onSelect)}
+              disabled={disabled}
+              title={opt.desc}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function PromptStylePicker({
+  selectedPromptStyle,
+  isRefining,
+  onSelectPromptStyle
+}: {
+  selectedPromptStyle: PromptStyleId;
+  isRefining: boolean;
+  onSelectPromptStyle: (id: PromptStyleId) => void;
+}): React.ReactElement {
+  return (
+    <ChipRadioGroup
+      labelId="ds-prompt-style-label"
+      label="Prompt style"
+      options={PROMPT_STYLES}
+      selectedId={selectedPromptStyle}
+      disabled={isRefining}
+      onSelect={onSelectPromptStyle}
+    />
   );
 }
 
 function TransformDetailControls({
   selectedPresetId,
   selectedToneId,
+  selectedPromptStyle,
   targetLanguage,
   customPrompt,
   customPromptInputRef,
   isRefining,
   onSelectTone,
+  onSelectPromptStyle,
   onTargetLanguageChange,
   onCustomPromptChange
 }: {
   selectedPresetId: string;
   selectedToneId: ImproveToneId;
+  selectedPromptStyle: PromptStyleId;
   targetLanguage: string;
   customPrompt: string;
   customPromptInputRef: React.RefObject<HTMLTextAreaElement | null>;
   isRefining: boolean;
   onSelectTone: (id: ImproveToneId) => void;
+  onSelectPromptStyle: (id: PromptStyleId) => void;
   onTargetLanguageChange: (code: string) => void;
   onCustomPromptChange: (val: string) => void;
 }): React.ReactElement | null {
   if (selectedPresetId === PRESET_IDS.improve) {
     return (
-      <div className="ds-ins-section">
-        <span className="ds-ins-label" id="ds-tone-label">Tone</span>
-        <div className="ds-tone-grid" role="radiogroup" aria-labelledby="ds-tone-label">
-          {IMPROVE_TONES.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="radio"
-              aria-checked={selectedToneId === t.id}
-              className={`ds-tone-chip${selectedToneId === t.id ? ' active' : ''}`}
-              onClick={() => onSelectTone(t.id)}
-              disabled={isRefining}
-              title={t.desc}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <ChipRadioGroup
+        labelId="ds-tone-label"
+        label="Tone"
+        options={IMPROVE_TONES}
+        selectedId={selectedToneId}
+        disabled={isRefining}
+        onSelect={onSelectTone}
+      />
+    );
+  }
+  if (selectedPresetId === PRESET_IDS.prompt) {
+    return (
+      <PromptStylePicker
+        selectedPromptStyle={selectedPromptStyle}
+        isRefining={isRefining}
+        onSelectPromptStyle={onSelectPromptStyle}
+      />
     );
   }
   if (selectedPresetId === PRESET_IDS.translate) {
@@ -371,6 +441,7 @@ export interface StudioInspectorProps {
   onSttModelChange: (model: string) => void;
   selectedPresetId: string;
   selectedToneId: ImproveToneId;
+  selectedPromptStyle: PromptStyleId;
   targetLanguage: string;
   customPrompt: string;
   customPromptInputRef: React.RefObject<HTMLTextAreaElement | null>;
@@ -378,6 +449,7 @@ export interface StudioInspectorProps {
   canRefine: boolean;
   onSelectPreset: (id: string) => void;
   onSelectTone: (id: ImproveToneId) => void;
+  onSelectPromptStyle: (id: PromptStyleId) => void;
   onTargetLanguageChange: (code: string) => void;
   onCustomPromptChange: (val: string) => void;
   providerOptions: ProviderOption[];
@@ -397,6 +469,12 @@ export interface StudioInspectorProps {
 }
 
 export function StudioInspector(props: StudioInspectorProps): React.ReactElement {
+  const runButtonTitle = props.selectedPresetId === PRESET_IDS.translate
+    ? 'Translate draft into the selected language'
+    : props.selectedPresetId === PRESET_IDS.prompt
+      ? 'Turn draft into a ready-to-use AI prompt (Ctrl+Enter)'
+      : 'Transform draft (Ctrl+Enter)';
+
   return (
     <aside className="ds-inspector" aria-label="Studio Controls">
       <div className="ds-inspector-scroll">
@@ -423,11 +501,13 @@ export function StudioInspector(props: StudioInspectorProps): React.ReactElement
         <TransformDetailControls
           selectedPresetId={props.selectedPresetId}
           selectedToneId={props.selectedToneId}
+          selectedPromptStyle={props.selectedPromptStyle}
           targetLanguage={props.targetLanguage}
           customPrompt={props.customPrompt}
           customPromptInputRef={props.customPromptInputRef}
           isRefining={props.isRefining}
           onSelectTone={props.onSelectTone}
+          onSelectPromptStyle={props.onSelectPromptStyle}
           onTargetLanguageChange={props.onTargetLanguageChange}
           onCustomPromptChange={props.onCustomPromptChange}
         />
@@ -453,7 +533,7 @@ export function StudioInspector(props: StudioInspectorProps): React.ReactElement
           onClick={props.onRefine}
           disabled={!props.canRefine}
           aria-busy={props.isRefining || undefined}
-          title={props.selectedPresetId === PRESET_IDS.translate ? 'Translate draft into the selected language' : 'Transform draft (Ctrl+Enter)'}
+          title={runButtonTitle}
         >
           {props.isRefining ? <span className="ds-run-spinner" aria-hidden="true" /> : null}
           <span>{getActionButtonLabel(props.selectedPresetId, props.isRefining)}</span>

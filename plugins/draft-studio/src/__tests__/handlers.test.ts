@@ -674,3 +674,85 @@ describe('createAvailableModelsLoader', () => {
     expect(list).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('rephraseHandler stale provider fallback', () => {
+  it('falls back to Zana Assistant when saved or requested host provider is unavailable', async () => {
+    const assistant = { complete: vi.fn(async () => ({ text: 'Fallback output.' })) };
+    const resolveKnownHostProvider = vi.fn(async () => false);
+    const handlerDeps = {
+      ...deps({}),
+      readSettings: async () => ({ llmProvider: 'removed-host', llmModel: 'old-model' }),
+      assistant,
+      resolveKnownHostProvider
+    };
+
+    const savedRes = await rephraseHandler({ text: 'draft text' }, handlerDeps);
+    expect(savedRes).toMatchObject({ ok: true, llmProvider: 'assistant', text: 'Fallback output.' });
+    expect(resolveKnownHostProvider).toHaveBeenCalledWith('removed-host');
+
+    const reqRes = await rephraseHandler(
+      { text: 'draft text', llmProvider: 'stale-override', llmModel: 'stale-model' },
+      { ...handlerDeps, readSettings: async () => ({ llmProvider: 'assistant' }) }
+    );
+    expect(reqRes).toMatchObject({ ok: true, llmProvider: 'assistant', text: 'Fallback output.' });
+    expect(resolveKnownHostProvider).toHaveBeenCalledWith('stale-override');
+  });
+});
+
+describe('createAvailableModelsLoader freshness for execution checks', () => {
+  it('refreshes provider availability after TTL expires before answering isKnownHostProvider', async () => {
+    let clock = 1000;
+    let enabledCodex = false;
+    const list = vi.fn(async () => [
+      { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['read-only'] } },
+      ...(enabledCodex
+        ? [{ id: 'codex', available: true, displayName: 'Codex', capabilities: { permissionModes: ['read-only'] } }]
+        : [])
+    ]);
+    const models = vi.fn(async ({ providerId }: { providerId: string }) => ({
+      models: [{ id: `${providerId}-m1`, model: 'Model 1', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }]
+    }));
+
+    const loader = createAvailableModelsLoader(
+      { providers: { list, models } },
+      { ttlMs: 1000, now: () => clock }
+    );
+
+    await expect(loader.isKnownHostProvider('codex')).resolves.toBe(false);
+    expect(list).toHaveBeenCalledTimes(1);
+
+    // Enable codex after cache TTL expires; isKnownHostProvider refreshes instead of serving stale data.
+    enabledCodex = true;
+    clock += 1500;
+    await expect(loader.isKnownHostProvider('codex')).resolves.toBe(true);
+    expect(list).toHaveBeenCalledTimes(2);
+    await expect(loader.getProviderExecutionDefaults('codex', 'codex-m1')).resolves.toEqual({
+      permissionMode: 'read-only',
+      reasoningLevel: 'low'
+    });
+  });
+
+  it('awaits an in-flight refresh before answering isKnownHostProvider', async () => {
+    let resolveList!: (value: Array<{ id: string; available?: boolean }>) => void;
+    let call = 0;
+    const list = vi.fn(async () => {
+      call++;
+      if (call === 1) return [{ id: 'antigravity', available: true }];
+      return new Promise<Array<{ id: string; available?: boolean }>>((resolve) => { resolveList = resolve; });
+    });
+    const models = vi.fn(async () => ({ models: [{ id: 'm1', model: 'M1' }] }));
+
+    const loader = createAvailableModelsLoader(
+      { providers: { list, models } },
+      { softWaitMs: 10 }
+    );
+
+    await expect(loader.isKnownHostProvider('codex')).resolves.toBe(false);
+    const refreshPromise = loader.load({ refresh: true });
+    const checkPromise = loader.isKnownHostProvider('codex');
+    await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    resolveList([{ id: 'antigravity', available: true }, { id: 'codex', available: true }]);
+    await refreshPromise;
+    await expect(checkPromise).resolves.toBe(true);
+  });
+});

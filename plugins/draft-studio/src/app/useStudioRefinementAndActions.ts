@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_TARGET_LANGUAGE, findTargetLanguage } from '../shared/languages.ts';
 import {
+  DEFAULT_PROMPT_STYLE,
   REPHRASE_METHOD,
   type HistoryEntry,
   type ImproveToneId,
+  type PromptStyleId,
   type RephraseResponse,
   type ToneId
 } from '../shared/protocol.ts';
 import { appendTranscript } from './appendText.ts';
 import { copyToClipboard, getPasteShortcutLabel, readFromClipboard } from './clipboard.ts';
 import type { StudioTabId } from './historyNavigation.ts';
-import { IMPROVE_TONES, PRESET_IDS, STUDIO_PRESETS, VALID_PRESET_IDS, type ProviderOption } from './studioConstants.ts';
+import {
+  IMPROVE_TONES,
+  PRESET_IDS,
+  PROMPT_STYLES,
+  STUDIO_PRESETS,
+  VALID_PRESET_IDS,
+  type ProviderOption
+} from './studioConstants.ts';
 import { computeWordDiff, type DiffToken } from './textDiff.ts';
 
 type RpcClient = { call<T = unknown>(method: string, input?: unknown): Promise<T> };
@@ -18,7 +27,7 @@ type ComposerApi = { updateText?: (updater: (draft: string) => string) => void; 
 type NavigateApi = { toCompose?: (opts: { initialPrompt: string; focusPrompt: boolean }) => void } | null;
 
 function resolveRefineTone(presetId: string, selectedToneId: ImproveToneId, presetTone?: ToneId): ToneId {
-  if (presetId === PRESET_IDS.translate) return 'standard';
+  if (presetId === PRESET_IDS.translate || presetId === PRESET_IDS.prompt) return 'standard';
   if (presetId === PRESET_IDS.custom) return 'custom';
   if (presetId === PRESET_IDS.improve) return selectedToneId;
   return presetTone || 'technical';
@@ -27,6 +36,7 @@ function resolveRefineTone(presetId: string, selectedToneId: ImproveToneId, pres
 function resolveHistoryPresetId(entry: HistoryEntry): string {
   if (entry.presetId && VALID_PRESET_IDS.has(entry.presetId)) return entry.presetId;
   if (entry.targetLanguage) return PRESET_IDS.translate;
+  if (entry.promptStyle) return PRESET_IDS.prompt;
   if (entry.tone === 'custom') return PRESET_IDS.custom;
   return PRESET_IDS.improve;
 }
@@ -108,6 +118,7 @@ function useStudioRefinement({
   updateResultHistoryId,
   selectedPresetId,
   selectedToneId,
+  selectedPromptStyle,
   targetLanguage,
   customPrompt,
   activeProvider,
@@ -125,6 +136,7 @@ function useStudioRefinement({
   updateResultHistoryId: (id: string | null) => void;
   selectedPresetId: string;
   selectedToneId: ImproveToneId;
+  selectedPromptStyle: PromptStyleId;
   targetLanguage: string;
   customPrompt: string;
   activeProvider?: ProviderOption;
@@ -152,6 +164,7 @@ function useStudioRefinement({
     const activePreset = STUDIO_PRESETS.find((p) => p.id === selectedPresetId);
     const isCustom = selectedPresetId === PRESET_IDS.custom;
     const isTranslate = selectedPresetId === PRESET_IDS.translate;
+    const isPrompt = selectedPresetId === PRESET_IDS.prompt;
     const tone = resolveRefineTone(selectedPresetId, selectedToneId, activePreset?.tone);
     const providerToUse = activeProvider?.id ?? 'assistant';
     const requestId = ++refineRequestIdRef.current;
@@ -162,8 +175,9 @@ function useStudioRefinement({
         text: raw,
         tone,
         ...(isTranslate ? { targetLanguage } : {}),
+        ...(isPrompt ? { promptStyle: selectedPromptStyle } : {}),
         ...(isCustom ? { customPrompt: customPrompt.trim() } : {}),
-        ...(!isCustom && !isTranslate && activePreset?.instruction ? { instruction: activePreset.instruction } : {}),
+        ...(!isCustom && !isTranslate && !isPrompt && activePreset?.instruction ? { instruction: activePreset.instruction } : {}),
         llmProvider: providerToUse,
         llmModel: activeModelId,
         source: 'studio',
@@ -195,7 +209,7 @@ function useStudioRefinement({
   }, [
     activeModelId, activeProvider, activeThreadId, customPrompt, draftHistoryIdRef,
     flashStatusNotice, inputText, isRefining, mountedRef, projectId, rpc,
-    selectedPresetId, selectedToneId, setOutputText, targetLanguage,
+    selectedPresetId, selectedPromptStyle, selectedToneId, setOutputText, targetLanguage,
     updateDraftHistoryId, updateResultHistoryId
   ]);
 
@@ -255,6 +269,8 @@ export interface UseStudioRefinementAndActionsParams {
   setSelectedPresetId: (id: string) => void;
   selectedToneId: ImproveToneId;
   setSelectedToneId: (id: ImproveToneId) => void;
+  selectedPromptStyle: PromptStyleId;
+  setSelectedPromptStyle: (id: PromptStyleId) => void;
   targetLanguage: string;
   setTargetLanguage: (code: string) => void;
   customPrompt: string;
@@ -317,13 +333,19 @@ export function useStudioRefinementAndActions(p: UseStudioRefinementAndActionsPa
     p.updateResultHistoryId(null);
     p.setInputText(entry.rawText);
     p.setOutputText(entry.kind === 'refinement' || entry.outputText !== entry.rawText ? entry.outputText : '');
-    if (entry.kind === 'refinement' || entry.presetId || entry.targetLanguage || entry.customPrompt) {
-      p.setSelectedPresetId(resolveHistoryPresetId(entry));
+    if (entry.kind === 'refinement' || entry.presetId || entry.targetLanguage || entry.promptStyle || entry.customPrompt) {
+      const resolvedPreset = resolveHistoryPresetId(entry);
+      p.setSelectedPresetId(resolvedPreset);
       if (entry.tone && IMPROVE_TONES.some((t) => t.id === entry.tone)) {
         p.setSelectedToneId(entry.tone as ImproveToneId);
       }
       if (entry.targetLanguage) {
         p.setTargetLanguage(findTargetLanguage(entry.targetLanguage)?.code ?? DEFAULT_TARGET_LANGUAGE);
+      }
+      if (entry.promptStyle && PROMPT_STYLES.some((s) => s.id === entry.promptStyle)) {
+        p.setSelectedPromptStyle(entry.promptStyle as PromptStyleId);
+      } else if (resolvedPreset === PRESET_IDS.prompt) {
+        p.setSelectedPromptStyle(DEFAULT_PROMPT_STYLE);
       }
       p.setCustomPrompt(entry.customPrompt ?? '');
     }
@@ -334,7 +356,7 @@ export function useStudioRefinementAndActions(p: UseStudioRefinementAndActionsPa
     p.flashStatusNotice('Loaded entry into Studio.');
   }, [
     p.flashStatusNotice, p.setActiveTab, p.setCustomPrompt, p.setInputText, p.setOutputText,
-    p.setPendingLoadEntry, p.setSelectedPresetId, p.setSelectedToneId, p.setSettingsOpen,
+    p.setPendingLoadEntry, p.setSelectedPresetId, p.setSelectedPromptStyle, p.setSelectedToneId, p.setSettingsOpen,
     p.setTargetLanguage, p.updateDraftHistoryId, p.updateResultHistoryId, refine.invalidateRefinement
   ]);
 

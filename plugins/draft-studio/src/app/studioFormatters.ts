@@ -1,6 +1,6 @@
 import { DEFAULT_TARGET_LANGUAGE, findTargetLanguage } from '../shared/languages.ts';
-import type { ImproveToneId } from '../shared/protocol.ts';
-import { IMPROVE_TONES, PRESET_IDS, VALID_PRESET_IDS } from './studioConstants.ts';
+import type { ImproveToneId, PromptStyleId } from '../shared/protocol.ts';
+import { IMPROVE_TONES, PRESET_IDS, PROMPT_STYLES, VALID_PRESET_IDS } from './studioConstants.ts';
 
 export const MODEL_VALUE_SEPARATOR = '::';
 
@@ -32,6 +32,7 @@ export interface ParsedStudioDraft {
   sttModel: string;
   selectedPresetId: string;
   selectedToneId: ImproveToneId;
+  selectedPromptStyle: PromptStyleId;
   targetLanguage: string;
   customPrompt: string;
 }
@@ -48,6 +49,7 @@ export const EMPTY_PARSED_DRAFT: ParsedStudioDraft = {
   sttModel: '',
   selectedPresetId: PRESET_IDS.improve,
   selectedToneId: 'standard',
+  selectedPromptStyle: 'general',
   targetLanguage: DEFAULT_TARGET_LANGUAGE,
   customPrompt: ''
 };
@@ -59,9 +61,11 @@ function parseTrimmedId(value: unknown): string | null {
 function resolvePresetAndTone(parsed: Record<string, unknown>): {
   selectedPresetId: string;
   selectedToneId: ImproveToneId;
+  selectedPromptStyle: PromptStyleId;
 } {
   let selectedPresetId: string = PRESET_IDS.improve;
   let selectedToneId: ImproveToneId = 'standard';
+  let selectedPromptStyle: PromptStyleId = 'general';
   if (parsed.selectedPresetId === 'polish') {
     selectedPresetId = PRESET_IDS.improve;
   } else if (parsed.selectedPresetId === 'chat') {
@@ -73,7 +77,10 @@ function resolvePresetAndTone(parsed: Record<string, unknown>): {
   if (typeof parsed.selectedToneId === 'string' && IMPROVE_TONES.some((t) => t.id === parsed.selectedToneId)) {
     selectedToneId = parsed.selectedToneId as ImproveToneId;
   }
-  return { selectedPresetId, selectedToneId };
+  if (typeof parsed.selectedPromptStyle === 'string' && PROMPT_STYLES.some((s) => s.id === parsed.selectedPromptStyle)) {
+    selectedPromptStyle = parsed.selectedPromptStyle as PromptStyleId;
+  }
+  return { selectedPresetId, selectedToneId, selectedPromptStyle };
 }
 
 export function parseSavedDraft(raw: string | null): ParsedStudioDraft {
@@ -92,7 +99,7 @@ export function parseSavedDraft(raw: string | null): ParsedStudioDraft {
     : parsed.resultHistoryEntryId !== undefined
       ? parseTrimmedId(parsed.resultHistoryEntryId)
       : rawHistoryId;
-  const { selectedPresetId, selectedToneId } = resolvePresetAndTone(parsed);
+  const { selectedPresetId, selectedToneId, selectedPromptStyle } = resolvePresetAndTone(parsed);
   return {
     inputText,
     outputText,
@@ -105,6 +112,7 @@ export function parseSavedDraft(raw: string | null): ParsedStudioDraft {
     sttModel: typeof parsed.sttModel === 'string' ? parsed.sttModel : '',
     selectedPresetId,
     selectedToneId,
+    selectedPromptStyle,
     targetLanguage: findTargetLanguage(parsed.targetLanguage as string | undefined)?.code ?? DEFAULT_TARGET_LANGUAGE,
     customPrompt: typeof parsed.customPrompt === 'string' ? parsed.customPrompt : ''
   };
