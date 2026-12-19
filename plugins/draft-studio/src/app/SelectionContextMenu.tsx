@@ -147,6 +147,52 @@ function attachPointerDismissListeners(
   };
 }
 
+function attachMenuDismissListeners(
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  onDismiss: (restoreFocus?: boolean) => void,
+  openedByPointer: boolean,
+  sourceElementRef?: React.RefObject<HTMLElement | null>
+): () => void {
+  const isFocusInsideMenu = () => Boolean(menuRef.current?.contains(document.activeElement));
+  const isFocusInsideSource = () => Boolean(sourceElementRef?.current?.contains(document.activeElement));
+
+  const handlePointerDown = (e: MouseEvent) => {
+    if (menuRef.current && !menuRef.current.contains(e.target as Node)) onDismiss(false);
+  };
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onDismiss(true);
+    } else if (openedByPointer && shouldDismissPointerMenuOnKey(e, isFocusInsideMenu(), isFocusInsideSource())) {
+      onDismiss(false);
+    }
+  };
+  const handleFocusIn = (e: FocusEvent) => {
+    const target = e.target as Node | null;
+    if (!target || menuRef.current?.contains(target) || sourceElementRef?.current?.contains(target)) return;
+    onDismiss(false);
+  };
+  const handlePassiveDismiss = () => onDismiss(false);
+
+  document.addEventListener('mousedown', handlePointerDown);
+  document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('focusin', handleFocusIn);
+  window.addEventListener('scroll', handlePassiveDismiss, true);
+  window.addEventListener('blur', handlePassiveDismiss);
+  const detachPointer = openedByPointer
+    ? attachPointerDismissListeners(snapshotActiveSelection(), isFocusInsideMenu, onDismiss)
+    : undefined;
+
+  return () => {
+    document.removeEventListener('mousedown', handlePointerDown);
+    document.removeEventListener('keydown', handleKeyDown);
+    document.removeEventListener('focusin', handleFocusIn);
+    window.removeEventListener('scroll', handlePassiveDismiss, true);
+    window.removeEventListener('blur', handlePassiveDismiss);
+    detachPointer?.();
+  };
+}
+
 export function useMenuDismissListeners(
   isOpen: boolean,
   menuRef: React.RefObject<HTMLDivElement | null>,
@@ -156,48 +202,7 @@ export function useMenuDismissListeners(
 ): void {
   useEffect(() => {
     if (!isOpen) return;
-
-    const isFocusInsideMenu = () => Boolean(menuRef.current && menuRef.current.contains(document.activeElement));
-    const isFocusInsideSource = () =>
-      Boolean(sourceElementRef?.current && sourceElementRef.current.contains(document.activeElement));
-
-    const handlePointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onDismiss(false);
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onDismiss(true);
-      } else if (openedByPointer && shouldDismissPointerMenuOnKey(e, isFocusInsideMenu(), isFocusInsideSource())) {
-        onDismiss(false);
-      }
-    };
-    const handleFocusIn = (e: FocusEvent) => {
-      const target = e.target as Node | null;
-      if (!target) return;
-      if (menuRef.current?.contains(target)) return;
-      if (sourceElementRef?.current?.contains(target)) return;
-      onDismiss(false);
-    };
-    const handlePassiveDismiss = () => onDismiss(false);
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    document.addEventListener('focusin', handleFocusIn);
-    window.addEventListener('scroll', handlePassiveDismiss, true);
-    window.addEventListener('blur', handlePassiveDismiss);
-    const detachPointer = openedByPointer
-      ? attachPointerDismissListeners(snapshotActiveSelection(), isFocusInsideMenu, onDismiss)
-      : undefined;
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-      document.removeEventListener('focusin', handleFocusIn);
-      window.removeEventListener('scroll', handlePassiveDismiss, true);
-      window.removeEventListener('blur', handlePassiveDismiss);
-      detachPointer?.();
-    };
+    return attachMenuDismissListeners(menuRef, onDismiss, openedByPointer, sourceElementRef);
   }, [isOpen, menuRef, onDismiss, openedByPointer, sourceElementRef]);
 }
 

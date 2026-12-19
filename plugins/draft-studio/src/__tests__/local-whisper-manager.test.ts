@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -151,8 +151,64 @@ describe('LocalWhisperManager state', () => {
     expect(hanging).toHaveBeenCalledTimes(1);
     instance.cancelRuntimeInstall();
     await until(() => instance.getState().runtime.status === 'installed');
-    // Legacy runtime remains usable after cancellation.
+    // Legacy runtime remains usable and intact on disk after cancellation.
     expect(instance.getState().runtime).toMatchObject({ status: 'installed', version: 'v1.9.5', updateAvailable: true });
+    expect((await stat(runtimeDirectory(root, LEGACY_WIN_CPU))).isDirectory()).toBe(true);
+  });
+
+  it('commits a legacy upgrade even when the transcription queue is full and removes legacy files only after stopping the old server', async () => {
+    const legacyExe = await placeRuntime(LEGACY_WIN_CPU);
+    await placeModel(base);
+    kvValues.set('localWhisper.activeModel', 'base');
+    const instance = await manager();
+    await instance.resolveBaseUrl();
+    expect(fake.startedExecutables).toEqual([legacyExe]);
+
+    // Fill the transcription queue to capacity (3 pending) while the legacy server is active.
+    let releaseFirst!: () => void;
+    const q1 = instance.queue.run(() => new Promise<void>((resolve) => (releaseFirst = resolve)));
+    const q2 = instance.queue.run(async () => undefined);
+    const q3 = instance.queue.run(async () => undefined);
+    expect(instance.queue.size).toBe(3);
+
+    // Pre-stage the verified replacement so installRuntime resolves immediately and waits on runMaintenance.
+    const newExe = await placeRuntime(ARTIFACT);
+    instance.installRuntime();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+
+    // Legacy server is still running and legacy directory still exists while queued dictations are active.
+    expect(fake.stop).not.toHaveBeenCalled();
+    expect((await stat(runtimeDirectory(root, LEGACY_WIN_CPU))).isDirectory()).toBe(true);
+
+    releaseFirst();
+    await Promise.all([q1, q2, q3]);
+    await until(() => instance.getState().runtime.updateAvailable === undefined && instance.getState().runtime.status === 'installed');
+
+    // Old server was stopped, replacement committed without queue-full error, and legacy folder was cleaned up.
+    expect(fake.stop).toHaveBeenCalledTimes(1);
+    expect(instance.getState().lastError).toBeNull();
+    expect(instance.getState().runtime).toMatchObject({ status: 'installed', version: ARTIFACT.version });
+    await expect(stat(runtimeDirectory(root, LEGACY_WIN_CPU))).rejects.toMatchObject({ code: 'ENOENT' });
+
+    await instance.resolveBaseUrl();
+    expect(fake.startedExecutables).toEqual([legacyExe, newExe]);
+  });
+
+  it('ignores installRuntime calls while an accelerator switch is in progress', async () => {
+    await placeRuntime(LEGACY_WIN_CPU);
+    await placeRuntime(VULKAN_ARTIFACT);
+    await placeModel(base);
+    const fetchSpy = vi.fn();
+    const instance = await manager(TARGET, fetchSpy as unknown as typeof fetch);
+    await instance.selectModel('base');
+    fake.stopDelayMs = 40;
+
+    const switching = instance.setAccelerator('vulkan');
+    const midSwitchState = instance.installRuntime();
+    expect(midSwitchState.runtime.status).not.toBe('installing');
+    await switching;
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(instance.getState().runtime).toMatchObject({ status: 'installed', accelerator: 'vulkan' });
   });
 
   it('ignores a saved active model that is no longer installed', async () => {

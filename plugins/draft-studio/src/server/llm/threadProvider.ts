@@ -268,6 +268,58 @@ async function readThreadOutput(threads: ThreadsSdk, threadId: string, timeoutMs
   }
 }
 
+async function attemptThreadCleanup(
+  threads: ThreadsSdk,
+  threadId: string,
+  entry: CleanupEntry,
+  cleanupTimeoutMs: number
+): Promise<{ archived: boolean; failures: string[] }> {
+  const failures: string[] = [];
+  if (entry.needsStop) {
+    try {
+      await callWithTimeout(threads.stop({ threadId }), cleanupTimeoutMs);
+      entry.needsStop = false;
+    } catch (err) {
+      failures.push(`stop (${describeUnexpectedFailure(err, 'threads.stop')})`);
+    }
+  }
+  let archived = false;
+  try {
+    await callWithTimeout(threads.archive({ threadId }), cleanupTimeoutMs);
+    archived = true;
+  } catch (err) {
+    failures.push(`archive (${describeUnexpectedFailure(err, 'threads.archive')})`);
+  }
+  return { archived, failures };
+}
+
+function recordCleanupOutcome(
+  threadId: string,
+  entry: CleanupEntry,
+  archived: boolean,
+  failures: string[],
+  activeThreads: Set<string>,
+  pendingCleanups: Map<string, CleanupEntry>,
+  log?: { warn(message: string): void }
+): void {
+  if (!entry.needsStop && archived) {
+    pendingCleanups.delete(threadId);
+    activeThreads.delete(threadId);
+    return;
+  }
+  if (entry.attempts < MAX_CLEANUP_ATTEMPTS) {
+    pendingCleanups.set(threadId, entry);
+    activeThreads.add(threadId);
+    log?.warn(
+      `Hidden thread cleanup failed for ${threadId} (attempt ${entry.attempts}/${MAX_CLEANUP_ATTEMPTS}): ${failures.join(', ')}. Retained for retry.`
+    );
+    return;
+  }
+  pendingCleanups.delete(threadId);
+  activeThreads.delete(threadId);
+  log?.warn(`Hidden thread cleanup gave up for ${threadId} after ${entry.attempts} attempts: ${failures.join(', ')}.`);
+}
+
 function createCleanupTracker(
   threads: ThreadsSdk,
   cleanupTimeoutMs: number,
@@ -283,45 +335,8 @@ function createCleanupTracker(
       needsStop: stopFirst || (existing?.needsStop ?? false),
       attempts: (existing?.attempts ?? 0) + 1
     };
-    const failures: string[] = [];
-
-    if (entry.needsStop) {
-      try {
-        await callWithTimeout(threads.stop({ threadId }), cleanupTimeoutMs);
-        entry.needsStop = false;
-      } catch (err) {
-        failures.push(`stop (${describeUnexpectedFailure(err, 'threads.stop')})`);
-      }
-    }
-
-    let archived = false;
-    try {
-      await callWithTimeout(threads.archive({ threadId }), cleanupTimeoutMs);
-      archived = true;
-    } catch (err) {
-      failures.push(`archive (${describeUnexpectedFailure(err, 'threads.archive')})`);
-    }
-
-    if (!entry.needsStop && archived) {
-      pendingCleanups.delete(threadId);
-      activeThreads.delete(threadId);
-      return;
-    }
-
-    if (entry.attempts < MAX_CLEANUP_ATTEMPTS) {
-      pendingCleanups.set(threadId, entry);
-      activeThreads.add(threadId);
-      log?.warn(
-        `Hidden thread cleanup failed for ${threadId} (attempt ${entry.attempts}/${MAX_CLEANUP_ATTEMPTS}): ${failures.join(', ')}. Retained for retry.`
-      );
-      return;
-    }
-
-    pendingCleanups.delete(threadId);
-    activeThreads.delete(threadId);
-    log?.warn(
-      `Hidden thread cleanup gave up for ${threadId} after ${entry.attempts} attempts: ${failures.join(', ')}.`
-    );
+    const { archived, failures } = await attemptThreadCleanup(threads, threadId, entry, cleanupTimeoutMs);
+    recordCleanupOutcome(threadId, entry, archived, failures, activeThreads, pendingCleanups, log);
   }
 
   function cleanup(threadId: string, stopFirst: boolean): Promise<void> {
@@ -538,6 +553,48 @@ async function awaitThreadTurn(params: {
   }
 }
 
+async function handleThreadLifecycleEvent(
+  event: ThreadLifecycleEvent,
+  threads: ThreadsSdk,
+  waiters: Map<string, Waiter>,
+  settle: (threadId: string, outcome: { text: string } | { error: unknown }) => void
+): Promise<void> {
+  const waiter = waiters.get(event.threadId);
+  if (!waiter) return;
+  if (event.name === 'thread.failed') {
+    const error =
+      event.error instanceof Error
+        ? event.error
+        : new Error(rawErrorText(event.error).trim() || 'Provider thread failed');
+    settle(event.threadId, { error });
+    return;
+  }
+  if (event.name !== 'thread.idle') return;
+  const output = await readThreadOutput(threads, event.threadId, waiter.deadline - Date.now());
+  if (waiters.get(event.threadId) !== waiter) return;
+  const text = output.trim() ? output : (event.lastAssistantText ?? '');
+  if (text.trim()) settle(event.threadId, { text });
+}
+
+function buildSpawnArgs(
+  projectId: string,
+  args: ThreadLlmRunArgs,
+  defaults: ProviderExecutionDefaults & { permissionMode: string }
+): Parameters<ThreadsSdk['spawn']>[0] {
+  const model = args.model?.trim() || undefined;
+  return {
+    projectId,
+    prompt: buildThreadPrompt(args.systemPrompt, args.userMessage),
+    providerId: args.providerId,
+    ...(model ? { model } : {}),
+    ...(defaults.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
+    permissionMode: defaults.permissionMode,
+    title: 'Draft Studio refinement',
+    visibility: 'hidden',
+    environment: { kind: 'unmanaged' }
+  };
+}
+
 /**
  * Runs one-shot text refinements in hidden Zana provider threads (`zcc.sdk.threads.spawn`)
  * so Composer providers execute on their selected provider and model when the host guarantees
@@ -558,24 +615,6 @@ export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunne
     else waiter.resolve(outcome.text);
   }
 
-  async function onEvent(event: ThreadLifecycleEvent): Promise<void> {
-    const waiter = waiters.get(event.threadId);
-    if (!waiter) return;
-    if (event.name === 'thread.failed') {
-      const error =
-        event.error instanceof Error
-          ? event.error
-          : new Error(rawErrorText(event.error).trim() || 'Provider thread failed');
-      settle(event.threadId, { error });
-      return;
-    }
-    if (event.name !== 'thread.idle') return;
-    const output = await readThreadOutput(deps.threads, event.threadId, waiter.deadline - Date.now());
-    if (waiters.get(event.threadId) !== waiter) return;
-    const text = output.trim() ? output : (event.lastAssistantText ?? '');
-    if (text.trim()) settle(event.threadId, { text });
-  }
-
   async function run(args: ThreadLlmRunArgs): Promise<string> {
     if (disposed) throw new Error('Draft Studio plugin disposed');
     const projectId = await resolveTargetProjectId(deps.listProjects);
@@ -584,38 +623,13 @@ export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunne
 
     const timeoutMs = Math.max(1, args.timeoutMs);
     const deadline = Date.now() + timeoutMs;
-    const model = args.model?.trim() || undefined;
-    const threadId = await spawnWithTimeout(
-      deps.threads,
-      cleanupTracker,
-      {
-        projectId,
-        prompt: buildThreadPrompt(args.systemPrompt, args.userMessage),
-        providerId: args.providerId,
-        ...(model ? { model } : {}),
-        ...(defaults.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
-        permissionMode: defaults.permissionMode,
-        title: 'Draft Studio refinement',
-        visibility: 'hidden',
-        environment: { kind: 'unmanaged' }
-      },
-      timeoutMs
-    );
+    const threadId = await spawnWithTimeout(deps.threads, cleanupTracker, buildSpawnArgs(projectId, args, defaults), timeoutMs);
 
     if (disposed) {
       await cleanupTracker.cleanup(threadId, true);
       throw new Error('Draft Studio plugin disposed');
     }
-    return awaitThreadTurn({
-      threads: deps.threads,
-      waiters,
-      cleanupTracker,
-      threadId,
-      pollMs,
-      timeoutMs,
-      deadline,
-      settle
-    });
+    return awaitThreadTurn({ threads: deps.threads, waiters, cleanupTracker, threadId, pollMs, timeoutMs, deadline, settle });
   }
 
   async function dispose(): Promise<void> {
@@ -626,7 +640,7 @@ export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunne
     await cleanupTracker.retryAll();
   }
 
-  return { run, onEvent, dispose };
+  return { run, onEvent: (event) => handleThreadLifecycleEvent(event, deps.threads, waiters, settle), dispose };
 }
 
 /**

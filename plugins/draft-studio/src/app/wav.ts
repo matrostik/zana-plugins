@@ -5,6 +5,8 @@ import { blobToBase64, RecordingError, type RecordedAudio } from './recorder.ts'
 export const WHISPER_SAMPLE_RATE = 16_000;
 const WAV_HEADER_BYTES = 44;
 const BYTES_PER_SAMPLE = 2;
+/** Polyphase fractional-delay resolution for non-integer downsampling ratios (e.g. 44.1 kHz → 16 kHz). */
+const POLYPHASE_STEPS = 256;
 
 export const CONVERSION_FAILED_MESSAGE = "This recording couldn't be prepared for Local Whisper. Try again.";
 
@@ -44,9 +46,72 @@ export function downmixToMono(channels: Float32Array[]): Float32Array {
   return mono;
 }
 
+/** Precomputes normalized Hann-windowed sinc filter kernels per fractional phase. */
+function buildPolyphaseKernels(ratio: number, radius: number, phaseSteps: number): Float32Array {
+  const tapCount = 2 * radius + 2;
+  const phaseCount = phaseSteps === 0 ? 1 : phaseSteps + 1;
+  const kernels = new Float32Array(phaseCount * tapCount);
+  const twoPiCutoff = (2 * Math.PI * 0.45) / ratio;
+  const windowScale = Math.PI / (radius + 1);
+
+  for (let p = 0; p < phaseCount; p += 1) {
+    const frac = phaseSteps === 0 ? 0 : p / phaseSteps;
+    const offset = p * tapCount;
+    let weightSum = 0;
+    for (let t = 0; t < tapCount; t += 1) {
+      const dx = t - radius - frac;
+      const angle = twoPiCutoff * dx;
+      const sinc = angle === 0 ? 1 : Math.sin(angle) / angle;
+      const hann = 0.5 * (1 + Math.cos(windowScale * dx));
+      const weight = sinc * hann;
+      kernels[offset + t] = weight;
+      weightSum += weight;
+    }
+    if (weightSum !== 0) {
+      for (let t = 0; t < tapCount; t += 1) kernels[offset + t] /= weightSum;
+    }
+  }
+  return kernels;
+}
+
+function downsampleHannSinc(samples: Float32Array, ratio: number, outputLength: number): Float32Array {
+  const output = new Float32Array(outputLength);
+  const last = samples.length - 1;
+  const radius = Math.max(4, Math.ceil(3 * ratio));
+  const tapCount = 2 * radius + 2;
+  const phaseSteps = Number.isInteger(ratio) ? 0 : POLYPHASE_STEPS;
+  const kernels = buildPolyphaseKernels(ratio, radius, phaseSteps);
+
+  for (let i = 0; i < outputLength; i += 1) {
+    const center = i * ratio;
+    const base = Math.floor(center);
+    const phase = phaseSteps === 0 ? 0 : Math.round((center - base) * phaseSteps);
+    const offset = phase * tapCount;
+    const firstIndex = base - radius;
+
+    if (firstIndex >= 0 && firstIndex + tapCount - 1 <= last) {
+      let sum = 0;
+      for (let t = 0; t < tapCount; t += 1) sum += samples[firstIndex + t] * kernels[offset + t];
+      output[i] = sum;
+    } else {
+      const tStart = Math.max(0, -firstIndex);
+      const tEnd = Math.min(tapCount - 1, last - firstIndex);
+      let sum = 0;
+      let weightSum = 0;
+      for (let t = tStart; t <= tEnd; t += 1) {
+        const weight = kernels[offset + t];
+        sum += samples[firstIndex + t] * weight;
+        weightSum += weight;
+      }
+      output[i] = weightSum !== 0 ? sum / weightSum : 0;
+    }
+  }
+  return output;
+}
+
 /**
  * Pure-JS resampler fallback when OfflineAudioContext cannot render at `toRate`.
- * Applies a Hann-windowed sinc anti-aliasing low-pass filter when downsampling so energy
+ * Applies a precomputed polyphase Hann-windowed sinc low-pass filter when downsampling so energy
  * above `toRate / 2` does not fold into the speech band; uses linear interpolation when upsampling.
  */
 export function resampleFallback(samples: Float32Array, fromRate: number, toRate: number): Float32Array {
@@ -56,34 +121,10 @@ export function resampleFallback(samples: Float32Array, fromRate: number, toRate
   if (fromRate === toRate || samples.length === 0) return samples;
   const ratio = fromRate / toRate;
   const outputLength = Math.max(1, Math.round(samples.length / ratio));
+  if (ratio > 1) return downsampleHannSinc(samples, ratio, outputLength);
+
   const output = new Float32Array(outputLength);
   const last = samples.length - 1;
-
-  if (ratio > 1) {
-    const cutoff = 0.45 / ratio;
-    const radius = Math.max(4, Math.ceil(3 * ratio));
-    const twoPiCutoff = 2 * Math.PI * cutoff;
-    const windowScale = Math.PI / (radius + 1);
-    for (let i = 0; i < outputLength; i += 1) {
-      const center = i * ratio;
-      const start = Math.max(0, Math.floor(center) - radius);
-      const end = Math.min(last, Math.ceil(center) + radius);
-      let sum = 0;
-      let weightSum = 0;
-      for (let k = start; k <= end; k += 1) {
-        const dx = k - center;
-        const angle = twoPiCutoff * dx;
-        const sinc = angle === 0 ? 1 : Math.sin(angle) / angle;
-        const hann = 0.5 * (1 + Math.cos(windowScale * dx));
-        const weight = sinc * hann;
-        sum += samples[k] * weight;
-        weightSum += weight;
-      }
-      output[i] = weightSum !== 0 ? sum / weightSum : 0;
-    }
-    return output;
-  }
-
   for (let i = 0; i < outputLength; i += 1) {
     const position = i * ratio;
     const index = Math.min(Math.floor(position), last);

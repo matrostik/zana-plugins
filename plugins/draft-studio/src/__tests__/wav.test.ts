@@ -75,6 +75,22 @@ describe('resampleFallback & resampleMono', () => {
     }
   });
 
+  it('downsamples non-integer 44.1 kHz to 16 kHz via polyphase kernels while preserving DC and attenuating Nyquist', () => {
+    const constant = new Float32Array(441).fill(0.25);
+    const downConstant = resampleFallback(constant, 44100, 16000);
+    expect(downConstant.length).toBe(160);
+    for (const sample of downConstant) {
+      expect(sample).toBeCloseTo(0.25, 4);
+    }
+
+    const nyquistTone = Float32Array.from({ length: 441 }, (_, i) => (i % 2 === 0 ? 1 : -1));
+    const filtered = resampleFallback(nyquistTone, 44100, 16000);
+    expect(filtered.length).toBe(160);
+    for (let i = 6; i < filtered.length - 6; i += 1) {
+      expect(Math.abs(filtered[i])).toBeLessThan(0.05);
+    }
+  });
+
   it('upsamples 8 kHz to 16 kHz with linear interpolation', () => {
     const out = resampleFallback(Float32Array.from([0, 1]), 8000, 16000);
     expect(out.length).toBe(4);

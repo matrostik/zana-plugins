@@ -67,13 +67,24 @@ export async function findUsableRuntime(root: string, artifact: RuntimeArtifact)
   return null;
 }
 
-/** Removes superseded legacy runtime folders for `artifact` once its replacement is installed. */
-export async function cleanupLegacyRuntimes(root: string, artifact: RuntimeArtifact): Promise<void> {
+/**
+ * Removes superseded legacy runtime folders for `artifact` once its replacement is committed
+ * and any running legacy server process has been stopped.
+ */
+export async function cleanupLegacyRuntimes(
+  root: string,
+  artifact: RuntimeArtifact,
+  onError?: (error: unknown) => void
+): Promise<void> {
   const currentDir = runtimeDirectory(root, artifact);
   for (const legacy of legacyRuntimeArtifactsFor(artifact)) {
     const legacyDir = runtimeDirectory(root, legacy);
     if (legacyDir === currentDir) continue;
-    await rm(legacyDir, { recursive: true, force: true }).catch(() => undefined);
+    try {
+      await rm(legacyDir, { recursive: true, force: true });
+    } catch (error) {
+      onError?.(error);
+    }
   }
 }
 
@@ -105,7 +116,6 @@ export async function installRuntime(options: RuntimeInstallOptions): Promise<st
     if (artifact.platform !== 'win32') await chmod(executable, 0o755);
     const marker = { version: artifact.version, accelerator: artifact.accelerator, sha256: artifact.sha256, installedAt: new Date().toISOString() };
     await writeFile(join(directory, INSTALL_MARKER), JSON.stringify(marker, null, 2));
-    await cleanupLegacyRuntimes(root, artifact);
     return executable;
   } finally {
     await rm(archivePath, { force: true }).catch(() => undefined);

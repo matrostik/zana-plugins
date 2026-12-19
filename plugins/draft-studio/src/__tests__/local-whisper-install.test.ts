@@ -5,7 +5,14 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LEGACY_RUNTIME_ARTIFACTS, selectRuntimeArtifact, type RuntimeArtifact } from '../server/localWhisper/artifacts.ts';
 import { assertSafeEntries, extractArchive, runCommand, systemTar } from '../server/localWhisper/extract.ts';
-import { findUsableRuntime, installedRuntime, installRuntime, runtimeDirectory, serverExecutable } from '../server/localWhisper/install.ts';
+import {
+  cleanupLegacyRuntimes,
+  findUsableRuntime,
+  installedRuntime,
+  installRuntime,
+  runtimeDirectory,
+  serverExecutable
+} from '../server/localWhisper/install.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
 const HOST_PLATFORM: RuntimeArtifact['platform'] = IS_WINDOWS ? 'win32' : 'linux';
@@ -158,7 +165,7 @@ describe('installRuntime', () => {
     expect(runtimeDirectory(root(), vulkan)).toMatch(/0\.0\.12-(win32|linux)-x64-vulkan$/);
   });
 
-  it('reuses a verified legacy Windows x64 v1.9.5 runtime and cleans it up once replaced', async () => {
+  it('reuses a verified legacy Windows x64 v1.9.5 runtime, keeps it during install, and removes it on explicit cleanup', async () => {
     const legacy = LEGACY_RUNTIME_ARTIFACTS[0];
     const currentSelection = selectRuntimeArtifact({ platform: 'win32', arch: 'x64' });
     expect(currentSelection.ok).toBe(true);
@@ -175,7 +182,23 @@ describe('installRuntime', () => {
     const { artifact: replacement, fetchSpy } = await fixtureArtifact({ [`pkg/${SERVER_NAME}`]: 'new-server' }, { platform: 'win32', arch: 'x64', accelerator: 'cpu' });
     const newExe = await installRuntime({ artifact: replacement, root: root(), fetch: fetchSpy, ...freeSpace });
     expect(await findUsableRuntime(root(), replacement)).toEqual({ executable: newExe, artifact: replacement, legacy: false });
+    // installRuntime itself leaves the legacy folder untouched so callers can stop any running legacy process first.
+    expect((await stat(runtimeDirectory(root(), legacy))).isDirectory()).toBe(true);
+
+    const onError = vi.fn();
+    await cleanupLegacyRuntimes(root(), replacement, onError);
+    expect(onError).not.toHaveBeenCalled();
     await expect(stat(runtimeDirectory(root(), legacy))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('reports cleanupLegacyRuntimes errors to onError instead of silently swallowing them', async () => {
+    const currentSelection = selectRuntimeArtifact({ platform: 'win32', arch: 'x64' });
+    expect(currentSelection.ok).toBe(true);
+    if (!currentSelection.ok) return;
+
+    const onError = vi.fn();
+    await cleanupLegacyRuntimes(`${root()}\0invalid`, currentSelection.artifact, onError);
+    expect(onError).toHaveBeenCalledTimes(1);
   });
 
   it('reinstalls when the pinned hash changes', async () => {

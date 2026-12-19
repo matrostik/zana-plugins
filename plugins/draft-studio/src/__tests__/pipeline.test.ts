@@ -767,7 +767,6 @@ describe('runRephrase', () => {
   });
 
   it('does not reuse the saved provider model when request overrides llmProvider without llmModel', async () => {
-    const refine = vi.fn(async () => 'Refined with default model.');
     const threadRunner = {
       run: vi.fn(async () => 'Refined with default model.'),
       onEvent: vi.fn(async () => undefined),
@@ -778,7 +777,6 @@ describe('runRephrase', () => {
       settings({ llmProvider: 'openai', llmModel: 'gpt-5.4-nano' }),
       { fetch: vi.fn(), log: logger(), threadRunner }
     );
-    expect(refine).not.toHaveBeenCalled();
     expect(threadRunner.run).toHaveBeenCalledWith(
       expect.objectContaining({ providerId: 'codex', model: undefined })
     );

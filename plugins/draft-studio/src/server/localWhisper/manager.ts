@@ -12,7 +12,7 @@ import {
   type RuntimeArtifact
 } from './artifacts.ts';
 import type { DownloadProgress } from './download.ts';
-import { findUsableRuntime, installRuntime } from './install.ts';
+import { cleanupLegacyRuntimes, findUsableRuntime, installRuntime } from './install.ts';
 import { cleanupInterruptedDownloads, installModel, listInstalledModels, modelPath, removeModel } from './models.ts';
 import { WhisperServerProcess } from './process.ts';
 import type { LocalWhisperModelView, LocalWhisperStateView } from '../../shared/protocol.ts';
@@ -126,39 +126,29 @@ export class LocalWhisperManager implements LocalWhisperEndpoint {
   /** Starts the runtime download in the background (also allows upgrading a legacy runtime). */
   installRuntime(): LocalWhisperState {
     const artifact = this.requireArtifact();
-    if ((this.executable && !this.isUsingLegacyRuntime()) || this.runtimeDownload || this.runtimeInstallPromise) {
+    if (
+      (this.executable && !this.isUsingLegacyRuntime()) ||
+      this.runtimeDownload ||
+      this.runtimeInstallPromise ||
+      this.switchingPromise
+    ) {
       return this.getState();
     }
     const replacingLegacy = this.isUsingLegacyRuntime();
-    const download = this.beginDownload();
-    this.runtimeDownload = download;
-    const runPromise = installRuntime({
-      artifact,
-      root: this.deps.root,
-      fetch: this.deps.fetch,
-      signal: download.controller.signal,
-      onProgress: track(download)
-    })
-      .then(async (executable) => {
-        if (download.controller.signal.aborted) return;
-        if (this.artifact?.sha256 !== artifact.sha256) return;
-        if (replacingLegacy) {
-          await this.queue.run(async () => {
-            if (download.controller.signal.aborted || this.artifact?.sha256 !== artifact.sha256) return;
-            await this.commitArtifactSwitch(artifact, artifact, executable, false);
-          });
-        } else {
-          this.executable = executable;
-          this.installedArtifact = artifact;
-        }
-      })
-      .catch((error) => this.recordFailure('install-runtime', error))
-      .finally(() => {
-        if (this.runtimeDownload === download) this.runtimeDownload = null;
-        if (this.runtimeInstallPromise === runPromise) this.runtimeInstallPromise = null;
-      });
-    this.runtimeInstallPromise = runPromise;
-    return this.getState();
+    return this.startRuntimeDownload(artifact, async (executable, signal) => {
+      if (this.artifact?.sha256 !== artifact.sha256) return;
+      if (replacingLegacy) {
+        await this.queue.runMaintenance(async () => {
+          if (signal.aborted || this.artifact?.sha256 !== artifact.sha256) return;
+          await this.commitArtifactSwitch(artifact, artifact, executable, false);
+          await cleanupLegacyRuntimes(this.deps.root, artifact, (error) => this.logFailure('cleanup-legacy', error));
+        });
+      } else {
+        this.executable = executable;
+        this.installedArtifact = artifact;
+        await cleanupLegacyRuntimes(this.deps.root, artifact, (error) => this.logFailure('cleanup-legacy', error));
+      }
+    });
   }
 
   cancelRuntimeInstall(): LocalWhisperState {
@@ -333,11 +323,15 @@ export class LocalWhisperManager implements LocalWhisperEndpoint {
     return promise;
   }
 
-  private installAcceleratorRuntime(next: RuntimeArtifact): LocalWhisperState {
+  private startRuntimeDownload(
+    targetArtifact: RuntimeArtifact,
+    onInstalled: (executable: string, signal: AbortSignal) => Promise<void>
+  ): LocalWhisperState {
+    if (this.runtimeDownload || this.runtimeInstallPromise) return this.getState();
     const download = this.beginDownload();
     this.runtimeDownload = download;
     const runPromise = installRuntime({
-      artifact: next,
+      artifact: targetArtifact,
       root: this.deps.root,
       fetch: this.deps.fetch,
       signal: download.controller.signal,
@@ -345,10 +339,7 @@ export class LocalWhisperManager implements LocalWhisperEndpoint {
     })
       .then(async (executable) => {
         if (download.controller.signal.aborted) return;
-        await this.queue.run(async () => {
-          if (download.controller.signal.aborted) return;
-          await this.commitArtifactSwitch(next, next, executable, true);
-        });
+        await onInstalled(executable, download.controller.signal);
       })
       .catch((error) => this.recordFailure('install-runtime', error))
       .finally(() => {
@@ -357,6 +348,16 @@ export class LocalWhisperManager implements LocalWhisperEndpoint {
       });
     this.runtimeInstallPromise = runPromise;
     return this.getState();
+  }
+
+  private installAcceleratorRuntime(next: RuntimeArtifact): LocalWhisperState {
+    return this.startRuntimeDownload(next, async (executable, signal) => {
+      await this.queue.runMaintenance(async () => {
+        if (signal.aborted) return;
+        await this.commitArtifactSwitch(next, next, executable, true);
+        await cleanupLegacyRuntimes(this.deps.root, next, (error) => this.logFailure('cleanup-legacy', error));
+      });
+    });
   }
 
   private async commitArtifactSwitch(

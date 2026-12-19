@@ -5,7 +5,9 @@ import { runDictation } from '../server/pipeline.ts';
 import { normalizeSettings } from '../server/settings.ts';
 import {
   LocalWhisperSttProvider,
+  LONG_AUDIO_PROMPT_MAX_CONTEXT,
   LONG_AUDIO_WAV_BYTES,
+  stripPromptEcho,
   TranscriptionQueue,
   type LocalWhisperEndpoint
 } from '../server/stt/localWhisper.ts';
@@ -18,6 +20,26 @@ function endpoint(overrides: Partial<LocalWhisperEndpoint> = {}): LocalWhisperEn
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('stripPromptEcho', () => {
+  it('returns empty string when transcript is a verbatim or punctuation-only echo of the prompt', () => {
+    expect(stripPromptEcho('Zana, Draft Studio.', 'Zana, Draft Studio')).toBe('');
+    expect(stripPromptEcho('  zana, draft studio!  ', 'Zana, Draft Studio')).toBe('');
+    expect(stripPromptEcho('Zana.', 'Zana')).toBe('');
+  });
+
+  it('strips an echoed multi-term dictionary prompt prefix while keeping genuine speech', () => {
+    expect(stripPromptEcho('Zana, Draft Studio. Hello world', 'Zana, Draft Studio')).toBe('Hello world');
+    expect(stripPromptEcho('Zana, Draft Studio, please ship this today.', 'Zana, Draft Studio')).toBe('please ship this today.');
+  });
+
+  it('preserves genuine speech that begins with a dictionary term', () => {
+    expect(stripPromptEcho('Zana is working great today.', 'Zana, Draft Studio')).toBe('Zana is working great today.');
+    expect(stripPromptEcho('Zana is working great today.', 'Zana')).toBe('Zana is working great today.');
+    expect(stripPromptEcho('Hello world.', undefined)).toBe('Hello world.');
+    expect(stripPromptEcho('   ', 'Zana')).toBe('');
+  });
+});
 
 describe('LocalWhisperSttProvider', () => {
   it('posts WAV with anti-hallucination parameters and returns the trimmed text', async () => {
@@ -44,12 +66,19 @@ describe('LocalWhisperSttProvider', () => {
     expect((form.get('file') as File).name).toBe('audio.wav');
   });
 
-  it('sets max_context=0 for long recordings to avoid repetition loops', async () => {
+  it('sets max_context=0 for long recordings without a prompt, and bounded positive context when a prompt is present', async () => {
     const fetchImpl = vi.fn(async () => json({ text: 'Long clip.' }));
     const longWav: AudioInput = { ...WAV, buffer: Buffer.alloc(LONG_AUDIO_WAV_BYTES + 1024) };
-    await new LocalWhisperSttProvider(endpoint(), fetchImpl).transcribe(longWav, 'auto');
-    const form = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
-    expect(form.get('max_context')).toBe('0');
+    const provider = new LocalWhisperSttProvider(endpoint(), fetchImpl);
+
+    await provider.transcribe(longWav, 'auto');
+    const withoutPromptForm = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+    expect(withoutPromptForm.get('max_context')).toBe('0');
+
+    await provider.transcribe(longWav, 'auto', { prompt: 'Zana, Draft Studio' });
+    const withPromptForm = (fetchImpl.mock.calls[1] as unknown as [string, RequestInit])[1].body as FormData;
+    expect(withPromptForm.get('max_context')).toBe(String(LONG_AUDIO_PROMPT_MAX_CONTEXT));
+    expect(withPromptForm.get('prompt')).toBe('Zana, Draft Studio');
   });
 
   it('asks the runtime to detect the language when set to auto', async () => {
@@ -150,6 +179,44 @@ describe('TranscriptionQueue', () => {
     await expect(queue.run(async () => 'ok')).resolves.toBe('ok');
   });
 
+  it('runs maintenance tasks behind queued transcriptions even when the queue is full', async () => {
+    const queue = new TranscriptionQueue(2);
+    const events: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
+    let releaseMaint!: () => void;
+    const maintGate = new Promise<void>((resolve) => (releaseMaint = resolve));
+
+    const first = queue.run(async () => {
+      events.push('t1:start');
+      await firstGate;
+      events.push('t1:end');
+    });
+    const second = queue.run(async () => {
+      events.push('t2');
+    });
+    expect(queue.size).toBe(2);
+
+    // Queue is at maxPending, but runMaintenance must not reject and must serialize between t2 and t3.
+    const maintenance = queue.runMaintenance(async () => {
+      events.push('maint:start');
+      await maintGate;
+      events.push('maint:end');
+      return 'swapped';
+    });
+    releaseFirst();
+    await Promise.all([first, second]);
+    const third = queue.run(async () => {
+      events.push('t3');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(events).toEqual(['t1:start', 't1:end', 't2', 'maint:start']);
+    releaseMaint();
+    await expect(maintenance).resolves.toBe('swapped');
+    await third;
+    expect(events).toEqual(['t1:start', 't1:end', 't2', 'maint:start', 'maint:end', 't3']);
+  });
+
   it('keeps going after a task fails', async () => {
     const queue = new TranscriptionQueue(3);
     const failing = queue.run(async () => {
@@ -185,6 +252,11 @@ describe('runDictation with Local Whisper', () => {
 
   it('treats the runtime silence token as no speech, not as text', async () => {
     const fetchImpl = vi.fn(async () => json({ text: ' [BLANK_AUDIO]\n' }));
+    await expect(runDictation(WAV, settings, { fetch: fetchImpl, log, localWhisper: endpoint() })).resolves.toEqual({ ok: true, status: 'no-speech' });
+  });
+
+  it('treats a verbatim dictionary prompt echo as no speech instead of inserting dictionary words', async () => {
+    const fetchImpl = vi.fn(async () => json({ text: 'Zana, OpenWhispr.' }));
     await expect(runDictation(WAV, settings, { fetch: fetchImpl, log, localWhisper: endpoint() })).resolves.toEqual({ ok: true, status: 'no-speech' });
   });
 

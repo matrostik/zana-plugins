@@ -26,7 +26,9 @@ export function acceleratorLabel(accelerator: LocalWhisperAccelerator | undefine
 
 function describeAccelerators(availableAccelerators: LocalWhisperAccelerator[]): string {
   const gpu = availableAccelerators.find((acc) => acc !== 'cpu');
-  if (gpu === 'vulkan') return 'Use Vulkan GPU acceleration when supported, with automatic CPU fallback.';
+  if (gpu === 'vulkan') {
+    return 'Use Vulkan GPU acceleration when supported. Falls back to CPU automatically when CPU is installed, or switch to CPU anytime.';
+  }
   if (gpu === 'metal') return 'Use Apple Metal GPU acceleration when supported, or switch to CPU.';
   return 'Choose which hardware backend Local Whisper uses for transcription.';
 }
