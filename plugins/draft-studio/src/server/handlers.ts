@@ -540,9 +540,16 @@ function getOrLaunchHostProviderList(
   if (state.pendingListFetch && state.pendingListFetch.generation === fetchGeneration) {
     return state.pendingListFetch.promise;
   }
-  const promise = listActiveHostProviders(state.deps, state.timeoutMs).finally(() => {
-    if (state.pendingListFetch?.promise === promise) state.pendingListFetch = null;
-  });
+  const promise = listActiveHostProviders(state.deps, state.timeoutMs)
+    .then((uniqueProviders) => {
+      if (fetchGeneration === state.generation && uniqueProviders !== null) {
+        applyActiveHostProviders(state, uniqueProviders);
+      }
+      return uniqueProviders;
+    })
+    .finally(() => {
+      if (state.pendingListFetch?.promise === promise) state.pendingListFetch = null;
+    });
   state.pendingListFetch = { generation: fetchGeneration, promise };
   return promise;
 }
@@ -629,7 +636,6 @@ async function discoverHostCatalog(
 ): Promise<void> {
   const uniqueProviders = await getOrLaunchHostProviderList(state, fetchGeneration);
   if (fetchGeneration !== state.generation || uniqueProviders === null) return;
-  applyActiveHostProviders(state, uniqueProviders);
   const waitPromises = scheduleHostProviderFetches(state, uniqueProviders, fetchGeneration, refresh, earlyReturnRef);
   await Promise.all(waitPromises);
 }
