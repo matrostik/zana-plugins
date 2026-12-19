@@ -1,6 +1,10 @@
 import { describeUnexpectedFailure } from './errors.ts';
 import type { HistoryStore, RecordHistoryInput } from './historyStore.ts';
-import type { PipelineLogger } from './pipeline.ts';
+import {
+  resolveRephraseTransform,
+  type PipelineLogger,
+  type ResolvedRephraseTransform
+} from './pipeline.ts';
 import { normalizeSettings, type DraftStudioSettings } from './settings.ts';
 import {
   ACTIVITY_SOURCES,
@@ -105,16 +109,20 @@ export function recordRefinementHistory(
   request: RephraseRequest,
   result: RephraseSuccess,
   settings: DraftStudioSettings,
-  deps: { historyStore?: HistoryStore | null; onHistoryChanged?: (event: HistoryChangeEvent) => void; log: PipelineLogger }
+  deps: { historyStore?: HistoryStore | null; onHistoryChanged?: (event: HistoryChangeEvent) => void; log: PipelineLogger },
+  resolvedTransform?: ResolvedRephraseTransform
 ): string | null {
   if (!settings.historyEnabled || !deps.historyStore) return null;
   try {
-    const targetLanguage = nullableString(request.targetLanguage);
-    const customPrompt = nullableString(request.customPrompt);
-    const tone = nullableString(request.tone) ?? settings.tone;
-    const presetId =
-      nullableString(request.presetId) ??
-      (targetLanguage ? 'translate' : tone === 'custom' ? 'custom' : null);
+    const resolved = resolvedTransform ?? (() => {
+      const plan = resolveRephraseTransform(request, settings);
+      return plan.ok ? plan.value : null;
+    })();
+    const presetId = resolved ? resolved.presetId : nullableString(request.presetId);
+    const tone = resolved ? resolved.tone : (nullableString(request.tone) ?? settings.tone);
+    const targetLanguage = resolved ? resolved.targetLanguage : nullableString(request.targetLanguage);
+    const promptStyle = resolved ? resolved.promptStyle : nullableString(request.promptStyle);
+    const customPrompt = resolved ? resolved.customPrompt : nullableString(request.customPrompt);
 
     const input: RecordHistoryInput = {
       kind: 'refinement',
@@ -128,6 +136,7 @@ export function recordRefinementHistory(
       presetId,
       tone,
       targetLanguage,
+      promptStyle,
       customPrompt,
       processingDurationMs: nullableDuration(result.durationMs)
     };

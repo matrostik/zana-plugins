@@ -40,6 +40,7 @@ export function registerLocalWhisperMethods(host: Host, manager: LocalWhisperMan
   handle(LOCAL_WHISPER_METHODS.state, (m) => m.getState());
   handle(LOCAL_WHISPER_METHODS.installRuntime, (m) => m.installRuntime());
   handle(LOCAL_WHISPER_METHODS.cancelRuntimeInstall, (m) => m.cancelRuntimeInstall());
+  handle(LOCAL_WHISPER_METHODS.setAccelerator, (m, args) => m.setAccelerator(args.accelerator));
   handle(LOCAL_WHISPER_METHODS.downloadModel, (m, args) => m.downloadModel(args.modelId));
   handle(LOCAL_WHISPER_METHODS.cancelModelDownload, (m, args) => m.cancelModelDownload(args.modelId));
   handle(LOCAL_WHISPER_METHODS.removeModel, (m, args) => m.removeModel(args.modelId));

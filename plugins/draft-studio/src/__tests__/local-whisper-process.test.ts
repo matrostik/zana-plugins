@@ -40,7 +40,8 @@ beforeEach(async () => {
     modelId: 'base',
     runDirectory,
     threads: 4,
-    requirements: ['Microsoft Visual C++ 2015–2022 Redistributable']
+    requirements: ['Microsoft Visual C++ 2015–2022 Redistributable'],
+    platform: 'win32'
   };
 });
 afterEach(async () => {
@@ -50,12 +51,13 @@ afterEach(async () => {
 type Responder = (attempt: number) => 'refused' | 'ours' | 'foreign' | 'notfound';
 
 /** Builds a manager whose fake server answers identity probes as `respond` dictates. */
-function harness(respond: Responder, opts: { ignoreTerm?: boolean; onSpawn?: (child: FakeChild) => void } = {}) {
+function harness(respond: Responder, opts: { ignoreTerm?: boolean; onSpawn?: (child: FakeChild, spawnIndex: number) => void } = {}) {
   const children: FakeChild[] = [];
   const spawn = vi.fn(() => {
     const child = new FakeChild(opts.ignoreTerm);
+    const index = children.length;
     children.push(child);
-    opts.onSpawn?.(child);
+    opts.onSpawn?.(child, index);
     return child as unknown as ChildProcess;
   });
   let attempt = 0;
@@ -84,9 +86,17 @@ describe('WhisperServerProcess.start', () => {
 
     const [command, args, spawnOptions] = spawn.mock.calls[0] as unknown as [string, string[], Record<string, unknown>];
     expect(command).toBe(options.executable);
-    expect(args).toEqual(['--host', '127.0.0.1', '--port', '40001', '-m', options.modelPath, '-t', '4', '-l', 'auto', '--public', runDirectory]);
+    expect(args).toEqual(['--host', '127.0.0.1', '--port', '40001', '-m', options.modelPath, '-t', '4', '-l', 'auto', '--max-len', '4096', '--public', runDirectory]);
     expect(spawnOptions).toMatchObject({ windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    expect((spawnOptions.env as Record<string, string>).GGML_NO_BACKTRACE).toBe('1');
     expect(await readFile(join(runDirectory, 'ds-identity.txt'), 'utf8')).toMatch(/^[0-9a-f]{32}$/);
+  });
+
+  it('does not force GGML_NO_BACKTRACE on macOS', async () => {
+    const { manager, spawn } = harness(() => 'ours');
+    await manager.start({ ...options, platform: 'darwin' });
+    const spawnOptions = (spawn.mock.calls[0] as unknown as [string, string[], { env?: Record<string, string> }])[2];
+    expect(spawnOptions.env?.GGML_NO_BACKTRACE).toBeUndefined();
   });
 
   it('retries on a new port when another server answers, and stops the first child', async () => {
@@ -105,25 +115,92 @@ describe('WhisperServerProcess.start', () => {
     expect(manager.status).toEqual({ state: 'stopped' });
   });
 
-  it('reports a model that fails to load', async () => {
+  it('reports a model that fails to load even when Vulkan printed its normal startup banner', async () => {
     const { manager } = harness(() => 'refused', {
       onSpawn: (child) =>
         setTimeout(() => {
-          child.stderr.write('whisper_model_load: invalid model data (bad magic)\nerror: failed to initialize whisper context\n');
+          child.stderr.write('ggml_vulkan: Found 1 Vulkan devices:\nwhisper_model_load: invalid model data (bad magic)\nerror: failed to initialize whisper context\n');
           child.exit(3);
         }, 5)
     });
     const error = await manager.start(options).catch((e) => e);
-    expect(error).toMatchObject({ code: 'LOCAL_RUNTIME_FAILED', userMessage: expect.stringContaining('download it again') });
+    expect(error).toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      userMessage: expect.stringContaining('download it again'),
+      detail: expect.stringContaining('kind=model')
+    });
     expect(error.detail).not.toContain('bad magic');
     expect(manager.status).toEqual({ state: 'stopped' });
+  });
+
+  it('still classifies generic context init failure as model when no GPU or DLL error occurred', async () => {
+    const { manager } = harness(() => 'refused', {
+      onSpawn: (child) =>
+        setTimeout(() => {
+          child.stderr.write('error: failed to initialize whisper context\n');
+          child.exit(3);
+        }, 5)
+    });
+    await expect(manager.start(options)).rejects.toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      detail: expect.stringContaining('kind=model')
+    });
+  });
+
+  it('retries on a port bind conflict even after normal Vulkan banner output', async () => {
+    let secondSpawned = false;
+    const { manager, findPort } = harness(
+      () => (secondSpawned ? 'ours' : 'refused'),
+      {
+        onSpawn: (child, index) => {
+          if (index === 0) {
+            setTimeout(() => {
+              child.stderr.write('ggml_vulkan: Found 1 Vulkan devices:\nerror: bind failed: address already in use\n');
+              child.exit(1);
+            }, 5);
+          } else {
+            secondSpawned = true;
+          }
+        }
+      }
+    );
+    await expect(manager.start(options)).resolves.toBe('http://127.0.0.1:40002');
+    expect(findPort).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not mistake Vulkan bind errors or context init failures for port or model errors', async () => {
+    const vkBind = harness(() => 'refused', {
+      onSpawn: (child) =>
+        setTimeout(() => {
+          child.stderr.write('vkBindBufferMemory failed\nerror: failed to initialize whisper context\n');
+          child.exit(1);
+        }, 5)
+    });
+    await expect(vkBind.manager.start(options)).rejects.toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      detail: expect.stringContaining('kind=gpu')
+    });
+    expect(vkBind.spawn).toHaveBeenCalledTimes(1);
+
+    const missingVulkan = harness(() => 'refused', {
+      onSpawn: (child) =>
+        setTimeout(() => {
+          child.stderr.write('failed to load vulkan-1.dll\nerror: failed to initialize whisper context\n');
+          child.exit(1);
+        }, 5)
+    });
+    await expect(missingVulkan.manager.start(options)).rejects.toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      detail: expect.stringContaining('kind=missing-dependency')
+    });
   });
 
   it.each([
     ['a Windows missing-DLL exit code', 3221225781, ''],
     ['a signed Windows missing-DLL exit code', -1073741515, ''],
     ['a glibc error', 1, "./whisper-server: version `GLIBCXX_3.4.30' not found"],
-    ['a missing libgomp', 127, 'error while loading shared libraries: libgomp.so.1: cannot open shared object file']
+    ['a missing libgomp', 127, 'error while loading shared libraries: libgomp.so.1: cannot open shared object file'],
+    ['a macOS dyld error', 134, 'dyld[123]: Library not loaded: @rpath/libfoo.dylib']
   ])('names the system requirements for %s', async (_label, code, line) => {
     const { manager } = harness(() => 'refused', {
       onSpawn: (child) => setTimeout(() => (child.stderr.write(`${line}\n`), child.exit(code)), 5)
@@ -132,6 +209,43 @@ describe('WhisperServerProcess.start', () => {
       code: 'LOCAL_RUNTIME_FAILED',
       userMessage: expect.stringContaining('Visual C++'),
       detail: expect.stringContaining('missing-dependency')
+    });
+  });
+
+  it('classifies explicit GPU initialization failures distinctly even alongside generic context init errors', async () => {
+    const { manager } = harness(() => 'refused', {
+      onSpawn: (child) =>
+        setTimeout(() => {
+          child.stderr.write('ggml_vulkan: no Vulkan devices found\nerror: failed to initialize whisper context\n');
+          child.exit(1);
+        }, 5)
+    });
+    await expect(manager.start(options)).rejects.toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      userMessage: expect.stringContaining('GPU acceleration'),
+      detail: expect.stringContaining('kind=gpu')
+    });
+  });
+
+  it('keeps SIGKILL messages platform-appropriate for non-macOS and macOS', async () => {
+    const linuxHarness = harness(() => 'refused', {
+      onSpawn: (child) => setTimeout(() => child.exit(null, 'SIGKILL'), 5)
+    });
+    const linuxError = await linuxHarness.manager.start({ ...options, platform: 'linux' }).catch((e) => e);
+    expect(linuxError).toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      userMessage: expect.stringContaining('terminated by the operating system'),
+      detail: expect.stringContaining('kind=killed')
+    });
+    expect(linuxError.userMessage).not.toContain('macOS');
+
+    const macHarness = harness(() => 'refused', {
+      onSpawn: (child) => setTimeout(() => child.exit(null, 'SIGKILL'), 5)
+    });
+    await expect(macHarness.manager.start({ ...options, platform: 'darwin' })).rejects.toMatchObject({
+      code: 'LOCAL_RUNTIME_FAILED',
+      userMessage: expect.stringContaining('macOS security settings'),
+      detail: expect.stringContaining('kind=killed')
     });
   });
 

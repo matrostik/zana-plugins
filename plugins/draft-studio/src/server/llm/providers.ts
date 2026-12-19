@@ -4,6 +4,7 @@ import { postJson, PROVIDER_TIMEOUT_MS, type FetchLike, type ProviderCall } from
 import { migrateModelName } from '../models.ts';
 import { API_KEY_LABELS, LLM_PROVIDER_KEYS, type DraftStudioSettings } from '../settings.ts';
 import type { LlmProviderId } from '../../shared/protocol.ts';
+import { ThreadLlmProvider, type ThreadLlmRunner } from './threadProvider.ts';
 
 export const OPENAI_CHAT_URL = 'https://api.openai.com/v1/chat/completions';
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
@@ -11,6 +12,8 @@ const ANTHROPIC_API_VERSION = '2023-06-01';
 
 /** Output cap for one refinement, applied to every provider. Dictation cleanup is short; this bounds cost on runaway output. */
 export const REFINE_MAX_OUTPUT_TOKENS = 1024;
+/** Higher visible-output cap for structured Studio transforms (AI prompt builder and technical specs). */
+export const STRUCTURED_REFINE_MAX_OUTPUT_TOKENS = 2048;
 /**
  * Reasoning models count hidden reasoning tokens against the output cap, so they get
  * extra headroom on top of the visible-output cap. Low reasoning effort keeps that spend small.
@@ -19,11 +22,17 @@ export const REASONING_TOKEN_HEADROOM = 3072;
 export const REFINE_REASONING_EFFORT = 'low';
 const REFINE_TEMPERATURE = 0.3;
 
+export interface LlmRefineOptions {
+  maxOutputTokens?: number;
+  timeoutMs?: number;
+  projectId?: string;
+}
+
 export interface LlmProvider {
   readonly id: Exclude<LlmProviderId, 'none'>;
   readonly model: string;
   /** Returns refined text for the given system prompt and user message. */
-  refine(systemPrompt: string, userMessage: string): Promise<string>;
+  refine(systemPrompt: string, userMessage: string, options?: LlmRefineOptions): Promise<string>;
 }
 
 /** OpenAI o-series reasoning models: "o" followed by a digit (o1, o3-mini, o4-mini, ...). */
@@ -42,14 +51,17 @@ export function isFixedTemperatureModel(model: string): boolean {
  * Temperature and token budget for an OpenAI cleanup request. Reasoning models get low
  * effort and extra headroom so hidden reasoning does not use up the visible-output budget.
  */
-export function openAiSamplingParams(model: string): Record<string, string | number> {
+export function openAiSamplingParams(
+  model: string,
+  maxOutputTokens: number = REFINE_MAX_OUTPUT_TOKENS
+): Record<string, string | number> {
   if (isFixedTemperatureModel(model)) {
     return {
       reasoning_effort: REFINE_REASONING_EFFORT,
-      max_completion_tokens: REFINE_MAX_OUTPUT_TOKENS + REASONING_TOKEN_HEADROOM
+      max_completion_tokens: maxOutputTokens + REASONING_TOKEN_HEADROOM
     };
   }
-  return { temperature: REFINE_TEMPERATURE, max_completion_tokens: REFINE_MAX_OUTPUT_TOKENS };
+  return { temperature: REFINE_TEMPERATURE, max_completion_tokens: maxOutputTokens };
 }
 
 interface OpenAiChatResponse {
@@ -89,13 +101,14 @@ export class AssistantLlmProvider implements LlmProvider {
     this.id = id;
   }
 
-  async refine(systemPrompt: string, userMessage: string): Promise<string> {
+  async refine(systemPrompt: string, userMessage: string, options?: LlmRefineOptions): Promise<string> {
     let response: { text: string };
     const label = this.id === 'assistant' ? ASSISTANT_LABEL : String(this.id);
+    const timeoutMs = options?.timeoutMs ?? this.timeoutMs;
     try {
       response = await withDeadline(
         (signal) => this.assistant.complete({ instructions: systemPrompt, prompt: userMessage, signal }),
-        this.timeoutMs
+        timeoutMs
       );
     } catch (err) {
       // Never surface err.message: it may quote credentials, transcript text, or host internals.
@@ -138,7 +151,9 @@ export class OpenAiLlmProvider implements LlmProvider {
     private readonly fetchImpl: FetchLike
   ) {}
 
-  async refine(systemPrompt: string, userMessage: string): Promise<string> {
+  async refine(systemPrompt: string, userMessage: string, options?: LlmRefineOptions): Promise<string> {
+    const maxOutputTokens = options?.maxOutputTokens ?? REFINE_MAX_OUTPUT_TOKENS;
+    const requestOptions = options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
     const data = await postJson<OpenAiChatResponse>(
       this.fetchImpl,
       OPENAI_CHAT_URL,
@@ -149,9 +164,10 @@ export class OpenAiLlmProvider implements LlmProvider {
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userMessage }
         ],
-        ...openAiSamplingParams(this.model)
+        ...openAiSamplingParams(this.model, maxOutputTokens)
       },
-      this.callInfo()
+      this.callInfo(),
+      requestOptions
     );
     const choice = data.choices?.[0];
     if (choice?.finish_reason === 'length') {
@@ -181,7 +197,9 @@ export class AnthropicLlmProvider implements LlmProvider {
     private readonly fetchImpl: FetchLike
   ) {}
 
-  async refine(systemPrompt: string, userMessage: string): Promise<string> {
+  async refine(systemPrompt: string, userMessage: string, options?: LlmRefineOptions): Promise<string> {
+    const maxOutputTokens = options?.maxOutputTokens ?? REFINE_MAX_OUTPUT_TOKENS;
+    const requestOptions = options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
     const data = await postJson<AnthropicMessageResponse>(
       this.fetchImpl,
       ANTHROPIC_MESSAGES_URL,
@@ -190,9 +208,10 @@ export class AnthropicLlmProvider implements LlmProvider {
         model: this.model,
         system: systemPrompt,
         messages: [{ role: 'user', content: userMessage }],
-        max_tokens: REFINE_MAX_OUTPUT_TOKENS
+        max_tokens: maxOutputTokens
       },
-      { label: 'Anthropic', code: 'LLM_FAILED', model: this.model }
+      { label: 'Anthropic', code: 'LLM_FAILED', model: this.model },
+      requestOptions
     );
     if (data.stop_reason === 'max_tokens') {
       throw new DraftStudioError('LLM_FAILED', 'Anthropic response reached the token limit. Raw transcript inserted.', {
@@ -220,7 +239,9 @@ export class GoogleLlmProvider implements LlmProvider {
     private readonly fetchImpl: FetchLike
   ) {}
 
-  async refine(systemPrompt: string, userMessage: string): Promise<string> {
+  async refine(systemPrompt: string, userMessage: string, options?: LlmRefineOptions): Promise<string> {
+    const maxOutputTokens = options?.maxOutputTokens ?? REFINE_MAX_OUTPUT_TOKENS;
+    const requestOptions = options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
     const data = await postJson<GeminiGenerateResponse>(
       this.fetchImpl,
       geminiGenerateContentUrl(this.model),
@@ -229,9 +250,10 @@ export class GoogleLlmProvider implements LlmProvider {
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: 'user', parts: [{ text: userMessage }] }],
         // Gemini thinking models count thoughts against maxOutputTokens, so reuse the reasoning headroom.
-        generationConfig: { maxOutputTokens: REFINE_MAX_OUTPUT_TOKENS + REASONING_TOKEN_HEADROOM }
+        generationConfig: { maxOutputTokens: maxOutputTokens + REASONING_TOKEN_HEADROOM }
       },
-      { label: 'Google Gemini', code: 'LLM_FAILED', model: this.model }
+      { label: 'Google Gemini', code: 'LLM_FAILED', model: this.model },
+      requestOptions
     );
     const candidate = data.candidates?.[0];
     const finishReason = candidate?.finishReason;
@@ -272,11 +294,14 @@ export function resolveLlmModel(settings: Pick<DraftStudioSettings, 'llmModel' |
 
 export interface LlmFactoryDeps {
   assistant?: AssistantApi;
+  threadRunner?: ThreadLlmRunner;
 }
 
 /**
  * Builds the cleanup provider for the configured engine. Returns null only when cleanup is off.
- * A selected provider that cannot be built throws, so the pipeline tells the user why cleanup was skipped.
+ * Direct API providers use their configured API key; Zana Assistant uses `sdk.assistant`;
+ * host-discovered Composer providers (e.g. Antigravity, Codex, Claude Code) run via hidden
+ * provider threads (`sdk.threads`) when available, falling back to `sdk.assistant` otherwise.
  */
 export function createLlmProvider(
   settings: DraftStudioSettings,
@@ -286,19 +311,27 @@ export function createLlmProvider(
 ): LlmProvider | null {
   if (settings.llmProvider === 'none') return null;
   if (settings.llmProvider === 'assistant') return createAssistantProvider(deps.assistant);
-  const direct = createDirectProvider(settings, resolvedModel ?? resolveLlmModel(settings), fetchImpl);
+  const effectiveModel = resolvedModel ?? resolveLlmModel(settings);
+  const direct = createDirectProvider(settings, effectiveModel, fetchImpl);
   if (direct) return direct;
+  if (deps.threadRunner) {
+    return new ThreadLlmProvider(
+      deps.threadRunner,
+      settings.llmProvider as Exclude<LlmProviderId, 'none'>,
+      effectiveModel || settings.llmModel || ''
+    );
+  }
   if (deps.assistant) {
     return new AssistantLlmProvider(
       deps.assistant,
       PROVIDER_TIMEOUT_MS,
-      resolvedModel ?? settings.llmModel ?? ASSISTANT_MODEL_LABEL,
+      effectiveModel || settings.llmModel || ASSISTANT_MODEL_LABEL,
       settings.llmProvider as Exclude<LlmProviderId, 'none'>
     );
   }
   throw new DraftStudioError(
     'LLM_FAILED',
-    `Cleanup provider \"${settings.llmProvider}\" is not supported. Choose another in Draft Studio settings.`
+    `Cleanup provider "${settings.llmProvider}" is not supported. Choose another in Draft Studio settings.`
   );
 }
 

@@ -1,4 +1,4 @@
-import type { ImproveToneId, ToneId } from '../../shared/protocol.ts';
+import type { ImproveToneId, PromptStyleId, ToneId } from '../../shared/protocol.ts';
 
 export interface PromptContext {
   tone: ToneId;
@@ -7,6 +7,8 @@ export interface PromptContext {
   instruction?: string;
   /** Target language label when translating text instead of preserving the original language. */
   targetLanguage?: string;
+  /** Style preset when transforming rough notes or dictation into a ready-to-use AI prompt. */
+  promptStyle?: PromptStyleId;
   dictionary: string[];
 }
 
@@ -17,6 +19,26 @@ const TONE_INSTRUCTIONS: Record<ImproveToneId, string> = {
   conversational: 'Write as if speaking naturally in a conversation. Keep it warm, clear, and direct.',
   formal: 'Use polished, professional language suitable for workplace communication. Avoid slang.',
   technical: 'Use precise, clear technical language suitable for software or engineering communication.'
+};
+
+const PROMPT_STYLE_GUIDANCE: Record<PromptStyleId, string> = {
+  general: `Style: General (adaptive Markdown)
+- Scale structure to complexity: for a simple or single-step request, write a tight, direct prompt (2–6 lines) with no decorative headings.
+- For multi-part or complex requests, organize with clean Markdown headings using ONLY the sections supported by the user's input (e.g. ## Goal, ## Context, ## Requirements, ## Output Format).
+- When the request is complex or underspecified, include a brief closing instruction telling the AI how to handle missing details (for example, ask clarifying questions or state assumptions before answering).`,
+  coding: `Style: Coding / Agent
+- Write an actionable engineering prompt suited for an AI coding agent or developer assistant.
+- Organize with clean Markdown headings using ONLY sections supported by the input (e.g. ## Goal, ## Context, ## Requirements & Constraints, ## Verification / Acceptance Criteria).
+- Keep exact file paths, symbol names, CLI commands, APIs, error messages, and stack details verbatim.
+- Include concise agentic guidance: inspect existing code and conventions before making changes, verify the result with relevant checks/tests, and ask for clarification if a critical requirement is genuinely ambiguous.`,
+  structured: `Style: Structured (XML tags)
+- Separate distinct components using consistent, descriptive XML tags, including ONLY tags supported by the user's input (such as <objective>, <context>, <instructions>, <constraints>, <output_format>, <examples>).
+- Place reference context or input placeholders cleanly inside dedicated tags (for example <context> or <input>) rather than mixing data with instructions.
+- Keep tags clean, concise, and free of empty boilerplate sections.`,
+  concise: `Style: Concise
+- Produce the shortest, clearest prompt that preserves every concrete requirement, constraint, and desired output format.
+- Omit headings, templates, and filler unless structure is genuinely needed to prevent ambiguity.
+- Optimize for modern reasoning models: state the target outcome, hard constraints, and expected format directly.`
 };
 
 const CUSTOM_LANGUAGE_CONSTRAINT =
@@ -32,9 +54,28 @@ function dictionarySection(terms: string[]): string {
   return `\n\nSpecial terms to always spell correctly:\n${terms.map((term) => `- ${term}`).join('\n')}`;
 }
 
+function buildPromptBuilderSystemPrompt(style: PromptStyleId, dict: string): string {
+  return `You are a prompt-writing assistant. Transform the user's rough notes or spoken dictation into a clear, effective, ready-to-use prompt for a modern AI model.
+
+${PROMPT_STYLE_GUIDANCE[style]}
+
+Core rules:
+- Lead with the concrete goal or deliverable so a capable reader with no prior context immediately understands what "done" looks like
+- Clean up spoken filler words (um, uh, like, you know), repetitions, false starts, and typos; resolve self-corrections by keeping only the user's final intent
+- Strict fidelity: never invent facts, requirements, audience, tech stack, metrics, or constraints the user did not state or clearly imply
+- Preserve exact technical terms, file paths, code identifiers, URLs, numbers, and examples verbatim
+- Frame requirements positively and specifically (say what to do rather than stacking long "don't" lists), and preserve the user's "why" when they give a reason for a constraint
+- Eliminate contradictions and vague hedging; specify the desired output format, tone, or length whenever the user mentions or implies one
+- Avoid outdated prompt clichés: do not add generic persona flattery ("You are a world-class expert..."), do not add "think step by step" boilerplate, and do not use ALL-CAPS shouting; include a role only when it concretely narrows domain perspective
+- If the user clearly refers to external material not included in the draft (such as code, a document, or an error log), insert a concise placeholder like [paste code here] instead of inventing content
+- Preserve the original language or languages exactly. Never translate the text.
+- Output ONLY the final prompt text, ready to copy and paste — with no preamble, explanation, commentary, or outer Markdown code fence${dict}`;
+}
+
 /**
  * System prompt for the cleanup and text-improvement step.
  * - Translation (`targetLanguage`) takes precedence over saved custom cleanup settings.
+ * - Prompt builder (`promptStyle`) turns raw notes/dictation into a ready-to-use AI prompt.
  * - Custom prompts (`tone === 'custom'`) apply the user's instructions directly.
  * - Preset transformations (`instruction`) apply the preset format + selected tone.
  * - Grammar-only (`tone === 'grammar'`) fixes strictly grammar, spelling, and punctuation without rephrasing.
@@ -53,6 +94,10 @@ Rules:
 - Preserve code blocks, inline code identifiers, URLs, Markdown formatting, and special terms from the dictionary
 - If parts or all of the text are already in ${trimmedTargetLanguage}, keep them in ${trimmedTargetLanguage} and fix grammar and clarity
 - Output ONLY the translated text, with no explanations or commentary${dict}`;
+  }
+
+  if (ctx.promptStyle) {
+    return buildPromptBuilderSystemPrompt(ctx.promptStyle, dict);
   }
 
   if (ctx.tone === 'custom' && ctx.customPrompt) {

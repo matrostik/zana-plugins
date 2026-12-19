@@ -14,6 +14,14 @@ import {
 import { createAvailableModelsLoader, rephraseHandler, statusFromSettings, transcribeHandler } from './src/server/handlers.ts';
 import type { FetchLike } from './src/server/http.ts';
 import type { AssistantApi } from './src/server/llm/providers.ts';
+import {
+  createThreadLlmRunner,
+  type ProviderExecutionDefaults,
+  type ThreadLifecycleEvent,
+  type ThreadLlmRunner,
+  type ThreadProjectInfo,
+  type ThreadsSdk
+} from './src/server/llm/threadProvider.ts';
 import { resolveServerUrl } from './src/server/stt/providers.ts';
 import type { LocalWhisperManager } from './src/server/localWhisper/manager.ts';
 import { createLocalWhisperManager, registerLocalWhisperMethods } from './src/server/localWhisper/rpc.ts';
@@ -41,12 +49,16 @@ export interface DraftStudioDeps {
   fetch?: FetchLike;
   serverUrl?: string;
   assistant?: AssistantApi;
+  /** Injected in tests. Defaults to `zcc.sdk.threads`. */
+  threads?: ThreadsSdk;
+  /** Injected in tests; `null` disables hidden-thread execution for Composer providers. */
+  threadRunner?: ThreadLlmRunner | null;
   /** Injected in tests; `null` disables Local Whisper. Defaults to a manager for this machine. */
   localWhisper?: LocalWhisperManager | null;
   /** Injected in tests; `null` disables history persistence. Defaults to `zcc.storage.database()`. */
   historyStore?: HistoryStore | null;
   providers?: {
-    list(args?: unknown): Promise<Array<{ id: string; available?: boolean; displayName?: string }>>;
+    list(args?: unknown): Promise<Array<{ id: string; available?: boolean; displayName?: string; capabilities?: { permissionModes?: string[] } }>>;
     models(args: { providerId: string }): Promise<unknown>;
   };
 }
@@ -93,9 +105,38 @@ function initHistoryStore(zcc: ZccPluginApi, injected: HistoryStore | null | und
   }
 }
 
+function initThreadRunner(
+  zcc: ZccPluginApi,
+  deps: DraftStudioDeps,
+  listProjects: (() => Promise<ThreadProjectInfo[]>) | undefined,
+  getProviderDefaults: (providerId: string, modelId?: string) => Promise<ProviderExecutionDefaults>
+): ThreadLlmRunner | undefined {
+  if (deps.threadRunner === null) return undefined;
+  const threadsSdk = deps.threads ?? (zcc.sdk?.threads as ThreadsSdk | undefined);
+  const threadRunner =
+    deps.threadRunner ??
+    (threadsSdk
+      ? createThreadLlmRunner({
+          threads: threadsSdk,
+          listProjects,
+          getProviderDefaults,
+          log: zcc.log
+        })
+      : undefined);
+  if (threadRunner) {
+    const forwardThreadEvent = (event: { name: string; threadId: string; projectId?: string }) =>
+      threadRunner.onEvent(event as ThreadLifecycleEvent);
+    zcc.events?.on?.('thread.idle', forwardThreadEvent);
+    zcc.events?.on?.('thread.failed', forwardThreadEvent);
+    zcc.onDispose?.(() => threadRunner.dispose());
+  }
+  return threadRunner;
+}
+
 /**
  * Registers Draft Studio's settings, project tab availability, activity history, and RPC methods.
- * Speech and cleanup run here on the server, by default through Zana host voice transcription and the Zana assistant.
+ * Speech and cleanup run here on the server, by default through Zana host voice transcription and
+ * the Zana assistant or hidden provider threads for Composer models.
  */
 export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: DraftStudioDeps = {}): Promise<void> {
   const settings = zcc.settings.define(SETTING_DESCRIPTORS);
@@ -113,6 +154,7 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
   const serverUrl = deps.serverUrl ?? resolveServerUrl();
   const assistant = deps.assistant ?? zcc.sdk?.assistant;
   const providers = deps.providers ?? zcc.sdk?.providers;
+  const listProjects = zcc.sdk?.projects?.list ? () => zcc.sdk.projects.list() : undefined;
   const modelsLoader = createAvailableModelsLoader({
     readSettings,
     providers,
@@ -121,6 +163,12 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
       zcc.realtime?.publish?.(MODELS_UPDATED_EVENT, entries);
     }
   });
+  const threadRunner = initThreadRunner(
+    zcc,
+    deps,
+    listProjects,
+    (providerId, modelId) => modelsLoader.getProviderExecutionDefaults(providerId, modelId)
+  );
   let lastApiKeySignature = await readSettings()
     .then(apiKeyPresenceSignature)
     .catch(() => 'false:false:false');
@@ -185,6 +233,8 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
     zcc.realtime?.publish?.(SETTINGS_CHANGED_EVENT, normalizeVisibilitySettings(next));
   });
 
+  const resolveKnownHostProvider = (providerId: string) => modelsLoader.isKnownHostProvider(providerId);
+
   zcc.rpc.method(TRANSCRIBE_METHOD, (request) =>
     transcribeHandler(request, {
       readSettings,
@@ -192,9 +242,11 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
       log: zcc.log,
       serverUrl,
       assistant,
+      threadRunner,
       localWhisper: localWhisper ?? undefined,
       historyStore,
-      onHistoryChanged
+      onHistoryChanged,
+      resolveKnownHostProvider
     })
   );
 
@@ -205,15 +257,17 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
       log: zcc.log,
       serverUrl,
       assistant,
+      threadRunner,
       historyStore,
-      onHistoryChanged
+      onHistoryChanged,
+      resolveKnownHostProvider
     })
   );
 
   const historyRpcDeps = {
     historyStore,
     readSettings,
-    listProjects: zcc.sdk?.projects?.list ? () => zcc.sdk.projects.list() : undefined,
+    listProjects,
     onHistoryChanged,
     log: zcc.log
   };

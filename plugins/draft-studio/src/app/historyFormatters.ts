@@ -1,12 +1,19 @@
 import { findTargetLanguage } from '../shared/languages.ts';
-import type { ActivitySource, HistoryEntry } from '../shared/protocol.ts';
+import {
+  PRESET_IDS,
+  PROMPT_STYLE_LABELS,
+  type ActivitySource,
+  type HistoryEntry,
+  type PromptStyleId
+} from '../shared/protocol.ts';
 
 const PRESET_LABELS: Record<string, string> = {
-  improve: 'Improve writing',
-  executive: 'Summarize',
-  spec: 'Technical spec',
-  custom: 'Custom',
-  translate: 'Translate'
+  [PRESET_IDS.improve]: 'Improve writing',
+  [PRESET_IDS.executive]: 'Summarize',
+  [PRESET_IDS.spec]: 'Technical spec',
+  [PRESET_IDS.prompt]: 'AI prompt',
+  [PRESET_IDS.custom]: 'Custom',
+  [PRESET_IDS.translate]: 'Translate'
 };
 
 const TONE_LABELS: Record<string, string> = {
@@ -36,11 +43,17 @@ export const PROVIDER_LABELS: Record<string, string> = {
 };
 
 function formatRefinementLabel(entry: HistoryEntry): string {
-  if (entry.presetId === 'translate' || entry.targetLanguage) {
+  if (entry.presetId === PRESET_IDS.translate || entry.targetLanguage) {
     const lang = entry.targetLanguage
       ? findTargetLanguage(entry.targetLanguage)?.label ?? entry.targetLanguage
       : null;
     return lang ? `Translate · ${lang}` : 'Translate';
+  }
+  if (entry.presetId === PRESET_IDS.prompt || entry.promptStyle) {
+    const style = entry.promptStyle
+      ? PROMPT_STYLE_LABELS[entry.promptStyle as PromptStyleId] ?? entry.promptStyle
+      : null;
+    return style ? `AI prompt · ${style}` : 'AI prompt';
   }
   const presetLabel = entry.presetId ? PRESET_LABELS[entry.presetId] : null;
   const toneLabel = entry.tone ? TONE_LABELS[entry.tone] ?? entry.tone : null;
@@ -52,7 +65,7 @@ function formatRefinementLabel(entry: HistoryEntry): string {
 export function formatEntryKindLabel(entry: HistoryEntry): string {
   if (entry.kind === 'dictation') return 'Dictation';
   if (entry.kind === 'dictation_cleanup') {
-    if (entry.presetId || entry.targetLanguage) {
+    if (entry.presetId || entry.targetLanguage || entry.promptStyle) {
       return `Dictation + ${formatRefinementLabel(entry)}`;
     }
     return 'Dictation + Cleanup';

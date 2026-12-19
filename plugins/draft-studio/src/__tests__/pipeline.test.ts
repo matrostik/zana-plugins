@@ -3,6 +3,7 @@ import type { AudioInput } from '../server/audio.ts';
 import { runDictation, runRephrase, type PipelineLogger } from '../server/pipeline.ts';
 import { normalizeSettings, type DraftStudioSettings } from '../server/settings.ts';
 import { DraftStudioError } from '../server/errors.ts';
+import { PROVIDER_TIMEOUT_MS, STUDIO_REPHRASE_TIMEOUT_MS } from '../server/http.ts';
 import {
   OPENAI_CHAT_URL,
   ANTHROPIC_MESSAGES_URL,
@@ -691,5 +692,111 @@ describe('runRephrase', () => {
     );
     expect(capturedInstructions).toContain('A'.repeat(2000));
     expect(capturedInstructions).not.toContain('TAIL_SHOULD_BE_DROPPED');
+  });
+
+  it('allows host providers such as antigravity to take longer than the 30s dictation timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const assistant = {
+        complete: vi.fn(
+          ({ signal }: { signal?: AbortSignal }) =>
+            new Promise<{ text: string }>((resolve, reject) => {
+              const timer = setTimeout(() => resolve({ text: 'Structured Antigravity prompt.' }), PROVIDER_TIMEOUT_MS + 15_000);
+              signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+              });
+            })
+        )
+      };
+      const pending = runRephrase(
+        { text: 'turn this rough note into a coding prompt', presetId: 'prompt', promptStyle: 'coding', llmProvider: 'antigravity', llmModel: 'gemini-3.5-pro' },
+        settings({ llmProvider: 'assistant' }),
+        { fetch: vi.fn(), log: logger(), assistant }
+      );
+      await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 15_000);
+      const result = await pending;
+      expect(STUDIO_REPHRASE_TIMEOUT_MS).toBeGreaterThan(PROVIDER_TIMEOUT_MS);
+      expect(result).toEqual(
+        expect.objectContaining({
+          ok: true,
+          text: 'Structured Antigravity prompt.',
+          llmProvider: 'antigravity',
+          llmModel: 'gemini-3.5-pro'
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors per-call timeoutMs override on AssistantLlmProvider and direct providers', async () => {
+    vi.useFakeTimers();
+    try {
+      const assistant = {
+        complete: vi.fn(
+          ({ signal }: { signal?: AbortSignal }) =>
+            new Promise<{ text: string }>((resolve, reject) => {
+              const timer = setTimeout(() => resolve({ text: 'Completed within override.' }), 40);
+              signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+              });
+            })
+        )
+      };
+      const provider = new AssistantLlmProvider(assistant, 10, 'gemini-3.5-pro', 'antigravity');
+      const pending = provider.refine('inst', 'text', { timeoutMs: 100 });
+      await vi.advanceTimersByTimeAsync(40);
+      await expect(pending).resolves.toBe('Completed within override.');
+
+      const timeoutSpy = vi.spyOn(AbortSignal, 'timeout');
+      try {
+        const fetchImpl = vi.fn(async () =>
+          Response.json({ choices: [{ message: { content: 'Refined OpenAI text.' } }] })
+        );
+        const openai = new OpenAiLlmProvider('sk-test', 'gpt-5.4-nano', fetchImpl as never);
+        await openai.refine('sys', 'user', { timeoutMs: STUDIO_REPHRASE_TIMEOUT_MS });
+        expect(timeoutSpy).toHaveBeenCalledWith(STUDIO_REPHRASE_TIMEOUT_MS);
+      } finally {
+        timeoutSpy.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not reuse the saved provider model when request overrides llmProvider without llmModel', async () => {
+    const threadRunner = {
+      run: vi.fn(async () => 'Refined with default model.'),
+      onEvent: vi.fn(async () => undefined),
+      dispose: vi.fn(async () => undefined)
+    };
+    const res = await runRephrase(
+      { text: 'rough text', llmProvider: 'codex' },
+      settings({ llmProvider: 'openai', llmModel: 'gpt-5.4-nano' }),
+      { fetch: vi.fn(), log: logger(), threadRunner }
+    );
+    expect(threadRunner.run).toHaveBeenCalledWith(
+      expect.objectContaining({ providerId: 'codex', model: undefined })
+    );
+    expect(res).toEqual(expect.objectContaining({ ok: true, llmProvider: 'codex', llmModel: null }));
+  });
+
+  it('returns input unchanged when llmProvider is none even with unsupported targetLanguage', async () => {
+    const res = await runRephrase(
+      { text: '  keep as-is  ', targetLanguage: 'klingon' },
+      settings({ llmProvider: 'none' }),
+      { fetch: vi.fn(), log: logger() }
+    );
+    expect(res).toEqual(
+      expect.objectContaining({
+        ok: true,
+        rawText: 'keep as-is',
+        text: 'keep as-is',
+        llmProvider: 'none',
+        llmModel: null
+      })
+    );
   });
 });

@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DatabaseSync } from 'node:sqlite';
 import type { PluginDatabase } from '@zana-ai/zcc-plugin-sdk/server';
 import createDraftStudioPlugin, { DRAFT_STUDIO_PROJECT_TAB_ID } from '../../server.ts';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -25,44 +24,7 @@ import {
   TRANSCRIBE_METHOD,
   type HistoryListResponse
 } from '../shared/protocol.ts';
-
-function createInMemoryPluginDb(): PluginDatabase {
-  const sqlite = new DatabaseSync(':memory:');
-  return {
-    runScript(sql: string) {
-      sqlite.exec(sql);
-    },
-    prepare(sql: string) {
-      const stmt = sqlite.prepare(sql);
-      return {
-        all(...params: unknown[]) {
-          return stmt.all(...(params as never[])) as unknown[];
-        },
-        get(...params: unknown[]) {
-          return stmt.get(...(params as never[])) as unknown;
-        },
-        run(...params: unknown[]) {
-          const res = stmt.run(...(params as never[]));
-          return { changes: Number(res.changes ?? 0) };
-        }
-      };
-    },
-    migrate(statements: readonly string[]) {
-      for (const sql of statements) sqlite.exec(sql);
-    },
-    transaction<T>(fn: () => T): T {
-      sqlite.exec('BEGIN');
-      try {
-        const result = fn();
-        sqlite.exec('COMMIT');
-        return result;
-      } catch (err) {
-        sqlite.exec('ROLLBACK');
-        throw err;
-      }
-    }
-  };
-}
+import { createInMemoryPluginDb } from './testPluginDb.ts';
 
 function fakeZcc(
   settingsValues: Record<string, unknown> = { llmProvider: 'none' },

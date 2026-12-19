@@ -6,6 +6,72 @@ export interface SelectionMenuState {
   x: number;
   y: number;
   text: string;
+  openedByPointer?: boolean;
+  sourceElement?: HTMLElement | null;
+}
+
+const MODIFIER_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock']);
+
+interface SelectionSnapshot {
+  kind: 'input' | 'dom' | 'none';
+  element?: HTMLInputElement | HTMLTextAreaElement;
+  start?: number | null;
+  end?: number | null;
+  anchorNode?: Node | null;
+  anchorOffset?: number;
+  focusNode?: Node | null;
+  focusOffset?: number;
+  text?: string;
+}
+
+function snapshotActiveSelection(): SelectionSnapshot {
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    return { kind: 'input', element: active, start: active.selectionStart, end: active.selectionEnd };
+  }
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+    return { kind: 'none' };
+  }
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0) return { kind: 'none' };
+  return {
+    kind: 'dom',
+    anchorNode: sel.anchorNode,
+    anchorOffset: sel.anchorOffset,
+    focusNode: sel.focusNode,
+    focusOffset: sel.focusOffset,
+    text: sel.toString()
+  };
+}
+
+function isSameSelectionSnapshot(a: SelectionSnapshot, b: SelectionSnapshot): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'input') {
+    return a.element === b.element && a.start === b.start && a.end === b.end;
+  }
+  if (a.kind === 'dom') {
+    return (
+      a.anchorNode === b.anchorNode &&
+      a.anchorOffset === b.anchorOffset &&
+      a.focusNode === b.focusNode &&
+      a.focusOffset === b.focusOffset &&
+      a.text === b.text
+    );
+  }
+  return true;
+}
+
+function isPointerContextMenuEvent(e: React.MouseEvent<HTMLElement>): boolean {
+  const native = e.nativeEvent as MouseEvent & { pointerType?: string };
+  if (native.button === 2 || (native.buttons & 2) !== 0) return true;
+  if (
+    native.pointerType === 'mouse' ||
+    native.pointerType === 'touch' ||
+    native.pointerType === 'pen'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -43,39 +109,101 @@ export function getSelectedTextFromTarget(
   return text;
 }
 
+function isPointerMenuEntryKey(e: KeyboardEvent): boolean {
+  return e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.key === 'Tab' && !e.shiftKey);
+}
+
+function shouldDismissPointerMenuOnKey(
+  e: KeyboardEvent,
+  focusInMenu: boolean,
+  focusInSource: boolean
+): boolean {
+  if (focusInMenu) return false;
+  if (MODIFIER_KEYS.has(e.key)) return false;
+  if (focusInSource && isPointerMenuEntryKey(e)) return false;
+  return true;
+}
+
+function attachPointerDismissListeners(
+  initialSelection: SelectionSnapshot,
+  isFocusInsideMenu: () => boolean,
+  onDismiss: (restoreFocus?: boolean) => void
+): () => void {
+  const handleOutsideInput = () => {
+    if (!isFocusInsideMenu()) onDismiss(false);
+  };
+  const handleSelectionChange = () => {
+    if (isFocusInsideMenu()) return;
+    // Ignore asynchronous selectionchange queued by the opening right-click itself (e.g. macOS).
+    if (isSameSelectionSnapshot(initialSelection, snapshotActiveSelection())) return;
+    onDismiss(false);
+  };
+
+  document.addEventListener('input', handleOutsideInput, true);
+  document.addEventListener('selectionchange', handleSelectionChange);
+  return () => {
+    document.removeEventListener('input', handleOutsideInput, true);
+    document.removeEventListener('selectionchange', handleSelectionChange);
+  };
+}
+
+function attachMenuDismissListeners(
+  menuRef: React.RefObject<HTMLDivElement | null>,
+  onDismiss: (restoreFocus?: boolean) => void,
+  openedByPointer: boolean,
+  sourceElementRef?: React.RefObject<HTMLElement | null>
+): () => void {
+  const isFocusInsideMenu = () => Boolean(menuRef.current?.contains(document.activeElement));
+  const isFocusInsideSource = () => Boolean(sourceElementRef?.current?.contains(document.activeElement));
+
+  const handlePointerDown = (e: MouseEvent) => {
+    if (menuRef.current && !menuRef.current.contains(e.target as Node)) onDismiss(false);
+  };
+  const handleKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      onDismiss(true);
+    } else if (openedByPointer && shouldDismissPointerMenuOnKey(e, isFocusInsideMenu(), isFocusInsideSource())) {
+      onDismiss(false);
+    }
+  };
+  const handleFocusIn = (e: FocusEvent) => {
+    const target = e.target as Node | null;
+    if (!target || menuRef.current?.contains(target) || sourceElementRef?.current?.contains(target)) return;
+    onDismiss(false);
+  };
+  const handlePassiveDismiss = () => onDismiss(false);
+
+  document.addEventListener('mousedown', handlePointerDown);
+  document.addEventListener('keydown', handleKeyDown);
+  document.addEventListener('focusin', handleFocusIn);
+  window.addEventListener('scroll', handlePassiveDismiss, true);
+  window.addEventListener('blur', handlePassiveDismiss);
+  const detachPointer = openedByPointer
+    ? attachPointerDismissListeners(snapshotActiveSelection(), isFocusInsideMenu, onDismiss)
+    : undefined;
+
+  return () => {
+    document.removeEventListener('mousedown', handlePointerDown);
+    document.removeEventListener('keydown', handleKeyDown);
+    document.removeEventListener('focusin', handleFocusIn);
+    window.removeEventListener('scroll', handlePassiveDismiss, true);
+    window.removeEventListener('blur', handlePassiveDismiss);
+    detachPointer?.();
+  };
+}
+
 export function useMenuDismissListeners(
   isOpen: boolean,
   menuRef: React.RefObject<HTMLDivElement | null>,
-  onDismiss: (restoreFocus?: boolean) => void
+  onDismiss: (restoreFocus?: boolean) => void,
+  openedByPointer = false,
+  sourceElementRef?: React.RefObject<HTMLElement | null>
 ): void {
   useEffect(() => {
     if (!isOpen) return;
-
-    const handlePointerDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        onDismiss(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onDismiss(true);
-      }
-    };
-    const handlePassiveDismiss = () => onDismiss(false);
-
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('scroll', handlePassiveDismiss, true);
-    window.addEventListener('blur', handlePassiveDismiss);
-
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('scroll', handlePassiveDismiss, true);
-      window.removeEventListener('blur', handlePassiveDismiss);
-    };
-  }, [isOpen, menuRef, onDismiss]);
+    return attachMenuDismissListeners(menuRef, onDismiss, openedByPointer, sourceElementRef);
+  }, [isOpen, menuRef, onDismiss, openedByPointer, sourceElementRef]);
 }
 
 function restoreElementFocus(el: HTMLElement | null): void {
@@ -113,13 +241,20 @@ export function useSelectionContextMenu(options?: {
     e.preventDefault();
     e.stopPropagation();
     const active = typeof document !== 'undefined' ? document.activeElement : null;
-    triggerElementRef.current =
+    const sourceElement =
       active instanceof HTMLElement && active !== document.body
         ? active
         : e.target instanceof HTMLElement
           ? e.target
           : e.currentTarget;
-    setMenu({ x: e.clientX, y: e.clientY, text: selected });
+    triggerElementRef.current = sourceElement;
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      text: selected,
+      openedByPointer: isPointerContextMenuEvent(e),
+      sourceElement
+    });
   }, []);
 
   const handleCopySelection = useCallback(async () => {
@@ -131,7 +266,7 @@ export function useSelectionContextMenu(options?: {
     else onCopyFailedRef.current?.();
   }, [closeMenu, menu]);
 
-  useMenuDismissListeners(Boolean(menu), menuRef, closeMenu);
+  useMenuDismissListeners(Boolean(menu), menuRef, closeMenu, Boolean(menu?.openedByPointer), triggerElementRef);
 
   return { menu, menuRef, closeMenu, handleContextMenu, handleCopySelection };
 }
@@ -188,8 +323,23 @@ export function SelectionContextMenu({
   const copyButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (menu) copyButtonRef.current?.focus({ preventScroll: true });
-  }, [menu]);
+    if (!menu) return;
+    if (!menu.openedByPointer) {
+      copyButtonRef.current?.focus({ preventScroll: true });
+      return;
+    }
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isPointerMenuEntryKey(e)) return;
+      if (menuRef.current && menuRef.current.contains(document.activeElement)) return;
+      if (!menu.sourceElement || !menu.sourceElement.contains(document.activeElement)) return;
+      e.preventDefault();
+      copyButtonRef.current?.focus({ preventScroll: true });
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [menu, menuRef]);
 
   if (!menu) return null;
 

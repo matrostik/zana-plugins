@@ -13,32 +13,37 @@ import {
   type ApiKeyName,
   type DraftStudioSettings
 } from './settings.ts';
-import { runDictation, runRephrase, type PipelineDeps, type PipelineLogger } from './pipeline.ts';
+import { executeRephrase, runDictation, type PipelineDeps, type PipelineLogger } from './pipeline.ts';
+import { selectRestrictedPermissionMode, type ProviderExecutionDefaults } from './llm/threadProvider.ts';
 import { parseHistoryPreferences } from '../shared/historyPreferences.ts';
 import { compareModelsCheapestFirst, sortModelsCheapestFirst } from '../shared/modelSorting.ts';
-import type {
-  AvailableModelsResponse,
-  DiscoveredModel,
-  DiscoveredProvider,
-  RephraseRequest,
-  RephraseResponse,
-  StatusResponse,
-  SttProviderId,
-  TranscribeFailure,
-  TranscribeRequest,
-  TranscribeResponse
+import {
+  LLM_PROVIDER_IDS,
+  type AvailableModelsResponse,
+  type DiscoveredModel,
+  type DiscoveredProvider,
+  type RephraseRequest,
+  type RephraseResponse,
+  type StatusResponse,
+  type SttProviderId,
+  type TranscribeFailure,
+  type TranscribeRequest,
+  type TranscribeResponse
 } from '../shared/protocol.ts';
 
 export interface HandlerDeps extends PipelineDeps {
   readSettings: () => Promise<Record<string, unknown>>;
   historyStore?: HistoryStore | null;
   onHistoryChanged?: (event: HistoryChangeEvent) => void;
+  /** Checks whether a saved non-built-in provider ID is currently available on the host (`null` if unknown). */
+  resolveKnownHostProvider?: (providerId: string) => Promise<boolean | null>;
 }
 
 export interface HostProviderInfo {
   id: string;
   available?: boolean;
   displayName?: string;
+  capabilities?: { permissionModes?: string[] };
 }
 
 export interface AvailableModelsDeps {
@@ -81,6 +86,28 @@ function settingsForRequest(raw: Record<string, unknown>, request: { language?: 
   return normalizeSettings({ ...raw, inputLanguage: language });
 }
 
+async function fallbackStaleHostProvider(
+  settings: DraftStudioSettings,
+  deps: HandlerDeps,
+  contextLabel = 'Saved cleanup'
+): Promise<boolean> {
+  if (
+    settings.llmProvider === 'none' ||
+    (LLM_PROVIDER_IDS as readonly string[]).includes(settings.llmProvider) ||
+    !deps.resolveKnownHostProvider
+  ) {
+    return false;
+  }
+  const known = await deps.resolveKnownHostProvider(settings.llmProvider).catch(() => null);
+  if (known === false) {
+    deps.log.warn(`${contextLabel} provider "${settings.llmProvider}" is unavailable; falling back to Zana Assistant.`);
+    settings.llmProvider = 'assistant';
+    settings.llmModel = '';
+    return true;
+  }
+  return false;
+}
+
 /** Re-reads history privacy/retention settings right before persisting so mid-flight toggles are respected. */
 async function resolveLatestHistorySettings(
   executionSettings: DraftStudioSettings,
@@ -112,13 +139,18 @@ export async function transcribeHandler(request: unknown, deps: HandlerDeps): Pr
     const startedAt = Date.now();
     const settings = settingsForRequest(await deps.readSettings(), requestRecord);
     if (requestRecord.transcriptionOnly === true) settings.llmProvider = 'none';
+    await fallbackStaleHostProvider(settings, deps);
+    const projectId = typeof requestRecord.projectId === 'string' && requestRecord.projectId.trim()
+      ? requestRecord.projectId.trim()
+      : undefined;
     const response = await runDictation(audio, settings, {
       fetch: deps.fetch,
       log: deps.log,
       serverUrl: deps.serverUrl,
       assistant: deps.assistant,
+      threadRunner: deps.threadRunner,
       localWhisper: deps.localWhisper
-    });
+    }, { projectId });
     if (response.ok && response.status === 'ok') {
       const historySettings = await resolveLatestHistorySettings(settings, deps);
       const historyEntryId = historySettings
@@ -139,16 +171,40 @@ export async function rephraseHandler(request: unknown, deps: HandlerDeps): Prom
   const req = (request && typeof request === 'object' ? request : {}) as RephraseRequest;
   try {
     const settings = normalizeSettings(await deps.readSettings());
-    const response = await runRephrase(req, settings, {
+    const effectiveRequest: RephraseRequest = { ...req };
+    const requestedProvider = typeof req.llmProvider === 'string' && req.llmProvider.trim()
+      ? req.llmProvider.trim()
+      : undefined;
+    const providerCheck: DraftStudioSettings = {
+      ...settings,
+      llmProvider: (requestedProvider ?? settings.llmProvider) as DraftStudioSettings['llmProvider'],
+      ...(requestedProvider ? { llmModel: typeof req.llmModel === 'string' ? req.llmModel : '' } : {})
+    };
+    const fellBack = await fallbackStaleHostProvider(
+      providerCheck,
+      deps,
+      requestedProvider ? 'Requested refinement' : 'Saved cleanup'
+    );
+    if (fellBack) {
+      if (requestedProvider) {
+        effectiveRequest.llmProvider = providerCheck.llmProvider;
+        effectiveRequest.llmModel = '';
+      } else {
+        settings.llmProvider = providerCheck.llmProvider;
+        settings.llmModel = '';
+      }
+    }
+    const { response, resolved } = await executeRephrase(effectiveRequest, settings, {
       fetch: deps.fetch,
       log: deps.log,
       serverUrl: deps.serverUrl,
-      assistant: deps.assistant
+      assistant: deps.assistant,
+      threadRunner: deps.threadRunner
     });
     if (response.ok) {
       const historySettings = await resolveLatestHistorySettings(settings, deps);
       const historyEntryId = historySettings
-        ? recordRefinementHistory(req, response, historySettings, deps)
+        ? recordRefinementHistory(effectiveRequest, response, historySettings, deps, resolved)
         : null;
       if (historyEntryId) {
         return { ...response, historyEntryId };
@@ -223,6 +279,29 @@ export function mergeCatalogModels(catalog: unknown): DiscoveredModel[] {
   for (const m of rec.models ?? []) add(m);
   for (const m of rec.selectedOnlyModels ?? []) add(m);
   return sortModelsCheapestFirst(Array.from(seen.values()));
+}
+
+function extractReasoningLevelsByModel(catalog: unknown): Map<string, string[]> {
+  const levelsByModel = new Map<string, string[]>();
+  if (!catalog || typeof catalog !== 'object') return levelsByModel;
+  const rec = catalog as {
+    models?: Array<{ id?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string } | string> }>;
+    selectedOnlyModels?: Array<{ id?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string } | string> }>;
+  };
+  const collect = (items?: Array<{ id?: string; supportedReasoningEfforts?: Array<{ reasoningEffort?: string } | string> }>) => {
+    for (const item of items ?? []) {
+      if (!item || typeof item.id !== 'string' || !Array.isArray(item.supportedReasoningEfforts)) continue;
+      const levels = item.supportedReasoningEfforts
+        .map((effort) => (typeof effort === 'string' ? effort : effort?.reasoningEffort))
+        .filter((level): level is string => typeof level === 'string' && level.trim().length > 0);
+      if (levels.length > 0 && !levelsByModel.has(item.id)) {
+        levelsByModel.set(item.id, levels);
+      }
+    }
+  };
+  collect(rec.models);
+  collect(rec.selectedOnlyModels);
+  return levelsByModel;
 }
 
 function createAssistantEntry(): DiscoveredProvider {
@@ -312,19 +391,21 @@ async function fetchProviderCatalogEntry(
   provider: HostProviderInfo,
   providersApi: NonNullable<AvailableModelsDeps['providers']>,
   timeoutMs: number
-): Promise<{ entry: DiscoveredProvider; timedOut: boolean }> {
+): Promise<{ entry: DiscoveredProvider; timedOut: boolean; reasoningLevelsByModel: Map<string, string[]> }> {
   const displayName = provider.displayName ?? provider.id;
   const outcome = await raceWithTimeout(providersApi.models({ providerId: provider.id }), timeoutMs);
   if (outcome.kind === 'timeout') {
     return {
       entry: { providerId: provider.id, displayName, models: [], error: `Timed out loading models for ${displayName}.` },
-      timedOut: true
+      timedOut: true,
+      reasoningLevelsByModel: new Map()
     };
   }
   if (outcome.kind === 'error') {
     return {
       entry: { providerId: provider.id, displayName, models: [], error: describeUnexpectedFailure(outcome.error, provider.id) },
-      timedOut: false
+      timedOut: false,
+      reasoningLevelsByModel: new Map()
     };
   }
   const catalog = outcome.value;
@@ -335,7 +416,8 @@ async function fetchProviderCatalogEntry(
   }
   return {
     entry: { providerId: provider.id, displayName, models: mergeCatalogModels(catalog), error: errorDetail },
-    timedOut: false
+    timedOut: false,
+    reasoningLevelsByModel: extractReasoningLevelsByModel(catalog)
   };
 }
 
@@ -351,6 +433,7 @@ interface CachedProviderState {
   entry: DiscoveredProvider;
   fetchedAt: number;
   timedOut: boolean;
+  reasoningLevelsByModel: Map<string, string[]>;
 }
 
 interface CatalogCacheSummary {
@@ -368,9 +451,11 @@ interface CatalogLoaderState {
   softWaitMs: number;
   now: () => number;
   providerStates: Map<string, CachedProviderState>;
+  providerPermissionModes: Map<string, string[]>;
   pendingFetches: Map<string, { generation: number; promise: Promise<void> }>;
   pendingListFetch: { generation: number; promise: Promise<HostProviderInfo[] | null> } | null;
   activeProviderIds: Set<string>;
+  hasLoadedProviderList: boolean;
   directEntries: DiscoveredProvider[];
   cacheSummary: CatalogCacheSummary | null;
   inFlightLoad: Promise<AvailableModelsResponse> | null;
@@ -463,7 +548,16 @@ function getOrLaunchHostProviderList(
 }
 
 function applyActiveHostProviders(state: CatalogLoaderState, uniqueProviders: HostProviderInfo[]): void {
+  state.hasLoadedProviderList = true;
   state.activeProviderIds = new Set(uniqueProviders.map((p) => p.id));
+  state.providerPermissionModes.clear();
+  for (const provider of uniqueProviders) {
+    const modes = provider.capabilities?.permissionModes;
+    if (Array.isArray(modes)) {
+      const valid = modes.filter((m): m is string => typeof m === 'string' && m.length > 0);
+      if (valid.length > 0) state.providerPermissionModes.set(provider.id, valid);
+    }
+  }
   for (const id of state.providerStates.keys()) {
     if (!state.activeProviderIds.has(id)) state.providerStates.delete(id);
   }
@@ -479,10 +573,10 @@ function launchProviderFetch(
   if (existing && existing.generation === fetchGeneration) return existing.promise;
 
   const promise = fetchProviderCatalogEntry(provider, state.deps.providers!, state.timeoutMs)
-    .then(({ entry, timedOut }) => {
+    .then(({ entry, timedOut, reasoningLevelsByModel }) => {
       if (fetchGeneration !== state.generation) return;
       const settledAt = state.now();
-      state.providerStates.set(provider.id, { entry, fetchedAt: settledAt, timedOut });
+      state.providerStates.set(provider.id, { entry, fetchedAt: settledAt, timedOut, reasoningLevelsByModel });
       if (entry.models.length === 0 && entry.error) {
         state.deps.log?.warn?.(`Excluding provider ${entry.providerId} (no models): ${entry.error}`);
       }
@@ -557,6 +651,67 @@ async function executeCatalogLoad(
   return buildVisibleCatalogEntries(state);
 }
 
+function loadCatalog(
+  state: CatalogLoaderState,
+  opts: { refresh?: boolean } = {}
+): Promise<AvailableModelsResponse> {
+  const refresh = opts.refresh === true;
+  if (!refresh && hasFreshCatalogSnapshot(state)) return Promise.resolve(buildVisibleCatalogEntries(state));
+  if (!refresh && state.inFlightLoad) return state.inFlightLoad;
+
+  const fetchGeneration = refresh ? ++state.generation : state.generation;
+  const promise = executeCatalogLoad(state, fetchGeneration, refresh).finally(() => {
+    if (state.inFlightLoad === promise) state.inFlightLoad = null;
+  });
+  state.inFlightLoad = promise;
+  return promise;
+}
+
+async function ensureProviderCapabilitiesLoaded(
+  state: CatalogLoaderState,
+  providerId: string,
+  modelId?: string
+): Promise<void> {
+  if (!state.deps.providers) return;
+  if (!state.hasLoadedProviderList || !hasFreshCatalogSnapshot(state) || state.inFlightLoad) {
+    await loadCatalog(state);
+  }
+  if (state.pendingListFetch) {
+    await state.pendingListFetch.promise;
+  }
+  if (modelId && state.activeProviderIds.has(providerId)) {
+    const pending = state.pendingFetches.get(providerId);
+    if (pending) await pending.promise;
+    else if (!state.providerStates.has(providerId)) await loadCatalog(state);
+  }
+}
+
+async function resolveProviderExecutionDefaults(
+  state: CatalogLoaderState,
+  providerId: string,
+  modelId?: string
+): Promise<ProviderExecutionDefaults> {
+  await ensureProviderCapabilitiesLoaded(state, providerId, modelId);
+  const permissionMode = selectRestrictedPermissionMode(state.providerPermissionModes.get(providerId));
+  const levels = modelId ? (state.providerStates.get(providerId)?.reasoningLevelsByModel.get(modelId) ?? []) : [];
+  const reasoningLevel =
+    levels.find((level) => level.toLowerCase() === 'low') ??
+    levels.find((level) => level.toLowerCase() === 'minimal');
+  return {
+    ...(permissionMode ? { permissionMode } : {}),
+    ...(reasoningLevel ? { reasoningLevel } : {})
+  };
+}
+
+async function checkKnownHostProvider(
+  state: CatalogLoaderState,
+  providerId: string
+): Promise<boolean | null> {
+  if (!state.deps.providers) return null;
+  await ensureProviderCapabilitiesLoaded(state, providerId);
+  return state.hasLoadedProviderList ? state.activeProviderIds.has(providerId) : null;
+}
+
 /**
  * Caches discovered Composer providers/models per provider, avoids stalling on hung
  * provider list/model calls past `softWaitMs`, and publishes late arrivals via `onModelsUpdated`.
@@ -575,9 +730,11 @@ export function createAvailableModelsLoader(
     softWaitMs: Math.min(options.softWaitMs ?? DEFAULT_SOFT_WAIT_MS, timeoutMs),
     now: options.now ?? Date.now,
     providerStates: new Map(),
+    providerPermissionModes: new Map(),
     pendingFetches: new Map(),
     pendingListFetch: null,
     activeProviderIds: new Set(),
+    hasLoadedProviderList: false,
     directEntries: [],
     cacheSummary: null,
     inFlightLoad: null,
@@ -585,18 +742,7 @@ export function createAvailableModelsLoader(
   };
 
   return {
-    async load(opts: { refresh?: boolean } = {}): Promise<AvailableModelsResponse> {
-      const refresh = opts.refresh === true;
-      if (!refresh && hasFreshCatalogSnapshot(state)) return buildVisibleCatalogEntries(state);
-      if (!refresh && state.inFlightLoad) return state.inFlightLoad;
-
-      const fetchGeneration = refresh ? ++state.generation : state.generation;
-      const promise = executeCatalogLoad(state, fetchGeneration, refresh).finally(() => {
-        if (state.inFlightLoad === promise) state.inFlightLoad = null;
-      });
-      state.inFlightLoad = promise;
-      return promise;
-    },
+    load: (opts: { refresh?: boolean } = {}) => loadCatalog(state, opts),
     async refreshDirectEntries(): Promise<void> {
       const fetchGeneration = state.generation;
       const direct = await readDirectProviderEntries(state.deps);
@@ -608,12 +754,17 @@ export function createAvailableModelsLoader(
         state.deps.onModelsUpdated?.(buildVisibleCatalogEntries(state));
       }
     },
+    getProviderExecutionDefaults: (providerId: string, modelId?: string) =>
+      resolveProviderExecutionDefaults(state, providerId, modelId),
+    isKnownHostProvider: (providerId: string) => checkKnownHostProvider(state, providerId),
     invalidate() {
       state.generation++;
       state.providerStates.clear();
+      state.providerPermissionModes.clear();
       state.pendingFetches.clear();
       state.pendingListFetch = null;
       state.activeProviderIds.clear();
+      state.hasLoadedProviderList = false;
       state.directEntries = [];
       state.cacheSummary = null;
       state.inFlightLoad = null;

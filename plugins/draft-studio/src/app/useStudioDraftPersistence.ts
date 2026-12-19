@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TARGET_LANGUAGE } from '../shared/languages.ts';
-import type { ImproveToneId } from '../shared/protocol.ts';
+import type { ImproveToneId, PromptStyleId } from '../shared/protocol.ts';
 import { PRESET_IDS, draftStorageKey } from './studioConstants.ts';
 import { EMPTY_PARSED_DRAFT, parseSavedDraft, type ParsedStudioDraft } from './studioFormatters.ts';
 
@@ -103,6 +103,7 @@ export function useStudioDraftPersistence(
   const [sttModel, setSttModel] = useState('');
   const [selectedPresetId, setSelectedPresetId] = useState<string>(PRESET_IDS.improve);
   const [selectedToneId, setSelectedToneId] = useState<ImproveToneId>('standard');
+  const [selectedPromptStyle, setSelectedPromptStyle] = useState<PromptStyleId>('general');
   const [targetLanguage, setTargetLanguage] = useState<string>(DEFAULT_TARGET_LANGUAGE);
   const [customPrompt, setCustomPrompt] = useState('');
 
@@ -124,6 +125,7 @@ export function useStudioDraftPersistence(
     setSttModel(next.sttModel);
     setSelectedPresetId(next.selectedPresetId);
     setSelectedToneId(next.selectedToneId);
+    setSelectedPromptStyle(next.selectedPromptStyle);
     setTargetLanguage(next.targetLanguage);
     setCustomPrompt(next.customPrompt);
   }, [historyIds.updateDraftHistoryId, historyIds.updateResultHistoryId]);
@@ -134,7 +136,7 @@ export function useStudioDraftPersistence(
     resultHistoryEntryId: historyIds.resultHistoryId,
     selectedProviderId, selectedModelId,
     userManuallySelected: userManuallySelected || userManuallySelectedModel.current,
-    sttProvider, sttModel, selectedPresetId, selectedToneId, targetLanguage, customPrompt
+    sttProvider, sttModel, selectedPresetId, selectedToneId, selectedPromptStyle, targetLanguage, customPrompt
   };
 
   useDraftStorageEffects({
@@ -157,6 +159,7 @@ export function useStudioDraftPersistence(
     userManuallySelectedModel, markUserManuallySelected,
     sttProvider, setSttProvider, sttModel, setSttModel,
     selectedPresetId, setSelectedPresetId, selectedToneId, setSelectedToneId,
+    selectedPromptStyle, setSelectedPromptStyle,
     targetLanguage, setTargetLanguage, customPrompt, setCustomPrompt
   };
 }

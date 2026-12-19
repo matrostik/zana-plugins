@@ -84,6 +84,7 @@ const TRANSFORM_RADIO_NAMES: Record<string, RegExp> = {
   improve: /^Improve writing/i,
   executive: /^Summarize/i,
   spec: /^Create a technical spec/i,
+  prompt: /^Create an AI prompt/i,
   translate: /^Translate/i,
   custom: /^Custom instructions/i
 };
@@ -222,7 +223,7 @@ describe('DraftStudio Component', () => {
     render(<DraftStudio />);
 
     const transformGroup = screen.getByRole('radiogroup', { name: /^transform$/i });
-    expect(within(transformGroup).getAllByRole('radio')).toHaveLength(5);
+    expect(within(transformGroup).getAllByRole('radio')).toHaveLength(6);
     expect(screen.queryByRole('combobox', { name: /target language/i })).toBeNull();
 
     selectTransform('translate');
@@ -252,6 +253,9 @@ describe('DraftStudio Component', () => {
 
     selectTransform('spec');
     expect(screen.getByRole('button', { name: /create spec/i })).toBeTruthy();
+
+    selectTransform('prompt');
+    expect(screen.getByRole('button', { name: /create prompt/i })).toBeTruthy();
 
     selectTransform('custom');
     expect(screen.getByRole('button', { name: /run instructions/i })).toBeTruthy();

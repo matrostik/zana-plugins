@@ -221,7 +221,7 @@ function ResultBody({
   return (
     <textarea
       className="ds-textarea ds-result-textarea"
-      placeholder="Your improved, structured, or translated text will appear here..."
+      placeholder="Your improved, structured, translated text or AI prompt will appear here..."
       value={outputText}
       onChange={(e) => onChange(e.target.value)}
       onContextMenu={onContextMenu}

@@ -28,6 +28,7 @@ export const LOCAL_WHISPER_METHODS = {
   state: 'draftStudio.localWhisper.state',
   installRuntime: 'draftStudio.localWhisper.installRuntime',
   cancelRuntimeInstall: 'draftStudio.localWhisper.cancelRuntimeInstall',
+  setAccelerator: 'draftStudio.localWhisper.setAccelerator',
   downloadModel: 'draftStudio.localWhisper.downloadModel',
   cancelModelDownload: 'draftStudio.localWhisper.cancelModelDownload',
   removeModel: 'draftStudio.localWhisper.removeModel',
@@ -35,6 +36,8 @@ export const LOCAL_WHISPER_METHODS = {
   start: 'draftStudio.localWhisper.start',
   stop: 'draftStudio.localWhisper.stop'
 } as const;
+
+export type LocalWhisperAccelerator = 'cpu' | 'metal' | 'vulkan';
 
 export interface LocalWhisperModelView {
   id: string;
@@ -49,7 +52,16 @@ export interface LocalWhisperModelView {
 
 export interface LocalWhisperStateView {
   platform: { supported: true } | { supported: false; message: string };
-  runtime: { status: 'not-installed' | 'installing' | 'installed'; version: string; requirements: string[]; progress?: number };
+  runtime: {
+    status: 'not-installed' | 'installing' | 'installed';
+    version: string;
+    requirements: string[];
+    progress?: number;
+    accelerator?: LocalWhisperAccelerator;
+    availableAccelerators?: LocalWhisperAccelerator[];
+    /** True when a previously pinned legacy runtime is active and a newer pinned runtime is available. */
+    updateAvailable?: boolean;
+  };
   server: { state: 'stopped' | 'starting' | 'running' | 'crashed'; modelId?: string; exitCode?: number | null };
   activeModelId: string | null;
   models: LocalWhisperModelView[];
@@ -65,9 +77,10 @@ export const STT_PROVIDER_IDS = ['system', 'google-gemini', 'openai', 'local-whi
 export type SttProviderId = (typeof STT_PROVIDER_IDS)[number] | string;
 
 /**
- * Cleanup engines. Agent-thread providers (Claude Code, Codex, ...) are intentionally excluded:
- * they are full coding agents with tool access, and dictated text must never run as an agent prompt.
- * Listed with 'none' first, then AI providers alphabetically by display name (Anthropic, Google AI, OpenAI, Zana Assistant).
+ * Built-in cleanup engines (`none` first, then direct API providers and Zana Assistant).
+ * Host-discovered Composer providers (e.g. Antigravity, Codex, Claude Code) are also supported
+ * via hidden threads locked to a restricted permission mode and isolated from user repos when
+ * Zana's built-in Default Project (`quickAgent`) is available.
  */
 export const LLM_PROVIDER_IDS = ['none', 'anthropic', 'google', 'openai', 'assistant'] as const;
 export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number] | string;
@@ -75,6 +88,30 @@ export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number] | string;
 export const TONE_IDS = ['standard', 'grammar', 'casual', 'conversational', 'formal', 'technical', 'custom'] as const;
 export type ToneId = (typeof TONE_IDS)[number];
 export type ImproveToneId = Exclude<ToneId, 'custom'>;
+
+export const PROMPT_STYLE_IDS = ['general', 'coding', 'structured', 'concise'] as const;
+export type PromptStyleId = (typeof PROMPT_STYLE_IDS)[number];
+export const DEFAULT_PROMPT_STYLE: PromptStyleId = 'general';
+
+export const PROMPT_STYLE_LABELS: Readonly<Record<PromptStyleId, string>> = {
+  general: 'General',
+  coding: 'Coding / Agent',
+  structured: 'Structured (XML)',
+  concise: 'Concise'
+};
+
+export const PRESET_IDS = {
+  improve: 'improve',
+  executive: 'executive',
+  spec: 'spec',
+  prompt: 'prompt',
+  custom: 'custom',
+  translate: 'translate'
+} as const;
+
+export type StudioPresetId = (typeof PRESET_IDS)[keyof typeof PRESET_IDS];
+export const VALID_PRESET_IDS: ReadonlySet<string> = new Set(Object.values(PRESET_IDS));
+export const STRUCTURED_PRESET_IDS: ReadonlySet<string> = new Set([PRESET_IDS.spec, PRESET_IDS.prompt]);
 
 export const ACTIVITY_KINDS = ['dictation', 'dictation_cleanup', 'refinement'] as const;
 export type ActivityKind = (typeof ACTIVITY_KINDS)[number];
@@ -219,6 +256,8 @@ export interface RephraseRequest {
   instruction?: string;
   /** Target language code or name when translating text in Draft Studio. */
   targetLanguage?: string;
+  /** Prompt-builder style when crafting an AI prompt in Draft Studio. */
+  promptStyle?: PromptStyleId | string;
   customPrompt?: string;
   llmProvider?: LlmProviderId;
   llmModel?: string;
@@ -228,7 +267,7 @@ export interface RephraseRequest {
   projectId?: string | null;
   /** Active Zana thread id when available. */
   threadId?: string | null;
-  /** Studio preset identifier (improve, executive, spec, custom, translate). */
+  /** Studio preset identifier (improve, executive, spec, prompt, custom, translate). */
   presetId?: string;
   /** Existing history entry id to coalesce into when refining an active Studio draft. */
   historyEntryId?: string | null;
@@ -269,6 +308,7 @@ export interface HistoryEntry {
   presetId: string | null;
   tone: string | null;
   targetLanguage: string | null;
+  promptStyle?: string | null;
   customPrompt: string | null;
   audioDurationMs: number | null;
   processingDurationMs: number | null;
