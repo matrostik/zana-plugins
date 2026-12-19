@@ -14,6 +14,7 @@
       "icon": "Mic"
     },
     "server": "./server.mjs",
+    "toolPolicy": true,
     "app": "./app.js",
     "projectTab": {
       "label": "Draft Studio",

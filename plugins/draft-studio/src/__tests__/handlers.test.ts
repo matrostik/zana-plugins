@@ -704,9 +704,9 @@ describe('createAvailableModelsLoader freshness for execution checks', () => {
     let clock = 1000;
     let enabledCodex = false;
     const list = vi.fn(async () => [
-      { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['read-only'] } },
+      { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['accept-edits', 'full'] } },
       ...(enabledCodex
-        ? [{ id: 'codex', available: true, displayName: 'Codex', capabilities: { permissionModes: ['read-only'] } }]
+        ? [{ id: 'codex', available: true, displayName: 'Codex', capabilities: { permissionModes: ['accept-edits', 'auto', 'full'] } }]
         : [])
     ]);
     const models = vi.fn(async ({ providerId }: { providerId: string }) => ({
@@ -727,7 +727,7 @@ describe('createAvailableModelsLoader freshness for execution checks', () => {
     await expect(loader.isKnownHostProvider('codex')).resolves.toBe(true);
     expect(list).toHaveBeenCalledTimes(2);
     await expect(loader.getProviderExecutionDefaults('codex', 'codex-m1')).resolves.toEqual({
-      permissionMode: 'read-only',
+      permissionMode: 'accept-edits',
       reasoningLevel: 'low'
     });
   });

@@ -7,7 +7,9 @@ import {
   createThreadLlmRunner,
   ThreadLlmProvider,
   type ThreadLifecycleEvent,
-  type ThreadsSdk
+  type ThreadsSdk,
+  type ThreadToolPolicyDecision,
+  type ThreadToolPolicyRequest
 } from '../server/llm/threadProvider.ts';
 import { runDictation, runRephrase } from '../server/pipeline.ts';
 import { normalizeSettings } from '../server/settings.ts';
@@ -16,19 +18,21 @@ import { REPHRASE_METHOD, TRANSCRIBE_METHOD } from '../shared/protocol.ts';
 function makeFakeThreads(options: {
   spawn?: ThreadsSdk['spawn'];
   get?: ThreadsSdk['get'];
+  eventsList?: NonNullable<ThreadsSdk['events']>['list'];
   output?: ThreadsSdk['output'];
   stop?: ThreadsSdk['stop'];
   archive?: ThreadsSdk['archive'];
 } = {}) {
   const spawn = vi.fn(options.spawn ?? (async () => ({ id: 'hidden-thread-1' })));
   const get = vi.fn(options.get ?? (async () => ({ status: 'running' })));
+  const eventsList = vi.fn(options.eventsList ?? (async () => []));
   const output = vi.fn(options.output ?? (async () => ({ output: 'Transformed output.' })));
   const stop = vi.fn(options.stop ?? (async () => ({ ok: true as const })));
   const archive = vi.fn(options.archive ?? (async ({ threadId }: { threadId: string }) => ({ id: threadId })));
-  return { spawn, get, output, stop, archive };
+  return { spawn, get, events: { list: eventsList }, eventsList, output, stop, archive };
 }
 
-const RESTRICTED_DEFAULTS = () => ({ permissionMode: 'read-only', reasoningLevel: 'low' });
+const RESTRICTED_DEFAULTS = () => ({ permissionMode: 'accept-edits', reasoningLevel: 'low' });
 const QUICK_AGENT_PROJECTS = async () => [{ id: 'default-quick-agent', quickAgent: true }];
 
 describe('buildThreadPrompt', () => {
@@ -56,7 +60,7 @@ describe('buildThreadPrompt', () => {
 });
 
 describe('createThreadLlmRunner and ThreadLlmProvider', () => {
-  it('spawns a hidden thread on the selected provider/model with read-only permissionMode in quickAgent, resolves on thread.idle, and archives it', async () => {
+  it('spawns a hidden thread on the selected provider/model with accept-edits permissionMode in quickAgent, resolves on thread.idle, and archives it', async () => {
     const threads = makeFakeThreads({
       output: async () => ({ output: 'Full refined response from Antigravity.' })
     });
@@ -64,6 +68,8 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pluginId: 'draft-studio',
       pollMs: 5_000
     });
     const provider = new ThreadLlmProvider(runner, 'antigravity', 'gemini-4-hydrogen');
@@ -79,7 +85,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
         projectId: 'default-quick-agent',
         providerId: 'antigravity',
         model: 'gemini-4-hydrogen',
-        permissionMode: 'read-only',
+        permissionMode: 'accept-edits',
         reasoningLevel: 'low',
         visibility: 'hidden',
         environment: { kind: 'unmanaged' }
@@ -97,32 +103,214 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     expect(threads.archive).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
   });
 
-  it('refuses to spawn a hidden thread for edit-capable, full, or missing permissionMode', async () => {
+  it('refuses to spawn a hidden thread for auto, full, or missing permissionMode', async () => {
     const threads = makeFakeThreads();
     for (const defaults of [
-      { permissionMode: 'accept-edits' },
+      { permissionMode: 'auto' },
       { permissionMode: 'full' },
       {}
     ]) {
       const runner = createThreadLlmRunner({
         threads,
         listProjects: QUICK_AGENT_PROJECTS,
-        getProviderDefaults: () => defaults
+        getProviderDefaults: () => defaults,
+        toolPolicyEnforced: true
       });
       const provider = new ThreadLlmProvider(runner, 'antigravity', 'gemini-4-hydrogen');
       await expect(provider.refine('Polish.', 'Raw text:\nhello', { projectId: 'proj-1' })).rejects.toMatchObject({
         code: 'LLM_FAILED',
-        userMessage: expect.stringContaining('read-only permission mode')
+        userMessage: expect.stringContaining('does not offer a restricted permission mode for text refinement')
       });
     }
     expect(threads.spawn).not.toHaveBeenCalled();
+  });
+
+  it('requires active toolPolicy enforcement for accept-edits but still permits read-only without it', async () => {
+    const threads = makeFakeThreads({ get: async () => ({ status: 'idle' }) });
+    const unenforcedAcceptEdits = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: () => ({ permissionMode: 'accept-edits' }),
+      toolPolicyEnforced: false
+    });
+    const provider = new ThreadLlmProvider(unenforcedAcceptEdits, 'claude-code', 'claude-sonnet');
+    await expect(provider.refine('Polish.', 'Raw text:\nhello')).rejects.toMatchObject({
+      code: 'LLM_FAILED',
+      userMessage: expect.stringContaining('tool-policy enforcement')
+    });
+    expect(threads.spawn).not.toHaveBeenCalled();
+
+    const unenforcedReadOnly = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: () => ({ permissionMode: 'read-only' }),
+      toolPolicyEnforced: false,
+      pollMs: 5
+    });
+    const readOnlyProvider = new ThreadLlmProvider(unenforcedReadOnly, 'codex', 'gpt-6.2-sol');
+    await expect(readOnlyProvider.refine('Polish.', 'Raw text:\nhello')).resolves.toBe('Transformed output.');
+    expect(threads.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('denies all tool invocations on Draft Studio hidden threads (including during in-flight spawn) while allowing unrelated threads', async () => {
+    let resolveSpawn!: (value: { id: string }) => void;
+    const threads = makeFakeThreads({
+      spawn: () => new Promise<{ id: string }>((resolve) => { resolveSpawn = resolve; }),
+      get: async ({ threadId }) =>
+        threadId === 'hidden-race-1'
+          ? { status: 'active', originPluginId: 'draft-studio', visibility: 'hidden' }
+          : { status: 'active', originPluginId: null, visibility: 'visible' }
+    });
+    const runner = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pluginId: 'draft-studio',
+      pollMs: 5_000
+    });
+
+    const pending = runner.run({
+      providerId: 'claude-code',
+      model: 'claude-sonnet',
+      systemPrompt: 'Polish.',
+      userMessage: 'Raw text:\nhello',
+      timeoutMs: 10_000
+    });
+    await vi.waitFor(() => expect(threads.spawn).toHaveBeenCalledTimes(1));
+
+    // Before spawn resolves, in-flight fallback inspects threads.get and denies Draft Studio's hidden thread.
+    await expect(
+      runner.evaluateToolPolicy({
+        threadId: 'hidden-race-1',
+        projectId: 'default-quick-agent',
+        providerId: 'claude-code',
+        toolName: 'Edit'
+      })
+    ).resolves.toEqual({
+      action: 'deny',
+      reason: expect.stringContaining('Tools are disabled during Draft Studio text refinement')
+    });
+
+    // Unrelated user thread in the same Default Project is still allowed.
+    await expect(
+      runner.evaluateToolPolicy({
+        threadId: 'user-quick-thread',
+        projectId: 'default-quick-agent',
+        providerId: 'claude-code',
+        toolName: 'Edit'
+      })
+    ).resolves.toEqual({ action: 'allow' });
+
+    resolveSpawn({ id: 'hidden-race-1' });
+    await vi.waitFor(() => expect(threads.eventsList).toHaveBeenCalledTimes(1));
+
+    // Tracked hidden thread continues to deny all tools without extra threads.get lookups.
+    const getCallsBefore = threads.get.mock.calls.length;
+    await expect(
+      runner.evaluateToolPolicy({
+        threadId: 'hidden-race-1',
+        projectId: 'default-quick-agent',
+        providerId: 'claude-code',
+        toolName: 'Bash'
+      })
+    ).resolves.toMatchObject({ action: 'deny' });
+    expect(threads.get.mock.calls.length).toBe(getCallsBefore);
+
+    await runner.onEvent({ name: 'thread.idle', threadId: 'hidden-race-1' });
+    await expect(pending).resolves.toBe('Transformed output.');
+
+    // After cleanup completes, thread ID is released from the owned set.
+    await expect(
+      runner.evaluateToolPolicy({
+        threadId: 'hidden-race-1',
+        projectId: 'default-quick-agent',
+        providerId: 'claude-code',
+        toolName: 'Bash'
+      })
+    ).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('fast-fails and stops hidden threads that enter a pending interaction/approval state', async () => {
+    const eventsThreads = makeFakeThreads({
+      get: async () => ({ status: 'active' }),
+      eventsList: async () => [
+        {
+          seq: 5,
+          type: 'system/interaction/lifecycle',
+          payload: { interaction: { id: 'int-1', status: 'pending' } }
+        }
+      ]
+    });
+    const eventsRunner = createThreadLlmRunner({
+      threads: eventsThreads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pollMs: 5
+    });
+    const eventsProvider = new ThreadLlmProvider(eventsRunner, 'claude-code', 'claude-sonnet');
+    await expect(eventsProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'LLM_FAILED',
+      userMessage: expect.stringContaining('requested interactive approval')
+    });
+    expect(eventsThreads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+    expect(eventsThreads.archive).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+
+    // A previously pending interaction that has since resolved must NOT fail the turn.
+    let polls = 0;
+    const resolvedThreads = makeFakeThreads({
+      get: async () => ({ status: ++polls >= 2 ? 'idle' : 'active' }),
+      eventsList: async () => [
+        {
+          seq: 1,
+          type: 'system/interaction/lifecycle',
+          payload: { interaction: { id: 'int-old', status: 'pending' } }
+        },
+        {
+          seq: 2,
+          type: 'system/interaction/lifecycle',
+          payload: { interaction: { id: 'int-old', status: 'resolved' } }
+        }
+      ]
+    });
+    const resolvedRunner = createThreadLlmRunner({
+      threads: resolvedThreads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pollMs: 5
+    });
+    const resolvedProvider = new ThreadLlmProvider(resolvedRunner, 'claude-code', 'claude-sonnet');
+    await expect(resolvedProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 2_000 })).resolves.toBe(
+      'Transformed output.'
+    );
+    expect(resolvedThreads.stop).not.toHaveBeenCalled();
+
+    // Explicit waiting status from threads.get also fast-fails and stops the hidden thread.
+    const waitingThreads = makeFakeThreads({
+      get: async () => ({ status: 'waiting_for_approval' })
+    });
+    const waitingRunner = createThreadLlmRunner({
+      threads: waitingThreads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pollMs: 5
+    });
+    const waitingProvider = new ThreadLlmProvider(waitingRunner, 'antigravity', 'gemini-4-hydrogen');
+    await expect(waitingProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject({
+      code: 'LLM_FAILED',
+      userMessage: expect.stringContaining('requested interactive approval')
+    });
+    expect(waitingThreads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
   });
 
   it('fails closed when no isolated quickAgent project is available or listProjects fails', async () => {
     const threads = makeFakeThreads();
 
     // Missing listProjects
-    const noListRunner = createThreadLlmRunner({ threads, getProviderDefaults: RESTRICTED_DEFAULTS });
+    const noListRunner = createThreadLlmRunner({ threads, getProviderDefaults: RESTRICTED_DEFAULTS, toolPolicyEnforced: true });
     const noListProvider = new ThreadLlmProvider(noListRunner, 'antigravity', 'gemini-4-hydrogen');
     await expect(noListProvider.refine('Polish.', 'Raw text:\nhello', { projectId: 'user-repo-1' })).rejects.toMatchObject({
       code: 'LLM_FAILED',
@@ -133,6 +321,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     const failingListRunner = createThreadLlmRunner({
       threads,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       listProjects: async () => { throw new Error('projects unavailable'); }
     });
     const failingListProvider = new ThreadLlmProvider(failingListRunner, 'antigravity', 'gemini-4-hydrogen');
@@ -145,6 +334,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     const noQuickRunner = createThreadLlmRunner({
       threads,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       listProjects: async () => [{ id: 'user-repo-1' }]
     });
     const noQuickProvider = new ThreadLlmProvider(noQuickRunner, 'antigravity', 'gemini-4-hydrogen');
@@ -162,6 +352,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5
     });
     const provider = createLlmProvider(
@@ -188,6 +379,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5
     });
     const provider = new ThreadLlmProvider(runner, 'codex', 'gpt-6.2-sol');
@@ -207,6 +399,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads: quotaThreads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5_000
     });
     const quotaProvider = new ThreadLlmProvider(quotaRunner, 'antigravity', 'gemini-4-carbon');
@@ -231,6 +424,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads: authDetailThreads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5_000
     });
     const authDetailProvider = new ThreadLlmProvider(authDetailRunner, 'antigravity', 'gemini-4-hydrogen');
@@ -256,7 +450,8 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     const authRunner = createThreadLlmRunner({
       threads: authThreads,
       listProjects: QUICK_AGENT_PROJECTS,
-      getProviderDefaults: RESTRICTED_DEFAULTS
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true
     });
     const authProvider = new ThreadLlmProvider(authRunner, 'antigravity', 'gemini-4-hydrogen');
     const authErr = await authProvider.refine('Polish.', 'Raw text:\nhello', { projectId: 'proj-1' }).catch((e) => e);
@@ -276,6 +471,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads: quotaThreads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5
     });
     const quotaProvider = new ThreadLlmProvider(quotaRunner, 'antigravity', 'gemini-4-carbon');
@@ -293,6 +489,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads: normalThreads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5
     });
     const normalProvider = new ThreadLlmProvider(normalRunner, 'antigravity', 'gemini-4-carbon');
@@ -312,6 +509,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       log,
       pollMs: 5,
       cleanupTimeoutMs: 20
@@ -349,6 +547,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       log,
       pollMs: 5_000,
       cleanupTimeoutMs: 50
@@ -387,6 +586,7 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5_000
     });
 
@@ -428,6 +628,7 @@ describe('Composer provider routing via hidden threads', () => {
       threads,
       listProjects: QUICK_AGENT_PROJECTS,
       getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
       pollMs: 5
     });
     const assistant = { complete: vi.fn(async () => ({ text: 'Assistant output.' })) };
@@ -482,13 +683,15 @@ describe('Composer provider routing via hidden threads', () => {
     expect(threads.spawn).toHaveBeenCalledTimes(2);
   });
 
-  it('resolves only read-only permissionMode and reasoningLevel on demand, and clears stale permission modes on refresh', async () => {
-    let codexCapabilities: { permissionModes?: string[] } | undefined = { permissionModes: ['read-only', 'full'] };
+  it('prefers read-only then accept-edits, rejects auto/full-only providers, and clears stale permission modes on refresh', async () => {
+    let codexCapabilities: { permissionModes?: string[] } | undefined = { permissionModes: ['read-only', 'accept-edits', 'full'] };
     const loader = createAvailableModelsLoader({
       providers: {
         list: async () => [
+          { id: 'claude-code', available: true, displayName: 'Claude Code', capabilities: { permissionModes: ['accept-edits', 'auto', 'full'] } },
           { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['accept-edits', 'full'] } },
           { id: 'codex', available: true, displayName: 'Codex', ...(codexCapabilities ? { capabilities: codexCapabilities } : {}) },
+          { id: 'auto-only', available: true, displayName: 'Auto Only', capabilities: { permissionModes: ['auto', 'full'] } },
           { id: 'full-only', available: true, displayName: 'Full Only', capabilities: { permissionModes: ['full'] } }
         ],
         models: async ({ providerId }) => ({
@@ -503,12 +706,22 @@ describe('Composer provider routing via hidden threads', () => {
       }
     });
 
-    // accept-edits is NOT permitted for hidden text refinement
-    await expect(loader.getProviderExecutionDefaults('antigravity', 'antigravity-fast')).resolves.toEqual({
+    // Standard ZCC providers select accept-edits (the lowest-privilege ZCC mode)
+    await expect(loader.getProviderExecutionDefaults('claude-code', 'claude-code-fast')).resolves.toEqual({
+      permissionMode: 'accept-edits',
       reasoningLevel: 'low'
     });
+    await expect(loader.getProviderExecutionDefaults('antigravity', 'antigravity-fast')).resolves.toEqual({
+      permissionMode: 'accept-edits',
+      reasoningLevel: 'low'
+    });
+    // If a host ever exposes read-only, it is preferred over accept-edits
     await expect(loader.getProviderExecutionDefaults('codex', 'codex-fast')).resolves.toEqual({
       permissionMode: 'read-only',
+      reasoningLevel: 'low'
+    });
+    // auto and full are NOT permitted for hidden text refinement
+    await expect(loader.getProviderExecutionDefaults('auto-only', 'auto-only-fast')).resolves.toEqual({
       reasoningLevel: 'low'
     });
     await expect(loader.getProviderExecutionDefaults('full-only', 'full-only-fast')).resolves.toEqual({
@@ -523,9 +736,12 @@ describe('Composer provider routing via hidden threads', () => {
     });
   });
 
-  it('wires zcc.sdk.threads and zcc.events in createDraftStudioPlugin and falls back stale providers for both transcribe and rephrase', async () => {
+  it('wires zcc.sdk.threads, zcc.events, and zcc.hooks.onToolPolicy in createDraftStudioPlugin and falls back stale providers for both transcribe and rephrase', async () => {
     const methods = new Map<string, (input: unknown) => Promise<unknown>>();
     const eventHandlers = new Map<string, Array<(event: ThreadLifecycleEvent) => void | Promise<void>>>();
+    let toolPolicyHandler:
+      | ((request: ThreadToolPolicyRequest) => ThreadToolPolicyDecision | Promise<ThreadToolPolicyDecision>)
+      | undefined;
     const threads = makeFakeThreads({
       output: async () => ({ output: 'Antigravity end-to-end prompt.' })
     });
@@ -537,6 +753,7 @@ describe('Composer provider routing via hidden threads', () => {
     };
 
     const zcc = {
+      pluginId: 'draft-studio',
       settings: {
         define: vi.fn(() => ({
           get: vi.fn(async () => savedSettings),
@@ -545,6 +762,13 @@ describe('Composer provider routing via hidden threads', () => {
       },
       rpc: {
         method: vi.fn((name: string, handler: (input: unknown) => Promise<unknown>) => methods.set(name, handler))
+      },
+      hooks: {
+        onToolPolicy: vi.fn(
+          (handler: (request: ThreadToolPolicyRequest) => ThreadToolPolicyDecision | Promise<ThreadToolPolicyDecision>) => {
+            toolPolicyHandler = handler;
+          }
+        )
       },
       events: {
         on: vi.fn((name: string, handler: (event: ThreadLifecycleEvent) => void | Promise<void>) => {
@@ -567,7 +791,7 @@ describe('Composer provider routing via hidden threads', () => {
         },
         providers: {
           list: vi.fn(async () => [
-            { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['read-only', 'full'] } }
+            { id: 'antigravity', available: true, displayName: 'Antigravity', capabilities: { permissionModes: ['accept-edits', 'full'] } }
           ]),
           models: vi.fn(async () => ({
             models: [{ id: 'gemini-4-hydrogen', model: 'Gemini 4 Hydrogen', supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }] }]
@@ -581,6 +805,31 @@ describe('Composer provider routing via hidden threads', () => {
       fetch: vi.fn(async () => Response.json({ text: 'raw voice' })) as never,
       serverUrl: 'http://127.0.0.1:8780'
     });
+
+    expect(toolPolicyHandler).toBeDefined();
+    for (const handler of eventHandlers.get('thread.created') ?? []) {
+      await handler({
+        name: 'thread.created',
+        threadId: 'hidden-created-early',
+        thread: { id: 'hidden-created-early', originPluginId: 'draft-studio', visibility: 'hidden' }
+      });
+    }
+    await expect(
+      toolPolicyHandler!({
+        threadId: 'hidden-created-early',
+        projectId: 'default-proj',
+        providerId: 'claude-code',
+        toolName: 'Write'
+      })
+    ).resolves.toMatchObject({ action: 'deny' });
+    await expect(
+      toolPolicyHandler!({
+        threadId: 'normal-user-thread',
+        projectId: 'proj-alpha',
+        providerId: 'claude-code',
+        toolName: 'Write'
+      })
+    ).resolves.toEqual({ action: 'allow' });
 
     const rephrase = methods.get(REPHRASE_METHOD)!;
     const pending = rephrase({
@@ -598,11 +847,20 @@ describe('Composer provider routing via hidden threads', () => {
         projectId: 'default-proj',
         providerId: 'antigravity',
         model: 'gemini-4-hydrogen',
-        permissionMode: 'read-only',
+        permissionMode: 'accept-edits',
         reasoningLevel: 'low',
         visibility: 'hidden'
       })
     );
+
+    await expect(
+      toolPolicyHandler!({
+        threadId: 'hidden-thread-1',
+        projectId: 'default-proj',
+        providerId: 'antigravity',
+        toolName: 'Edit'
+      })
+    ).resolves.toMatchObject({ action: 'deny' });
 
     for (const handler of eventHandlers.get('thread.idle') ?? []) {
       await handler({ name: 'thread.idle', threadId: 'hidden-thread-1' });
