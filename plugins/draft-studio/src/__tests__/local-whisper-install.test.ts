@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RuntimeArtifact } from '../server/localWhisper/artifacts.ts';
+import { LEGACY_RUNTIME_ARTIFACTS, selectRuntimeArtifact, type RuntimeArtifact } from '../server/localWhisper/artifacts.ts';
 import { assertSafeEntries, extractArchive, runCommand, systemTar } from '../server/localWhisper/extract.ts';
-import { installedRuntime, installRuntime, runtimeDirectory } from '../server/localWhisper/install.ts';
+import { findUsableRuntime, installedRuntime, installRuntime, runtimeDirectory, serverExecutable } from '../server/localWhisper/install.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
 const HOST_PLATFORM: RuntimeArtifact['platform'] = IS_WINDOWS ? 'win32' : 'linux';
@@ -111,19 +111,22 @@ describe('extractArchive', () => {
 });
 
 describe('installRuntime', () => {
-  async function fixtureArtifact(files: Record<string, string>) {
+  async function fixtureArtifact(files: Record<string, string>, overrides: Partial<RuntimeArtifact> = {}) {
     const archive = await makeArchive(files, 'runtime.tar.gz');
     const bytes = await readFile(archive);
     const artifact: RuntimeArtifact = {
       platform: HOST_PLATFORM,
       arch: 'x64',
+      version: '0.0.12',
+      accelerator: 'cpu',
       url: 'https://example.test/releases/whisper-bin.tar.gz',
       size: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex'),
       archive: 'tar.gz',
       serverEntry: `pkg/${SERVER_NAME}`,
       requirements: [],
-      verified: true
+      verified: true,
+      ...overrides
     };
     const fetchSpy = vi.fn(async () => new Response(bytes));
     return { artifact, fetchSpy };
@@ -138,10 +141,41 @@ describe('installRuntime', () => {
     expect(await readFile(executable, 'utf8')).toBe('server');
     if (!IS_WINDOWS) expect((await stat(executable)).mode & 0o111).not.toBe(0);
     expect(await readdir(join(root(), 'downloads'))).toEqual([]);
-    expect(JSON.parse(await readFile(join(runtimeDirectory(root(), artifact), 'installed.json'), 'utf8'))).toMatchObject({ sha256: artifact.sha256 });
+    expect(JSON.parse(await readFile(join(runtimeDirectory(root(), artifact), 'installed.json'), 'utf8'))).toMatchObject({
+      version: '0.0.12',
+      accelerator: 'cpu',
+      sha256: artifact.sha256
+    });
 
     expect(await installRuntime({ artifact, root: root(), fetch: fetchSpy })).toBe(executable);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps accelerated runtimes in a separate folder from CPU installs', async () => {
+    const { artifact: cpu } = await fixtureArtifact({ [`pkg/${SERVER_NAME}`]: 'cpu' }, { accelerator: 'cpu' });
+    const { artifact: vulkan } = await fixtureArtifact({ [`pkg/${SERVER_NAME}`]: 'gpu' }, { accelerator: 'vulkan' });
+    expect(runtimeDirectory(root(), vulkan)).not.toBe(runtimeDirectory(root(), cpu));
+    expect(runtimeDirectory(root(), vulkan)).toMatch(/0\.0\.12-(win32|linux)-x64-vulkan$/);
+  });
+
+  it('reuses a verified legacy Windows x64 v1.9.5 runtime and cleans it up once replaced', async () => {
+    const legacy = LEGACY_RUNTIME_ARTIFACTS[0];
+    const currentSelection = selectRuntimeArtifact({ platform: 'win32', arch: 'x64' });
+    expect(currentSelection.ok).toBe(true);
+    if (!currentSelection.ok) return;
+
+    const legacyExe = serverExecutable(root(), legacy);
+    await mkdir(dirname(legacyExe), { recursive: true });
+    await writeFile(legacyExe, 'legacy-server');
+    await writeFile(join(runtimeDirectory(root(), legacy), 'installed.json'), JSON.stringify({ sha256: legacy.sha256 }));
+
+    const foundLegacy = await findUsableRuntime(root(), currentSelection.artifact);
+    expect(foundLegacy).toEqual({ executable: legacyExe, artifact: legacy, legacy: true });
+
+    const { artifact: replacement, fetchSpy } = await fixtureArtifact({ [`pkg/${SERVER_NAME}`]: 'new-server' }, { platform: 'win32', arch: 'x64', accelerator: 'cpu' });
+    const newExe = await installRuntime({ artifact: replacement, root: root(), fetch: fetchSpy, ...freeSpace });
+    expect(await findUsableRuntime(root(), replacement)).toEqual({ executable: newExe, artifact: replacement, legacy: false });
+    await expect(stat(runtimeDirectory(root(), legacy))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('reinstalls when the pinned hash changes', async () => {

@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { BUSY_POLL_MS, describePrivacy, describeRuntime, formatSize, LocalWhisperSettings } from '../app/LocalWhisperSettings.tsx';
+import {
+  acceleratorLabel,
+  BUSY_POLL_MS,
+  describePrivacy,
+  describeRuntime,
+  formatSize,
+  LocalWhisperSettings
+} from '../app/LocalWhisperSettings.tsx';
 import { LOCAL_WHISPER_METHODS, type LocalWhisperStateView } from '../shared/protocol.ts';
 
 afterEach(() => {
@@ -17,7 +24,7 @@ const MODELS: LocalWhisperStateView['models'] = [
 function makeState(overrides: Partial<LocalWhisperStateView> = {}): LocalWhisperStateView {
   return {
     platform: { supported: true },
-    runtime: { status: 'not-installed', version: 'v1.9.5', requirements: ['Microsoft Visual C++ 2015–2022 Redistributable'] },
+    runtime: { status: 'not-installed', version: '0.0.12', requirements: ['Microsoft Visual C++ 2015–2022 Redistributable'] },
     server: { state: 'stopped' },
     activeModelId: null,
     models: MODELS,
@@ -33,23 +40,33 @@ function setup(state: LocalWhisperStateView, props: { sttProvider?: string; llmP
   return { call, onApplyPreset };
 }
 
+describe('acceleratorLabel', () => {
+  it('formats Metal, Vulkan, and CPU labels', () => {
+    expect(acceleratorLabel('metal')).toBe('Metal GPU');
+    expect(acceleratorLabel('vulkan')).toBe('Vulkan GPU');
+    expect(acceleratorLabel('cpu')).toBe('CPU');
+    expect(acceleratorLabel(undefined)).toBe('CPU');
+  });
+});
+
 describe('describeRuntime', () => {
   it.each([
     [makeState(), 'Runtime not installed', 'Install runtime'],
-    [makeState({ runtime: { status: 'installing', version: 'v1.9.5', requirements: [], progress: 0.42 } }), 'Installing runtime… 42%', 'Cancel'],
-    [makeState({ runtime: { status: 'installed', version: 'v1.9.5', requirements: [] } }), 'Runtime installed', undefined],
-    [makeState({ runtime: { status: 'installed', version: 'v1.9.5', requirements: [] }, activeModelId: 'base' }), 'Stopped', 'Start'],
-    [makeState({ runtime: { status: 'installed', version: 'v1.9.5', requirements: [] }, activeModelId: 'base', server: { state: 'starting', modelId: 'base' } }), 'Starting…', undefined],
-    [makeState({ runtime: { status: 'installed', version: 'v1.9.5', requirements: [] }, activeModelId: 'base', server: { state: 'running', modelId: 'base' } }), 'Running', 'Stop'],
-    [makeState({ runtime: { status: 'installed', version: 'v1.9.5', requirements: [] }, activeModelId: 'base', server: { state: 'crashed', modelId: 'base', exitCode: 134 } }), 'Stopped unexpectedly', 'Restart']
+    [makeState({ runtime: { status: 'installing', version: '0.0.12', requirements: [], progress: 0.42 } }), 'Installing runtime… 42%', 'Cancel'],
+    [makeState({ runtime: { status: 'installed', version: '0.0.12', requirements: [] } }), 'Runtime installed', undefined],
+    [makeState({ runtime: { status: 'installed', version: '0.0.12', requirements: [] }, activeModelId: 'base' }), 'Stopped', 'Start'],
+    [makeState({ runtime: { status: 'installed', version: '0.0.12', requirements: [] }, activeModelId: 'base', server: { state: 'starting', modelId: 'base' } }), 'Starting…', undefined],
+    [makeState({ runtime: { status: 'installed', version: '0.0.12', requirements: [] }, activeModelId: 'base', server: { state: 'running', modelId: 'base' } }), 'Running', 'Stop'],
+    [makeState({ runtime: { status: 'installed', version: '0.0.12', requirements: [] }, activeModelId: 'base', server: { state: 'crashed', modelId: 'base', exitCode: 134 } }), 'Stopped unexpectedly', 'Restart']
   ])('describes %#', (state, title, action) => {
     const view = describeRuntime(state);
     expect(view.title).toBe(title);
     expect(view.action?.label).toBe(action);
   });
 
-  it('names the system requirements before install', () => {
+  it('names the system requirements and accelerator before install', () => {
     expect(describeRuntime(makeState()).detail).toContain('Visual C++');
+    expect(describeRuntime(makeState({ runtime: { status: 'not-installed', version: '0.0.12', requirements: [], accelerator: 'metal' } })).detail).toContain('Metal GPU');
   });
 });
 
@@ -80,6 +97,44 @@ describe('LocalWhisperSettings', () => {
     expect(call).toHaveBeenCalledWith(LOCAL_WHISPER_METHODS.downloadModel, { modelId: 'base' });
   });
 
+  it('offers an Update runtime action when a legacy runtime is active', async () => {
+    const state = makeState({
+      runtime: { status: 'installed', version: 'v1.9.5', requirements: [], accelerator: 'cpu', updateAvailable: true },
+      activeModelId: 'base'
+    });
+    const { call } = setup(state);
+    fireEvent.click(await screen.findByRole('button', { name: 'Update runtime' }));
+    expect(call).toHaveBeenCalledWith(LOCAL_WHISPER_METHODS.installRuntime, undefined);
+  });
+
+  it('shows hardware acceleration switcher when multiple accelerators are available', async () => {
+    const state = makeState({
+      runtime: { status: 'installed', version: '0.0.12', requirements: [], accelerator: 'cpu', availableAccelerators: ['cpu', 'vulkan'] }
+    });
+    const { call } = setup(state);
+    const vulkanBtn = await screen.findByRole('button', { name: 'Vulkan GPU' });
+    fireEvent.click(vulkanBtn);
+    expect(call).toHaveBeenCalledWith(LOCAL_WHISPER_METHODS.setAccelerator, { accelerator: 'vulkan' });
+  });
+
+  it('adapts acceleration description to the platform available accelerators', async () => {
+    const state = makeState({
+      runtime: { status: 'installed', version: '0.0.12', requirements: [], accelerator: 'metal', availableAccelerators: ['metal', 'cpu'] }
+    });
+    setup(state);
+    expect(await screen.findByText(/Apple Metal GPU acceleration/)).toBeTruthy();
+  });
+
+  it('disables hardware acceleration switcher while the server is starting', async () => {
+    const state = makeState({
+      runtime: { status: 'installed', version: '0.0.12', requirements: [], accelerator: 'cpu', availableAccelerators: ['cpu', 'vulkan'] },
+      server: { state: 'starting', modelId: 'base' }
+    });
+    setup(state);
+    const vulkanBtn = (await screen.findByRole('button', { name: 'Vulkan GPU' })) as HTMLButtonElement;
+    expect(vulkanBtn.disabled).toBe(true);
+  });
+
   it('shows download progress with a cancel action', async () => {
     const { call } = setup(makeState({ models: [{ ...MODELS[1], status: 'downloading', progress: 0.5 }] }));
     const bar = await screen.findByRole('progressbar', { name: 'Downloading Base' });
@@ -90,13 +145,14 @@ describe('LocalWhisperSettings', () => {
 
   it('lets an installed model be used, and protects the active one from removal', async () => {
     const state = makeState({
-      runtime: { status: 'installed', version: 'v1.9.5', requirements: [] },
+      runtime: { status: 'installed', version: '0.0.12', requirements: [], accelerator: 'metal', availableAccelerators: ['metal'] },
       activeModelId: 'base',
       server: { state: 'running', modelId: 'base' },
       models: MODELS.map((model) => ({ ...model, status: 'installed' as const }))
     });
     const { call } = setup(state);
     await screen.findByText('Ready');
+    expect(screen.getByText('Metal GPU')).toBeTruthy();
     const [tinyRow, baseRow] = screen.getAllByRole('row').slice(1);
     expect(within(baseRow).getByText('Active')).toBeTruthy();
     expect((within(baseRow).getByRole('button', { name: 'Remove Base' }) as HTMLButtonElement).disabled).toBe(true);
@@ -106,8 +162,8 @@ describe('LocalWhisperSettings', () => {
   });
 
   it('explains an unsupported computer without offering install', async () => {
-    setup(makeState({ platform: { supported: false, message: "Local Whisper isn't available for macOS arm64 yet." } }));
-    expect(await screen.findByText(/macOS arm64/)).toBeTruthy();
+    setup(makeState({ platform: { supported: false, message: "Local Whisper isn't available for freebsd x64 yet." } }));
+    expect(await screen.findByText(/freebsd x64/)).toBeTruthy();
     expect(screen.getByText('Unavailable')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Install runtime' })).toBeNull();
     expect(screen.queryByRole('table')).toBeNull();

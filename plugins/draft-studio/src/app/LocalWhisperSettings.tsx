@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { LOCAL_WHISPER_METHODS, type LocalWhisperModelView, type LocalWhisperResponse, type LocalWhisperStateView } from '../shared/protocol.ts';
+import {
+  LOCAL_WHISPER_METHODS,
+  type LocalWhisperAccelerator,
+  type LocalWhisperModelView,
+  type LocalWhisperResponse,
+  type LocalWhisperStateView
+} from '../shared/protocol.ts';
 
 type Rpc = { call(method: string, input?: unknown): Promise<unknown> };
 
@@ -10,6 +16,19 @@ export const IDLE_POLL_MS = 5000;
 export function formatSize(bytes: number): string {
   if (bytes >= 1000 ** 3) return `${(bytes / 1000 ** 3).toFixed(1)} GB`;
   return `${Math.round(bytes / 1000 ** 2)} MB`;
+}
+
+export function acceleratorLabel(accelerator: LocalWhisperAccelerator | undefined): string {
+  if (accelerator === 'metal') return 'Metal GPU';
+  if (accelerator === 'vulkan') return 'Vulkan GPU';
+  return 'CPU';
+}
+
+function describeAccelerators(availableAccelerators: LocalWhisperAccelerator[]): string {
+  const gpu = availableAccelerators.find((acc) => acc !== 'cpu');
+  if (gpu === 'vulkan') return 'Use Vulkan GPU acceleration when supported, with automatic CPU fallback.';
+  if (gpu === 'metal') return 'Use Apple Metal GPU acceleration when supported, or switch to CPU.';
+  return 'Choose which hardware backend Local Whisper uses for transcription.';
 }
 
 function isBusy(state: LocalWhisperStateView): boolean {
@@ -100,21 +119,48 @@ interface RuntimeView {
 /** Describes the runtime and server row. Pure, so each state is easy to test. */
 export function describeRuntime(state: LocalWhisperStateView): RuntimeView {
   const { runtime, server, activeModelId } = state;
+  const accelSuffix = runtime.accelerator ? ` · ${acceleratorLabel(runtime.accelerator)}` : '';
   if (runtime.status === 'not-installed') {
-    return { tone: 'idle', title: 'Runtime not installed', detail: `whisper.cpp ${runtime.version} · requires ${runtime.requirements.join(', ') || 'no extra components'}`, action: { label: 'Install runtime', method: LOCAL_WHISPER_METHODS.installRuntime, primary: true } };
+    const reqText = runtime.requirements.length > 0 ? `requires ${runtime.requirements.join(', ')}` : 'no extra components';
+    return {
+      tone: 'idle',
+      title: 'Runtime not installed',
+      detail: `whisper.cpp ${runtime.version}${accelSuffix} · ${reqText}`,
+      action: { label: 'Install runtime', method: LOCAL_WHISPER_METHODS.installRuntime, primary: true }
+    };
   }
   if (runtime.status === 'installing') {
-    return { tone: 'busy', title: `Installing runtime… ${Math.round((runtime.progress ?? 0) * 100)}%`, detail: 'Verifying the download as it arrives.', action: { label: 'Cancel', method: LOCAL_WHISPER_METHODS.cancelRuntimeInstall } };
+    return {
+      tone: 'busy',
+      title: `Installing runtime… ${Math.round((runtime.progress ?? 0) * 100)}%`,
+      detail: 'Verifying the download as it arrives.',
+      action: { label: 'Cancel', method: LOCAL_WHISPER_METHODS.cancelRuntimeInstall }
+    };
   }
   if (server.state === 'running') {
-    return { tone: 'ok', title: 'Running', detail: `Model ${server.modelId} · on this device (127.0.0.1) · managed by Draft Studio`, action: { label: 'Stop', method: LOCAL_WHISPER_METHODS.stop } };
+    return {
+      tone: 'ok',
+      title: 'Running',
+      detail: `Model ${server.modelId}${accelSuffix} · on this device (127.0.0.1) · managed by Draft Studio`,
+      action: { label: 'Stop', method: LOCAL_WHISPER_METHODS.stop }
+    };
   }
   if (server.state === 'starting') return { tone: 'busy', title: 'Starting…', detail: `Loading model ${server.modelId}.` };
   if (server.state === 'crashed') {
-    return { tone: 'err', title: 'Stopped unexpectedly', detail: `Exit code ${server.exitCode ?? 'unknown'}. Logs contain no audio or transcripts.`, action: { label: 'Restart', method: LOCAL_WHISPER_METHODS.start, primary: true } };
+    return {
+      tone: 'err',
+      title: 'Stopped unexpectedly',
+      detail: `Exit code ${server.exitCode ?? 'unknown'}. Logs contain no audio or transcripts.`,
+      action: { label: 'Restart', method: LOCAL_WHISPER_METHODS.start, primary: true }
+    };
   }
-  if (!activeModelId) return { tone: 'warn', title: 'Runtime installed', detail: 'Download a model below and choose Use to start.' };
-  return { tone: 'warn', title: 'Stopped', detail: 'Starts automatically when you dictate.', action: { label: 'Start', method: LOCAL_WHISPER_METHODS.start } };
+  if (!activeModelId) return { tone: 'warn', title: 'Runtime installed', detail: `Download a model below and choose Use to start.${accelSuffix}` };
+  return {
+    tone: 'warn',
+    title: 'Stopped',
+    detail: `Starts automatically when you dictate.${accelSuffix}`,
+    action: { label: 'Start', method: LOCAL_WHISPER_METHODS.start }
+  };
 }
 
 function ModelRow({ model, state, pending, onRun }: { model: LocalWhisperModelView; state: LocalWhisperStateView; pending: string | null; onRun: (key: string, method: string, input?: unknown) => void }) {
@@ -172,7 +218,6 @@ export interface LocalWhisperSettingsProps {
 /** Settings → Local Whisper: runtime status, model catalog, and the offline preset. */
 export function LocalWhisperSettings({ rpc, sttProvider, llmProvider, onApplyPreset, onReadyChange }: LocalWhisperSettingsProps) {
   const { state, error, pending, run } = useLocalWhisper(rpc);
-  const privacy = describePrivacy(sttProvider, llmProvider);
   const ready = Boolean(state?.platform.supported && state.runtime.status === 'installed' && state.activeModelId !== null);
   const lastReadyRef = useRef<boolean | null>(null);
   const onReadyChangeRef = useRef(onReadyChange);
@@ -180,42 +225,108 @@ export function LocalWhisperSettings({ rpc, sttProvider, llmProvider, onApplyPre
 
   useEffect(() => {
     if (!state) return;
-    if (lastReadyRef.current !== null && lastReadyRef.current !== ready) {
-      onReadyChangeRef.current?.(ready);
-    }
+    if (lastReadyRef.current !== null && lastReadyRef.current !== ready) onReadyChangeRef.current?.(ready);
     lastReadyRef.current = ready;
   }, [state, ready]);
 
+  const accelerators = state?.runtime.availableAccelerators ?? [];
+  const accelDisabled = pending !== null || state?.runtime.status === 'installing' || state?.server.state === 'starting';
+
   return (
     <section className="ds-pane" style={{ flex: 'none' }} aria-labelledby="ds-lw-title">
-      <div className="ds-pane-header">
-        <h2 id="ds-lw-title" className="ds-pane-title" style={{ margin: 0 }}>Local Whisper</h2>
-        <span className="ds-tag">{!state ? 'Loading…' : !state.platform.supported ? 'Unavailable' : ready ? 'Ready' : 'Not set up'}</span>
-      </div>
+      <SettingsHeader state={state} ready={ready} />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: 14 }}>
         <p style={{ ...mutedSmall, margin: 0 }}>Transcribe on this device. Audio is never sent anywhere when Local Whisper is the speech provider.</p>
         {(error || state?.lastError) && <div role="alert" style={{ ...rowStyle, borderColor: 'var(--ds-danger)', color: 'var(--ds-danger)', fontSize: 12 }}>{error ?? state?.lastError?.message}</div>}
         {state && !state.platform.supported && <div style={rowStyle}><StatusDot tone="err" /><div><strong>Not available on this computer</strong><div style={mutedSmall}>{state.platform.message}</div></div></div>}
         {state?.platform.supported && <RuntimeRow state={state} pending={pending} onRun={run} />}
-        {state?.platform.supported && (
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-              <span className="ds-field-label">Models · multilingual</span>
-              <span style={mutedSmall}>Stored in this computer's app data</span>
-            </div>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-              <thead><tr>{['Model', 'Size', 'Status', ''].map((h) => <th key={h} style={{ textAlign: 'left', ...mutedSmall, fontWeight: 600, padding: '4px 6px' }}>{h}</th>)}</tr></thead>
-              <tbody>{state.models.map((model) => <ModelRow key={model.id} model={model} state={state} pending={pending} onRun={run} />)}</tbody>
-            </table>
-          </div>
+        {state?.platform.supported && accelerators.length > 1 && (
+          <AcceleratorRow
+            accelerator={state.runtime.accelerator}
+            availableAccelerators={accelerators}
+            disabled={accelDisabled}
+            onSelect={(acc) => run(`accel:${acc}`, LOCAL_WHISPER_METHODS.setAccelerator, { accelerator: acc })}
+          />
         )}
-        <div style={rowStyle}>
-          <StatusDot tone={privacy.offline ? 'ok' : 'warn'} />
-          <div style={{ flex: 1 }}><strong>{privacy.offline ? 'Fully offline' : 'Not fully offline'}</strong><div style={mutedSmall}>{privacy.text}</div></div>
-          {!privacy.offline && <button type="button" className="ds-btn" onClick={() => onApplyPreset({ sttProvider: 'local-whisper', llmProvider: 'none' })}>Use offline preset</button>}
-        </div>
+        {state?.platform.supported && <ModelsSection state={state} pending={pending} onRun={run} />}
+        <PrivacyRow sttProvider={sttProvider} llmProvider={llmProvider} onApplyPreset={onApplyPreset} />
       </div>
     </section>
+  );
+}
+
+function SettingsHeader({ state, ready }: { state: LocalWhisperStateView | null; ready: boolean }) {
+  return (
+    <div className="ds-pane-header">
+      <h2 id="ds-lw-title" className="ds-pane-title" style={{ margin: 0 }}>Local Whisper</h2>
+      <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+        {state?.platform.supported && state.runtime.accelerator && (
+          <span className="ds-tag">{acceleratorLabel(state.runtime.accelerator)}</span>
+        )}
+        <span className="ds-tag">{!state ? 'Loading…' : !state.platform.supported ? 'Unavailable' : ready ? 'Ready' : 'Not set up'}</span>
+      </div>
+    </div>
+  );
+}
+
+interface AcceleratorRowProps {
+  accelerator: LocalWhisperAccelerator | undefined;
+  availableAccelerators: LocalWhisperAccelerator[];
+  disabled: boolean;
+  onSelect: (accelerator: LocalWhisperAccelerator) => void;
+}
+
+function AcceleratorRow({ accelerator, availableAccelerators, disabled, onSelect }: AcceleratorRowProps) {
+  return (
+    <div style={{ ...rowStyle, alignItems: 'center' }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <strong>Hardware acceleration</strong>
+        <div style={mutedSmall}>{describeAccelerators(availableAccelerators)}</div>
+      </div>
+      <div style={{ display: 'inline-flex', gap: 6 }}>
+        {availableAccelerators.map((acc) => {
+          const selected = accelerator === acc;
+          return (
+            <button
+              key={acc}
+              type="button"
+              className={selected ? 'ds-btn ds-btn-primary' : 'ds-btn'}
+              aria-pressed={selected}
+              disabled={selected || disabled}
+              onClick={() => onSelect(acc)}
+            >
+              {acceleratorLabel(acc)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ModelsSection({ state, pending, onRun }: { state: LocalWhisperStateView; pending: string | null; onRun: (key: string, method: string, input?: unknown) => void }) {
+  return (
+    <div>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <span className="ds-field-label">Models · multilingual</span>
+        <span style={mutedSmall}>Stored in this computer's app data</span>
+      </div>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
+        <thead><tr>{['Model', 'Size', 'Status', ''].map((h) => <th key={h} style={{ textAlign: 'left', ...mutedSmall, fontWeight: 600, padding: '4px 6px' }}>{h}</th>)}</tr></thead>
+        <tbody>{state.models.map((model) => <ModelRow key={model.id} model={model} state={state} pending={pending} onRun={onRun} />)}</tbody>
+      </table>
+    </div>
+  );
+}
+
+function PrivacyRow({ sttProvider, llmProvider, onApplyPreset }: { sttProvider?: string; llmProvider?: string; onApplyPreset: (patch: Record<string, string>) => void }) {
+  const privacy = describePrivacy(sttProvider, llmProvider);
+  return (
+    <div style={rowStyle}>
+      <StatusDot tone={privacy.offline ? 'ok' : 'warn'} />
+      <div style={{ flex: 1 }}><strong>{privacy.offline ? 'Fully offline' : 'Not fully offline'}</strong><div style={mutedSmall}>{privacy.text}</div></div>
+      {!privacy.offline && <button type="button" className="ds-btn" onClick={() => onApplyPreset({ sttProvider: 'local-whisper', llmProvider: 'none' })}>Use offline preset</button>}
+    </div>
   );
 }
 
@@ -229,11 +340,18 @@ function RuntimeRow({ state, pending, onRun }: { state: LocalWhisperStateView; p
         <div style={mutedSmall}>{view.detail}</div>
         {state.runtime.status === 'installing' && <div style={{ marginTop: 6 }}><ProgressBar value={state.runtime.progress ?? 0} label="Installing runtime" /></div>}
       </div>
-      {view.action && (
-        <button type="button" className={view.action.primary ? 'ds-btn ds-btn-primary' : 'ds-btn'} disabled={pending === 'runtime'} onClick={() => onRun('runtime', view.action!.method)}>
-          {view.action.label}
-        </button>
-      )}
+      <div style={{ display: 'inline-flex', gap: 6 }}>
+        {state.runtime.status === 'installed' && state.runtime.updateAvailable && (
+          <button type="button" className="ds-btn" disabled={pending !== null} onClick={() => onRun('runtime', LOCAL_WHISPER_METHODS.installRuntime)}>
+            Update runtime
+          </button>
+        )}
+        {view.action && (
+          <button type="button" className={view.action.primary ? 'ds-btn ds-btn-primary' : 'ds-btn'} disabled={pending === 'runtime'} onClick={() => onRun('runtime', view.action!.method)}>
+            {view.action.label}
+          </button>
+        )}
+      </div>
     </div>
   );
 }

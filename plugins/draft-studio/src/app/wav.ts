@@ -18,8 +18,10 @@ export interface DecodedAudio {
 export type AudioDecoder = (bytes: ArrayBuffer, sampleRate: number) => Promise<DecodedAudio>;
 
 /**
- * Browser decoder. An OfflineAudioContext at 16 kHz makes decodeAudioData resample as it
- * decodes, and needs no user gesture or audio output device.
+ * Browser decoder. An OfflineAudioContext at 16 kHz makes Chromium resample as it decodes
+ * without needing a user gesture or audio output device. WebKit/WKWebView may ignore the
+ * requested rate and return the source rate (44.1/48 kHz), which `convertRecordingToWav`
+ * resamples afterwards.
  */
 export const browserAudioDecoder: AudioDecoder = async (bytes, sampleRate) => {
   const context = new OfflineAudioContext(1, 1, sampleRate);
@@ -40,6 +42,86 @@ export function downmixToMono(channels: Float32Array[]): Float32Array {
     mono[i] = sum / channels.length;
   }
   return mono;
+}
+
+/**
+ * Pure-JS resampler fallback when OfflineAudioContext cannot render at `toRate`.
+ * Applies a Hann-windowed sinc anti-aliasing low-pass filter when downsampling so energy
+ * above `toRate / 2` does not fold into the speech band; uses linear interpolation when upsampling.
+ */
+export function resampleFallback(samples: Float32Array, fromRate: number, toRate: number): Float32Array {
+  if (!Number.isFinite(fromRate) || !Number.isFinite(toRate) || fromRate <= 0 || toRate <= 0) {
+    throw new Error('invalid sample rate');
+  }
+  if (fromRate === toRate || samples.length === 0) return samples;
+  const ratio = fromRate / toRate;
+  const outputLength = Math.max(1, Math.round(samples.length / ratio));
+  const output = new Float32Array(outputLength);
+  const last = samples.length - 1;
+
+  if (ratio > 1) {
+    const cutoff = 0.45 / ratio;
+    const radius = Math.max(4, Math.ceil(3 * ratio));
+    const twoPiCutoff = 2 * Math.PI * cutoff;
+    const windowScale = Math.PI / (radius + 1);
+    for (let i = 0; i < outputLength; i += 1) {
+      const center = i * ratio;
+      const start = Math.max(0, Math.floor(center) - radius);
+      const end = Math.min(last, Math.ceil(center) + radius);
+      let sum = 0;
+      let weightSum = 0;
+      for (let k = start; k <= end; k += 1) {
+        const dx = k - center;
+        const angle = twoPiCutoff * dx;
+        const sinc = angle === 0 ? 1 : Math.sin(angle) / angle;
+        const hann = 0.5 * (1 + Math.cos(windowScale * dx));
+        const weight = sinc * hann;
+        sum += samples[k] * weight;
+        weightSum += weight;
+      }
+      output[i] = weightSum !== 0 ? sum / weightSum : 0;
+    }
+    return output;
+  }
+
+  for (let i = 0; i < outputLength; i += 1) {
+    const position = i * ratio;
+    const index = Math.min(Math.floor(position), last);
+    const next = Math.min(index + 1, last);
+    const weight = position - index;
+    output[i] = samples[index] + (samples[next] - samples[index]) * weight;
+  }
+  return output;
+}
+
+/**
+ * Resamples mono samples to `toRate`. Uses Web Audio's OfflineAudioContext when available
+ * and falls back to `resampleFallback` on engines that ignore the requested rate or lack the API.
+ */
+export async function resampleMono(samples: Float32Array, fromRate: number, toRate: number): Promise<Float32Array> {
+  if (!Number.isFinite(fromRate) || !Number.isFinite(toRate) || fromRate <= 0 || toRate <= 0) {
+    throw new Error('invalid sample rate');
+  }
+  if (fromRate === toRate || samples.length === 0) return samples;
+  if (typeof OfflineAudioContext === 'function') {
+    try {
+      const targetLength = Math.max(1, Math.round((samples.length * toRate) / fromRate));
+      const context = new OfflineAudioContext(1, targetLength, toRate);
+      const sourceBuffer = context.createBuffer(1, samples.length, fromRate);
+      sourceBuffer.getChannelData(0).set(samples);
+      const source = context.createBufferSource();
+      source.buffer = sourceBuffer;
+      source.connect(context.destination);
+      source.start(0);
+      const rendered = await context.startRendering();
+      if (rendered.sampleRate === toRate && rendered.length > 0) {
+        return rendered.getChannelData(0);
+      }
+    } catch {
+      // Fall through to deterministic JS resampling below.
+    }
+  }
+  return resampleFallback(samples, fromRate, toRate);
 }
 
 /** Encodes mono float samples in [-1, 1] as a 16-bit PCM WAV file. Out-of-range samples are clipped. */
@@ -82,8 +164,12 @@ export async function convertRecordingToWav(audio: RecordedAudio, decode: AudioD
   let wav: Uint8Array<ArrayBuffer>;
   try {
     const decoded = await decode(base64ToBytes(audio.base64), WHISPER_SAMPLE_RATE);
-    if (decoded.sampleRate !== WHISPER_SAMPLE_RATE) throw new Error('decoder ignored the requested sample rate');
-    wav = encodeWav(downmixToMono(decoded.channels), WHISPER_SAMPLE_RATE);
+    if (!Number.isFinite(decoded.sampleRate) || decoded.sampleRate <= 0) {
+      throw new Error('decoder returned an invalid sample rate');
+    }
+    const mono = downmixToMono(decoded.channels);
+    const resampled = decoded.sampleRate === WHISPER_SAMPLE_RATE ? mono : await resampleMono(mono, decoded.sampleRate, WHISPER_SAMPLE_RATE);
+    wav = encodeWav(resampled, WHISPER_SAMPLE_RATE);
   } catch {
     throw new RecordingError('RECORDING_FAILED', CONVERSION_FAILED_MESSAGE);
   }

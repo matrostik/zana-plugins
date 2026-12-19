@@ -6,6 +6,8 @@ import {
   downmixToMono,
   encodeWav,
   prepareAudioForUpload,
+  resampleFallback,
+  resampleMono,
   WHISPER_SAMPLE_RATE,
   type AudioDecoder
 } from '../app/wav.ts';
@@ -55,6 +57,45 @@ describe('downmixToMono', () => {
   });
 });
 
+describe('resampleFallback & resampleMono', () => {
+  it('downsamples 48 kHz to 16 kHz while preserving DC and attenuating above-Nyquist energy', () => {
+    const constant = new Float32Array(48).fill(0.5);
+    const downConstant = resampleFallback(constant, 48000, 16000);
+    expect(downConstant.length).toBe(16);
+    for (const sample of downConstant) {
+      expect(sample).toBeCloseTo(0.5, 4);
+    }
+
+    // 24 kHz alternating +1/-1 is well above the 8 kHz Nyquist of 16 kHz output and must not alias.
+    const nyquistTone = Float32Array.from({ length: 96 }, (_, i) => (i % 2 === 0 ? 1 : -1));
+    const filtered = resampleFallback(nyquistTone, 48000, 16000);
+    expect(filtered.length).toBe(32);
+    for (let i = 4; i < filtered.length - 4; i += 1) {
+      expect(Math.abs(filtered[i])).toBeLessThan(0.05);
+    }
+  });
+
+  it('upsamples 8 kHz to 16 kHz with linear interpolation', () => {
+    const out = resampleFallback(Float32Array.from([0, 1]), 8000, 16000);
+    expect(out.length).toBe(4);
+    expect(out[0]).toBeCloseTo(0);
+    expect(out[1]).toBeCloseTo(0.5);
+    expect(out[2]).toBeCloseTo(1);
+  });
+
+  it('returns input unchanged when sample rate already matches or input is empty', async () => {
+    const input = Float32Array.from([0.2, -0.2]);
+    expect(resampleFallback(input, 16000, 16000)).toBe(input);
+    expect(await resampleMono(input, 16000, 16000)).toBe(input);
+    expect((await resampleMono(new Float32Array(0), 48000, 16000)).length).toBe(0);
+  });
+
+  it('rejects non-positive sample rates', async () => {
+    expect(() => resampleFallback(Float32Array.from([0.1]), 0, 16000)).toThrow('invalid sample rate');
+    await expect(resampleMono(Float32Array.from([0.1]), -1, 16000)).rejects.toThrow('invalid sample rate');
+  });
+});
+
 describe('convertRecordingToWav', () => {
   it('decodes the original bytes at 16 kHz and returns base64 WAV', async () => {
     const decode = vi.fn<AudioDecoder>(async () => ({ sampleRate: WHISPER_SAMPLE_RATE, channels: [Float32Array.from([0, 0.5]), Float32Array.from([0, 0.5])] }));
@@ -69,16 +110,24 @@ describe('convertRecordingToWav', () => {
     expect(wav.readInt16LE(46)).toBe(16383);
   });
 
-  it('fails with a clear recording error when decoding fails', async () => {
-    const decode = vi.fn<AudioDecoder>(async () => {
-      throw new DOMException('Unable to decode audio data', 'EncodingError');
-    });
-    await expect(convertRecordingToWav(RECORDED, decode)).rejects.toMatchObject({ code: 'RECORDING_FAILED', message: CONVERSION_FAILED_MESSAGE });
+  it('resamples audio when the browser decoder returns 48 kHz (WebKit/macOS)', async () => {
+    const decode = vi.fn<AudioDecoder>(async () => ({ sampleRate: 48000, channels: [new Float32Array(6).fill(0.5)] }));
+    const result = await convertRecordingToWav(RECORDED, decode);
+    expect(result.mimeType).toBe('audio/wav');
+    const wav = Buffer.from(result.base64, 'base64');
+    expect(wav.readUInt32LE(24)).toBe(16000);
+    expect(wav.length).toBe(44 + 4);
+    expect(wav.readInt16LE(46)).toBe(16383);
   });
 
-  it('refuses audio that was not resampled to 16 kHz', async () => {
-    const decode = vi.fn<AudioDecoder>(async () => ({ sampleRate: 48000, channels: [new Float32Array(4)] }));
-    await expect(convertRecordingToWav(RECORDED, decode)).rejects.toMatchObject({ code: 'RECORDING_FAILED' });
+  it('fails with a clear recording error when decoding fails or sample rate is invalid', async () => {
+    const decodeFail = vi.fn<AudioDecoder>(async () => {
+      throw new DOMException('Unable to decode audio data', 'EncodingError');
+    });
+    await expect(convertRecordingToWav(RECORDED, decodeFail)).rejects.toMatchObject({ code: 'RECORDING_FAILED', message: CONVERSION_FAILED_MESSAGE });
+
+    const invalidRate = vi.fn<AudioDecoder>(async () => ({ sampleRate: 0, channels: [new Float32Array(4)] }));
+    await expect(convertRecordingToWav(RECORDED, invalidRate)).rejects.toMatchObject({ code: 'RECORDING_FAILED' });
   });
 });
 

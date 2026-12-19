@@ -28,6 +28,7 @@ export const LOCAL_WHISPER_METHODS = {
   state: 'draftStudio.localWhisper.state',
   installRuntime: 'draftStudio.localWhisper.installRuntime',
   cancelRuntimeInstall: 'draftStudio.localWhisper.cancelRuntimeInstall',
+  setAccelerator: 'draftStudio.localWhisper.setAccelerator',
   downloadModel: 'draftStudio.localWhisper.downloadModel',
   cancelModelDownload: 'draftStudio.localWhisper.cancelModelDownload',
   removeModel: 'draftStudio.localWhisper.removeModel',
@@ -35,6 +36,8 @@ export const LOCAL_WHISPER_METHODS = {
   start: 'draftStudio.localWhisper.start',
   stop: 'draftStudio.localWhisper.stop'
 } as const;
+
+export type LocalWhisperAccelerator = 'cpu' | 'metal' | 'vulkan';
 
 export interface LocalWhisperModelView {
   id: string;
@@ -49,7 +52,16 @@ export interface LocalWhisperModelView {
 
 export interface LocalWhisperStateView {
   platform: { supported: true } | { supported: false; message: string };
-  runtime: { status: 'not-installed' | 'installing' | 'installed'; version: string; requirements: string[]; progress?: number };
+  runtime: {
+    status: 'not-installed' | 'installing' | 'installed';
+    version: string;
+    requirements: string[];
+    progress?: number;
+    accelerator?: LocalWhisperAccelerator;
+    availableAccelerators?: LocalWhisperAccelerator[];
+    /** True when a previously pinned legacy runtime is active and a newer pinned runtime is available. */
+    updateAvailable?: boolean;
+  };
   server: { state: 'stopped' | 'starting' | 'running' | 'crashed'; modelId?: string; exitCode?: number | null };
   activeModelId: string | null;
   models: LocalWhisperModelView[];

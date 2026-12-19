@@ -16,12 +16,22 @@ const DIAGNOSTIC_LINES = 20;
 const DIAGNOSTIC_LINE_CHARS = 300;
 const LOOPBACK = '127.0.0.1';
 const IDENTITY_FILE = 'ds-identity.txt';
+/** Prevents whisper.cpp v1.9.x from splitting segments mid-word at 60 characters. */
+const MAX_SEGMENT_LEN = '4096';
 
 /** Windows NTSTATUS exit codes for a missing or incompatible DLL. */
 const WINDOWS_DLL_EXIT_CODES = new Set([0xc0000135, 0xc0000139, 0xc000007b]);
-const MISSING_DEPENDENCY_PATTERN = /GLIBC|GLIBCXX|CXXABI|libgomp|shared object|VCRUNTIME|MSVCP|VCOMP/i;
-const MODEL_FAILURE_PATTERN = /failed to initialize whisper context|failed to load model|bad magic|failed to open/i;
-const BIND_FAILURE_PATTERN = /bind|address already in use/i;
+const MISSING_DEPENDENCY_PATTERN = /GLIBC|GLIBCXX|CXXABI|libgomp|shared object|VCRUNTIME|MSVCP|VCOMP|dyld|Library not loaded|vulkan-1\.dll|libvulkan/i;
+/** Match explicit GPU initialization errors only — never informational lines like `ggml_vulkan: Found 1 Vulkan devices`. */
+const GPU_FAILURE_PATTERN =
+  /ggml_vulkan:.*\b(?:error|fail(?:ed|ure)?|unable|unsupported)\b|vk(?:Create|Bind|Allocate|Enumerate|Get|Queue|Device)\w*\s+failed|no Vulkan devices|metal.*(?:error|failed)|MTLCreateSystemDefaultDevice.*failed/i;
+const SIGNATURE_FAILURE_PATTERN = /Code Signature Invalid|not valid for use in process|quarantine/i;
+/** Specific model-file errors checked before GPU/dependency patterns so normal Vulkan banners never mask them. */
+const SPECIFIC_MODEL_FAILURE_PATTERN = /failed to load model|bad magic|failed to open/i;
+/** Generic whisper context init failure checked AFTER GPU and missing-dependency patterns. */
+const GENERIC_CONTEXT_FAILURE_PATTERN = /failed to initialize whisper context/i;
+/** Narrow socket bind errors so Vulkan messages like `vkBindBufferMemory failed` are never misclassified as port conflicts. */
+const BIND_FAILURE_PATTERN = /\b(?:failed to bind|bind failed|couldn't bind|cannot bind)\b|address already in use/i;
 
 export type ServerStatus =
   | { state: 'stopped' }
@@ -38,6 +48,8 @@ export interface StartOptions {
   threads: number;
   /** System requirements named in the error if the runtime can't load its libraries. */
   requirements: string[];
+  /** Target OS for platform-specific spawn environment settings (defaults to `process.platform`). */
+  platform?: string;
 }
 
 export type SpawnLike = (command: string, args: string[], options: Parameters<typeof nodeSpawn>[2]) => ChildProcess;
@@ -123,8 +135,10 @@ export class WhisperServerProcess {
     await mkdir(options.runDirectory, { recursive: true });
     await writeFile(join(options.runDirectory, IDENTITY_FILE), token);
 
+    const platform = options.platform ?? process.platform;
     const child = this.spawn(options.executable, serverArgs(options, port), {
       cwd: dirname(options.executable),
+      env: spawnEnv(platform),
       windowsHide: true,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe']
@@ -132,7 +146,7 @@ export class WhisperServerProcess {
     const startup = watchStartup(child);
     const baseUrl = `http://${LOOPBACK}:${port}`;
     try {
-      await this.waitForReady(baseUrl, token, startup, options);
+      await this.waitForReady(baseUrl, token, startup, options, platform);
     } catch (error) {
       startup.stopCollecting();
       await terminate(child, this.deps.stopTimeoutMs ?? STOP_TIMEOUT_MS);
@@ -144,11 +158,17 @@ export class WhisperServerProcess {
     return baseUrl;
   }
 
-  private async waitForReady(baseUrl: string, token: string, startup: StartupWatch, options: StartOptions): Promise<void> {
+  private async waitForReady(
+    baseUrl: string,
+    token: string,
+    startup: StartupWatch,
+    options: StartOptions,
+    platform: string
+  ): Promise<void> {
     const deadline = Date.now() + (this.deps.readyTimeoutMs ?? READY_TIMEOUT_MS);
     const interval = this.deps.pollIntervalMs ?? POLL_INTERVAL_MS;
     while (Date.now() < deadline) {
-      if (startup.exit) throw classifyStartupExit(startup.exit, startup.lines, options.requirements);
+      if (startup.exit) throw classifyStartupExit(startup.exit, startup.lines, options.requirements, platform);
       const answer = await this.probeIdentity(baseUrl);
       if (answer === token) return;
       if (answer !== null) throw new PortConflict();
@@ -183,6 +203,14 @@ export class WhisperServerProcess {
   }
 }
 
+function spawnEnv(platform: string): NodeJS.ProcessEnv {
+  if (platform === 'win32') {
+    // Prevents ggml backtrace symbolization from hanging or crashing on Windows.
+    return { ...process.env, GGML_NO_BACKTRACE: '1' };
+  }
+  return { ...process.env };
+}
+
 function serverArgs(options: StartOptions, port: number): string[] {
   return [
     '--host', LOOPBACK,
@@ -191,13 +219,14 @@ function serverArgs(options: StartOptions, port: number): string[] {
     '-t', String(options.threads),
     // The language is sent per request; this only replaces the English default.
     '-l', 'auto',
+    '--max-len', MAX_SEGMENT_LEN,
     '--public', options.runDirectory
   ];
 }
 
 interface StartupWatch {
   lines: string[];
-  exit: { code: number | null; spawnError?: string } | null;
+  exit: { code: number | null; signal?: string | null; spawnError?: string } | null;
   stopCollecting(): void;
 }
 
@@ -218,15 +247,34 @@ function watchStartup(child: ChildProcess): StartupWatch {
   };
   child.stdout?.on('data', collect);
   child.stderr?.on('data', collect);
-  child.once('exit', (code) => (watch.exit ??= { code }));
+  child.once('exit', (code, signal) => (watch.exit ??= { code, signal }));
   // A permanent listener: an unhandled 'error' event would crash the plugin host.
   child.on('error', (error: NodeJS.ErrnoException) => (watch.exit ??= { code: null, spawnError: error.code ?? 'unknown' }));
   return watch;
 }
 
-function classifyStartupExit(exit: NonNullable<StartupWatch['exit']>, lines: string[], requirements: string[]): Error {
+function classifyStartupExit(
+  exit: NonNullable<StartupWatch['exit']>,
+  lines: string[],
+  requirements: string[],
+  platform: string
+): Error {
   const output = lines.join('\n');
   if (exit.spawnError) return startupError('spawn', exit.code, exit.spawnError);
+  // Check narrow socket bind and specific model-file errors first so normal Vulkan banner
+  // lines never mask them, while leaving generic context-init errors until after GPU/DLL checks.
+  if (BIND_FAILURE_PATTERN.test(output)) return new PortConflict();
+  if (SPECIFIC_MODEL_FAILURE_PATTERN.test(output)) return startupError('model', exit.code);
+  const signatureFailure = SIGNATURE_FAILURE_PATTERN.test(output);
+  if (signatureFailure || exit.signal === 'SIGKILL' || exit.code === 137) {
+    const message =
+      signatureFailure || platform === 'darwin'
+        ? 'Local Whisper was stopped by macOS while starting. Try a smaller model or check macOS security settings.'
+        : 'Local Whisper was terminated by the operating system while starting. Try a smaller model.';
+    return new DraftStudioError('LOCAL_RUNTIME_FAILED', message, {
+      detail: `Local Whisper startup failed (kind=killed, code=${exit.code})`
+    });
+  }
   // Node may report NTSTATUS codes as signed or unsigned; compare unsigned.
   if ((exit.code !== null && WINDOWS_DLL_EXIT_CODES.has(exit.code >>> 0)) || MISSING_DEPENDENCY_PATTERN.test(output)) {
     return new DraftStudioError(
@@ -235,16 +283,17 @@ function classifyStartupExit(exit: NonNullable<StartupWatch['exit']>, lines: str
       { detail: `Local Whisper startup failed (kind=missing-dependency, code=${exit.code})` }
     );
   }
-  if (MODEL_FAILURE_PATTERN.test(output)) return startupError('model', exit.code);
-  if (BIND_FAILURE_PATTERN.test(output)) return new PortConflict();
+  if (GPU_FAILURE_PATTERN.test(output)) return startupError('gpu', exit.code);
+  if (GENERIC_CONTEXT_FAILURE_PATTERN.test(output)) return startupError('model', exit.code);
   return startupError('exit', exit.code);
 }
 
-type StartupFailure = 'spawn' | 'model' | 'exit' | 'timeout' | 'port';
+type StartupFailure = 'spawn' | 'model' | 'gpu' | 'exit' | 'timeout' | 'port';
 
 const STARTUP_MESSAGES: Record<StartupFailure, string> = {
   spawn: "Local Whisper couldn't be launched. Reinstall the runtime and try again.",
   model: "The selected model couldn't be loaded. Remove it and download it again.",
+  gpu: "Local Whisper couldn't initialize GPU acceleration. Switch to CPU in settings and try again.",
   exit: 'Local Whisper stopped while starting. See the Zana log for details.',
   timeout: 'Local Whisper took too long to start. Try a smaller model.',
   port: "Local Whisper couldn't find a free local port. Try again."

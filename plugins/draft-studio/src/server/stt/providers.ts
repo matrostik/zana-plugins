@@ -14,12 +14,17 @@ export const STT_DEFAULT_MODELS: Record<string, string> = {
 
 const OPENAI_TRANSCRIPTIONS_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
+export interface SttTranscribeOptions {
+  /** Optional vocabulary hint (for example from the user's personal dictionary). */
+  prompt?: string;
+}
+
 /** Transcript-only contract. Language detection metadata is not used in v1. */
 export interface SttProvider {
   readonly id: SttProviderId;
   readonly model: string;
   /** Returns raw provider text. Cleanup happens in the pipeline. */
-  transcribe(audio: AudioInput, language: string): Promise<string>;
+  transcribe(audio: AudioInput, language: string, options?: SttTranscribeOptions): Promise<string>;
 }
 
 /**

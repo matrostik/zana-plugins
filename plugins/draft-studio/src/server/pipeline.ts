@@ -12,7 +12,7 @@ import type { ThreadLlmRunner } from './llm/threadProvider.ts';
 import { buildSystemPrompt, buildUserMessage } from './llm/prompts.ts';
 import { CUSTOM_PROMPT_MAX_CHARS, type DraftStudioSettings } from './settings.ts';
 import { cleanTranscription, isMeaningfulSpeech } from './stt/clean.ts';
-import { createSttProvider, type SttProvider } from './stt/providers.ts';
+import { createSttProvider, type SttProvider, type SttTranscribeOptions } from './stt/providers.ts';
 import type { LocalWhisperEndpoint } from './stt/localWhisper.ts';
 import { findTargetLanguage } from '../shared/languages.ts';
 import {
@@ -101,9 +101,14 @@ function toDraftStudioError(
   return new DraftStudioError(code, describeProviderError(err, label, model), { detail });
 }
 
-async function transcribeAudio(stt: SttProvider, audio: AudioInput, language: string): Promise<string> {
+async function transcribeAudio(
+  stt: SttProvider,
+  audio: AudioInput,
+  language: string,
+  options?: SttTranscribeOptions
+): Promise<string> {
   try {
-    return await stt.transcribe(audio, language);
+    return await stt.transcribe(audio, language, options);
   } catch (err) {
     throw toDraftStudioError(err, 'STT_FAILED', STT_LABELS[stt.id] ?? stt.id, stt.model);
   }
@@ -156,7 +161,8 @@ export async function runDictation(
   options: { projectId?: string } = {}
 ): Promise<PipelineOutcome> {
   const stt = createSttProvider(settings, deps.fetch, { serverUrl: deps.serverUrl, localWhisper: deps.localWhisper });
-  const spoken = await transcribeAudio(stt, audio, settings.inputLanguage);
+  const dictionaryPrompt = settings.dictionary.length > 0 ? settings.dictionary.join(', ') : undefined;
+  const spoken = await transcribeAudio(stt, audio, settings.inputLanguage, dictionaryPrompt ? { prompt: dictionaryPrompt } : undefined);
   const rawText = cleanTranscription(spoken);
   if (!isMeaningfulSpeech(rawText)) {
     return { ok: true, status: 'no-speech' };

@@ -1,7 +1,7 @@
 import { DraftStudioError } from '../errors.ts';
 import { parseJsonResponse, sendRequest, type FetchLike, type ProviderCall } from '../http.ts';
 import type { AudioInput } from '../audio.ts';
-import type { SttProvider } from './providers.ts';
+import type { SttProvider, SttTranscribeOptions } from './providers.ts';
 
 /**
  * Upper bound for one local transcription. A two-minute clip on a slow CPU with a large
@@ -12,6 +12,15 @@ export const LOCAL_WHISPER_TIMEOUT_MS = 120_000;
 /** Requests allowed in flight or waiting. The runtime transcribes one at a time. */
 export const LOCAL_WHISPER_MAX_PENDING = 3;
 
+/** Anti-hallucination thresholds tuned for short-to-medium dictation clips. */
+const WHISPER_TEMPERATURE = '0.0';
+const WHISPER_ENTROPY_THRESHOLD = '2.8';
+const WHISPER_LOGPROB_THRESHOLD = '-1.25';
+/** 60 seconds of 16 kHz mono 16-bit PCM WAV (~1.92 MB); disables cross-window repetition loops. */
+export const LONG_AUDIO_WAV_BYTES = 16_000 * 2 * 60;
+/** Keep vocabulary prompt well within Whisper's 224-token prompt window. */
+const MAX_PROMPT_CHARS = 800;
+
 const LABEL = 'Local Whisper';
 const NETWORK_ERROR_PATTERN = /econnrefused|econnreset|fetch failed/i;
 
@@ -21,6 +30,8 @@ export interface LocalWhisperEndpoint {
   resolveBaseUrl(): Promise<string>;
   /** Model name for logs, for example `base`, or `external` for a user-run server. */
   modelLabel(): string;
+  /** Optional hook to reset the manager's idle unload timer after transcription activity. */
+  touchActivity?(): void;
   /** Shared across requests; the pipeline builds a new provider for each one. */
   queue: TranscriptionQueue;
 }
@@ -73,23 +84,33 @@ export class LocalWhisperSttProvider implements SttProvider {
     this.model = endpoint.modelLabel();
   }
 
-  async transcribe(audio: AudioInput, language: string): Promise<string> {
+  async transcribe(audio: AudioInput, language: string, options?: SttTranscribeOptions): Promise<string> {
     if (audio.mimeType !== 'audio/wav') {
       throw new DraftStudioError('AUDIO_TYPE_UNSUPPORTED', 'Local Whisper needs a WAV recording. Reload Draft Studio and try again.', {
         detail: `Local Whisper received ${audio.mimeType}`
       });
     }
-    return this.endpoint.queue.run(() => this.send(audio, language));
+    return this.endpoint.queue.run(() => this.send(audio, language, options));
   }
 
-  private async send(audio: AudioInput, language: string): Promise<string> {
+  private async send(audio: AudioInput, language: string, options?: SttTranscribeOptions): Promise<string> {
     const baseUrl = await this.endpoint.resolveBaseUrl();
     const form = new FormData();
     form.append('file', new Blob([new Uint8Array(audio.buffer)], { type: audio.mimeType }), audio.fileName);
     form.append('response_format', 'json');
     form.append('translate', 'false');
+    form.append('temperature', WHISPER_TEMPERATURE);
+    form.append('entropy_thold', WHISPER_ENTROPY_THRESHOLD);
+    form.append('logprob_thold', WHISPER_LOGPROB_THRESHOLD);
+    if (audio.buffer.byteLength > LONG_AUDIO_WAV_BYTES) {
+      form.append('max_context', '0');
+    }
     // whisper.cpp takes ISO-639-1 codes or `auto`.
     form.append('language', language && language !== 'auto' ? language.split('-')[0] : 'auto');
+    const prompt = options?.prompt?.trim().slice(0, MAX_PROMPT_CHARS);
+    if (prompt) {
+      form.append('prompt', prompt);
+    }
 
     const call: ProviderCall = { label: LABEL, code: 'STT_FAILED', model: this.model };
     let response: Response;
@@ -103,6 +124,8 @@ export class LocalWhisperSttProvider implements SttProvider {
       );
     } catch (error) {
       throw describeLocalFailure(error, this.model);
+    } finally {
+      this.endpoint.touchActivity?.();
     }
     const body = await parseJsonResponse<{ text?: unknown } | null>(response, call);
     if (typeof body?.text !== 'string') {

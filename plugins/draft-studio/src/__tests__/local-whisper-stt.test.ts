@@ -3,7 +3,12 @@ import type { AudioInput } from '../server/audio.ts';
 import { DraftStudioError } from '../server/errors.ts';
 import { runDictation } from '../server/pipeline.ts';
 import { normalizeSettings } from '../server/settings.ts';
-import { LocalWhisperSttProvider, TranscriptionQueue, type LocalWhisperEndpoint } from '../server/stt/localWhisper.ts';
+import {
+  LocalWhisperSttProvider,
+  LONG_AUDIO_WAV_BYTES,
+  TranscriptionQueue,
+  type LocalWhisperEndpoint
+} from '../server/stt/localWhisper.ts';
 import { createSttProvider } from '../server/stt/providers.ts';
 
 const WAV: AudioInput = { buffer: Buffer.from('RIFF....WAVE'), mimeType: 'audio/wav', fileName: 'audio.wav' };
@@ -15,10 +20,14 @@ function endpoint(overrides: Partial<LocalWhisperEndpoint> = {}): LocalWhisperEn
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
 describe('LocalWhisperSttProvider', () => {
-  it('posts WAV to the local inference endpoint and returns the trimmed text', async () => {
+  it('posts WAV with anti-hallucination parameters and returns the trimmed text', async () => {
+    const touchActivity = vi.fn();
     const fetchImpl = vi.fn(async () => json({ text: ' Hello there.\n' }));
-    const text = await new LocalWhisperSttProvider(endpoint(), fetchImpl).transcribe(WAV, 'he-IL');
+    const text = await new LocalWhisperSttProvider(endpoint({ touchActivity }), fetchImpl).transcribe(WAV, 'he-IL', {
+      prompt: 'Zana, Draft Studio'
+    });
     expect(text).toBe('Hello there.');
+    expect(touchActivity).toHaveBeenCalledTimes(1);
 
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('http://127.0.0.1:41234/inference');
@@ -26,8 +35,21 @@ describe('LocalWhisperSttProvider', () => {
     const form = init.body as FormData;
     expect(form.get('response_format')).toBe('json');
     expect(form.get('translate')).toBe('false');
+    expect(form.get('temperature')).toBe('0.0');
+    expect(form.get('entropy_thold')).toBe('2.8');
+    expect(form.get('logprob_thold')).toBe('-1.25');
+    expect(form.get('max_context')).toBeNull();
     expect(form.get('language')).toBe('he');
+    expect(form.get('prompt')).toBe('Zana, Draft Studio');
     expect((form.get('file') as File).name).toBe('audio.wav');
+  });
+
+  it('sets max_context=0 for long recordings to avoid repetition loops', async () => {
+    const fetchImpl = vi.fn(async () => json({ text: 'Long clip.' }));
+    const longWav: AudioInput = { ...WAV, buffer: Buffer.alloc(LONG_AUDIO_WAV_BYTES + 1024) };
+    await new LocalWhisperSttProvider(endpoint(), fetchImpl).transcribe(longWav, 'auto');
+    const form = (fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as FormData;
+    expect(form.get('max_context')).toBe('0');
   });
 
   it('asks the runtime to detect the language when set to auto', async () => {
@@ -159,18 +181,20 @@ describe('createSttProvider with local-whisper', () => {
 
 describe('runDictation with Local Whisper', () => {
   const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
-  const settings = normalizeSettings({ sttProvider: 'local-whisper', llmProvider: 'none' });
+  const settings = normalizeSettings({ sttProvider: 'local-whisper', llmProvider: 'none', dictionary: 'Zana, OpenWhispr' });
 
   it('treats the runtime silence token as no speech, not as text', async () => {
     const fetchImpl = vi.fn(async () => json({ text: ' [BLANK_AUDIO]\n' }));
     await expect(runDictation(WAV, settings, { fetch: fetchImpl, log, localWhisper: endpoint() })).resolves.toEqual({ ok: true, status: 'no-speech' });
   });
 
-  it('returns the local transcript with cleanup off, making no other requests', async () => {
+  it('returns the local transcript with cleanup off and forwards personal dictionary terms as prompt', async () => {
     const fetchImpl = vi.fn(async () => json({ text: 'Please refactor the settings store.' }));
     const outcome = await runDictation(WAV, settings, { fetch: fetchImpl, log, localWhisper: endpoint() });
     expect(outcome).toMatchObject({ ok: true, status: 'ok', text: 'Please refactor the settings store.', sttProvider: 'local-whisper' });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect((fetchImpl.mock.calls[0] as unknown as [string])[0]).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:/);
+    expect((init.body as FormData).get('prompt')).toBe('Zana, OpenWhispr');
   });
 });
