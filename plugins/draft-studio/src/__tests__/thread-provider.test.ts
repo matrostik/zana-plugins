@@ -153,85 +153,6 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     expect(threads.spawn).toHaveBeenCalledTimes(1);
   });
 
-  it('denies all tool invocations on Draft Studio hidden threads (including during in-flight spawn) while allowing unrelated threads', async () => {
-    let resolveSpawn!: (value: { id: string }) => void;
-    const threads = makeFakeThreads({
-      spawn: () => new Promise<{ id: string }>((resolve) => { resolveSpawn = resolve; }),
-      get: async ({ threadId }) =>
-        threadId === 'hidden-race-1'
-          ? { status: 'active', originPluginId: 'draft-studio', visibility: 'hidden' }
-          : { status: 'active', originPluginId: null, visibility: 'visible' }
-    });
-    const runner = createThreadLlmRunner({
-      threads,
-      listProjects: QUICK_AGENT_PROJECTS,
-      getProviderDefaults: RESTRICTED_DEFAULTS,
-      toolPolicyEnforced: true,
-      pluginId: 'draft-studio',
-      pollMs: 5_000
-    });
-
-    const pending = runner.run({
-      providerId: 'claude-code',
-      model: 'claude-sonnet',
-      systemPrompt: 'Polish.',
-      userMessage: 'Raw text:\nhello',
-      timeoutMs: 10_000
-    });
-    await vi.waitFor(() => expect(threads.spawn).toHaveBeenCalledTimes(1));
-
-    // Before spawn resolves, in-flight fallback inspects threads.get and denies Draft Studio's hidden thread.
-    await expect(
-      runner.evaluateToolPolicy({
-        threadId: 'hidden-race-1',
-        projectId: 'default-quick-agent',
-        providerId: 'claude-code',
-        toolName: 'Edit'
-      })
-    ).resolves.toEqual({
-      action: 'deny',
-      reason: expect.stringContaining('Tools are disabled during Draft Studio text refinement')
-    });
-
-    // Unrelated user thread in the same Default Project is still allowed.
-    await expect(
-      runner.evaluateToolPolicy({
-        threadId: 'user-quick-thread',
-        projectId: 'default-quick-agent',
-        providerId: 'claude-code',
-        toolName: 'Edit'
-      })
-    ).resolves.toEqual({ action: 'allow' });
-
-    resolveSpawn({ id: 'hidden-race-1' });
-    await vi.waitFor(() => expect(threads.eventsList).toHaveBeenCalledTimes(1));
-
-    // Tracked hidden thread continues to deny all tools without extra threads.get lookups.
-    const getCallsBefore = threads.get.mock.calls.length;
-    await expect(
-      runner.evaluateToolPolicy({
-        threadId: 'hidden-race-1',
-        projectId: 'default-quick-agent',
-        providerId: 'claude-code',
-        toolName: 'Bash'
-      })
-    ).resolves.toMatchObject({ action: 'deny' });
-    expect(threads.get.mock.calls.length).toBe(getCallsBefore);
-
-    await runner.onEvent({ name: 'thread.idle', threadId: 'hidden-race-1' });
-    await expect(pending).resolves.toBe('Transformed output.');
-
-    // After cleanup completes, thread ID is released from the owned set.
-    await expect(
-      runner.evaluateToolPolicy({
-        threadId: 'hidden-race-1',
-        projectId: 'default-quick-agent',
-        providerId: 'claude-code',
-        toolName: 'Bash'
-      })
-    ).resolves.toEqual({ action: 'allow' });
-  });
-
   describe('pending interaction detection', () => {
     function makeInteractionRunner(threads: ReturnType<typeof makeFakeThreads>, log?: { warn(message: string): void }) {
       return createThreadLlmRunner({
@@ -813,7 +734,110 @@ describe('hidden thread ownership tool policy', () => {
     await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-in-flight'))).resolves.toEqual({ action: 'allow' });
   });
 
-  it('denies hidden threads whose origin plugin is missing or null during an in-flight spawn', async () => {
+  const spawnedTitle = (ctx: Awaited<ReturnType<typeof startPendingSpawn>>) =>
+    String(ctx.threads.spawn.mock.calls[0]?.[0]?.title);
+
+  it('gives each spawn a unique refinement title', async () => {
+    const first = await startPendingSpawn(async () => ({ status: 'active', title: 'x', visibility: 'visible' }));
+    const second = await startPendingSpawn(async () => ({ status: 'active', title: 'x', visibility: 'visible' }));
+    expect(spawnedTitle(first)).toMatch(/^Draft Studio refinement [0-9a-f-]{36}$/);
+    expect(spawnedTitle(second)).not.toBe(spawnedTitle(first));
+    await finish(first);
+    await finish(second);
+  });
+
+  it('denies a thread whose record carries the pending refinement title before spawn resolves', async () => {
+    let title = '';
+    const ctx = await startPendingSpawn(async () => ({ status: 'active', title, visibility: 'hidden', originPluginId: null }));
+    title = spawnedTitle(ctx);
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-race-1'))).resolves.toEqual({
+      action: 'deny',
+      reason: expect.stringContaining('Tools are disabled during Draft Studio text refinement')
+    });
+    await finish(ctx, 'hidden-race-1');
+  });
+
+  it('allows an unrelated thread in the same project during a spawn', async () => {
+    const ctx = await startPendingSpawn(async () => ({ status: 'active', title: 'User chat', visibility: 'visible', originPluginId: null }));
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('user-quick-thread'))).resolves.toEqual({ action: 'allow' });
+    await finish(ctx);
+  });
+
+  it('allows an unrelated hidden thread with no origin plugin when its title proves it is not ours', async () => {
+    for (const originPluginId of [undefined, null]) {
+      const ctx = await startPendingSpawn(async () => ({ status: 'active', title: 'Other hidden job', visibility: 'hidden', originPluginId }));
+      await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('other-hidden'))).resolves.toEqual({ action: 'allow' });
+      await finish(ctx);
+    }
+  });
+
+  it('keeps denying a tracked hidden thread without extra lookups, then releases it after a confirmed archive', async () => {
+    const ctx = await startPendingSpawn(async () => ({ status: 'active' }));
+    ctx.resolveSpawn('hidden-thread-1');
+    await vi.waitFor(() => expect(ctx.threads.eventsList).toHaveBeenCalled());
+    const getCalls = ctx.threads.get.mock.calls.length;
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toMatchObject({ action: 'deny' });
+    expect(ctx.threads.get.mock.calls.length).toBe(getCalls);
+
+    await ctx.runner.onEvent({ name: 'thread.idle', threadId: 'hidden-thread-1' });
+    await expect(ctx.pending).resolves.toBe('Transformed output.');
+    expect(ctx.threads.archive).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('attributes thread.created by refinement title even without an origin plugin', async () => {
+    const ctx = await startPendingSpawn(async () => ({ status: 'active', title: 'User chat', visibility: 'visible' }));
+    await ctx.runner.onEvent({
+      name: 'thread.created',
+      threadId: 'created-by-title',
+      projectId: 'default-quick-agent',
+      thread: { title: spawnedTitle(ctx), visibility: 'hidden', originPluginId: null }
+    });
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-by-title'))).resolves.toMatchObject({ action: 'deny' });
+    await finish(ctx);
+  });
+
+  it('warns about unverified ownership once per thread, not once per denied tool call', async () => {
+    const log = { warn: vi.fn() };
+    const ctx = await startPendingSpawn(async () => { throw new Error('host busy'); }, { pluginId: 'draft-studio', log });
+    for (let i = 0; i < 5; i++) {
+      await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('busy-thread'))).resolves.toMatchObject({ action: 'deny' });
+    }
+    await ctx.runner.evaluateToolPolicy(POLICY_REQUEST('busy-thread-2'));
+    const ownershipWarnings = log.warn.mock.calls.filter(([msg]) => String(msg).includes('ownership lookup failed'));
+    expect(ownershipWarnings).toHaveLength(2);
+    ctx.resolveSpawn('hidden-thread-1');
+    await ctx.runner.dispose();
+    await ctx.pending.catch(() => undefined);
+  });
+
+  it('keeps denying tools after dispose when archive was never confirmed, even once retries are exhausted', async () => {
+    const log = { warn: vi.fn() };
+    const threads = makeFakeThreads({
+      archive: async () => { throw new Error('archive unavailable'); }
+    });
+    const runner = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pluginId: 'draft-studio',
+      log,
+      pollMs: 5_000,
+      cleanupTimeoutMs: 50
+    });
+    await expect(runner.run({ ...RUN_ARGS, timeoutMs: 25 })).rejects.toThrow();
+    await runner.dispose();
+    await runner.dispose();
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('gave up'));
+    await expect(runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toMatchObject({ action: 'deny' });
+
+    // A host-confirmed archive event finally releases it.
+    await runner.onEvent({ name: 'thread.archived', threadId: 'hidden-thread-1' });
+    await expect(runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('denies hidden threads with missing or null origin on legacy hosts that expose no thread titles', async () => {
     for (const originPluginId of [undefined, null]) {
       const ctx = await startPendingSpawn(async () => ({ status: 'active', visibility: 'hidden', originPluginId }));
       await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-unknown-origin'))).resolves.toMatchObject({
