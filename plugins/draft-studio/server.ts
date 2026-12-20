@@ -20,7 +20,9 @@ import {
   type ThreadLifecycleEvent,
   type ThreadLlmRunner,
   type ThreadProjectInfo,
-  type ThreadsSdk
+  type ThreadsSdk,
+  type ThreadToolPolicyDecision,
+  type ThreadToolPolicyRequest
 } from './src/server/llm/threadProvider.ts';
 import { resolveServerUrl } from './src/server/stt/providers.ts';
 import type { LocalWhisperManager } from './src/server/localWhisper/manager.ts';
@@ -72,6 +74,12 @@ type PluginUiWithProjectTab = ZccPluginApi['ui'] & {
   registerProjectTabAvailability?: (registration: ProjectTabAvailabilityRegistration) => void;
 };
 
+type PluginHooksWithToolPolicy = {
+  onToolPolicy?: (
+    handler: (request: ThreadToolPolicyRequest) => ThreadToolPolicyDecision | Promise<ThreadToolPolicyDecision>
+  ) => void;
+};
+
 const STATUS_UNAVAILABLE_MESSAGE = 'Draft Studio status is unavailable. See the Zana log for details.';
 const API_KEY_SETTING_FIELDS = ['openaiApiKey', 'googleApiKey', 'anthropicApiKey'] as const;
 const HISTORY_RETENTION_FIELDS = ['historyMaxEntries', 'historyMaxDays'] as const;
@@ -111,7 +119,12 @@ function initThreadRunner(
   listProjects: (() => Promise<ThreadProjectInfo[]>) | undefined,
   getProviderDefaults: (providerId: string, modelId?: string) => Promise<ProviderExecutionDefaults>
 ): ThreadLlmRunner | undefined {
-  if (deps.threadRunner === null) return undefined;
+  const hooks = (zcc as { hooks?: PluginHooksWithToolPolicy }).hooks;
+  const hasToolPolicy = typeof hooks?.onToolPolicy === 'function';
+  if (deps.threadRunner === null) {
+    if (hasToolPolicy) hooks.onToolPolicy?.(() => ({ action: 'allow' }));
+    return undefined;
+  }
   const threadsSdk = deps.threads ?? (zcc.sdk?.threads as ThreadsSdk | undefined);
   const threadRunner =
     deps.threadRunner ??
@@ -120,14 +133,25 @@ function initThreadRunner(
           threads: threadsSdk,
           listProjects,
           getProviderDefaults,
+          toolPolicyEnforced: hasToolPolicy,
+          pluginId: zcc.pluginId,
           log: zcc.log
         })
       : undefined);
+  if (hasToolPolicy) {
+    hooks.onToolPolicy?.((request) =>
+      threadRunner ? threadRunner.evaluateToolPolicy(request) : { action: 'allow' }
+    );
+  }
   if (threadRunner) {
     const forwardThreadEvent = (event: { name: string; threadId: string; projectId?: string }) =>
       threadRunner.onEvent(event as ThreadLifecycleEvent);
+    zcc.events?.on?.('thread.created', forwardThreadEvent);
     zcc.events?.on?.('thread.idle', forwardThreadEvent);
     zcc.events?.on?.('thread.failed', forwardThreadEvent);
+    // Release ownership of archived/deleted hidden threads so the owned set stays bounded.
+    zcc.events?.on?.('thread.archived', forwardThreadEvent);
+    zcc.events?.on?.('thread.deleted', forwardThreadEvent);
     zcc.onDispose?.(() => threadRunner.dispose());
   }
   return threadRunner;

@@ -770,6 +770,7 @@ describe('runRephrase', () => {
     const threadRunner = {
       run: vi.fn(async () => 'Refined with default model.'),
       onEvent: vi.fn(async () => undefined),
+      evaluateToolPolicy: vi.fn(async () => ({ action: 'allow' as const })),
       dispose: vi.fn(async () => undefined)
     };
     const res = await runRephrase(

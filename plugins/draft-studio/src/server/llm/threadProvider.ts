@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { describeProviderError, describeUnexpectedFailure, DraftStudioError } from '../errors.ts';
 import type { LlmProviderId } from '../../shared/protocol.ts';
 import type { LlmProvider, LlmRefineOptions } from './providers.ts';
@@ -7,17 +8,50 @@ export const THREAD_PROVIDER_TIMEOUT_MS = 60_000;
 const DEFAULT_POLL_MS = 1_000;
 const DEFAULT_CLEANUP_TIMEOUT_MS = 5_000;
 const MAX_CLEANUP_ATTEMPTS = 3;
+/** Upper bound for the `threads.get` ownership lookup made from the tool-policy hook. */
+const OWNERSHIP_LOOKUP_TIMEOUT_MS = 2_000;
+/** Independent upper bound for one interaction-event lookup so status polling keeps running. */
+const INTERACTION_LOOKUP_TIMEOUT_MS = 2_000;
+/** Max lifecycle events fetched per interaction poll (the SDK exposes no cursor). */
+const INTERACTION_EVENTS_PAGE_LIMIT = 50;
+/**
+ * After a spawn call times out, keep the project's in-flight marker for at most this long
+ * waiting for the host to settle it, so a never-settling spawn cannot force ownership
+ * lookups on every tool call forever.
+ */
+const ORPHAN_SPAWN_GRACE_MS = 30_000;
 
 const DONE_STATUSES = new Set(['idle', 'completed', 'done', 'finished']);
 const FAILED_STATUSES = new Set(['failed', 'error', 'errored', 'crashed']);
 const STOPPED_STATUSES = new Set(['stopped', 'cancelled', 'canceled', 'archived', 'deleted']);
+const WAITING_STATUSES = new Set([
+  'waiting_for_approval',
+  'waiting_for_input',
+  'waiting-for-approval',
+  'waiting-for-input'
+]);
+const INTERACTION_EVENT_TYPES = [
+  'system/interaction/lifecycle',
+  'system/permissionGrant/lifecycle',
+  'system/userQuestion/lifecycle'
+] as const;
+const PENDING_INTERACTION_STATUSES = new Set(['pending', 'resolving']);
+const TOOL_DENIED_REASON =
+  'Tools are disabled during Draft Studio text refinement. Output only the transformed text.';
+const OWNERSHIP_UNVERIFIED_REASON =
+  'Draft Studio could not verify thread ownership while a text refinement was starting. Try again in a moment.';
+const REFINEMENT_TITLE_PREFIX = 'Draft Studio refinement';
+const ARCHIVED_EVENT_NAMES = new Set(['thread.archived', 'thread.deleted']);
 
 /**
- * Restricted read-only permission modes allowed for hidden text-refinement threads.
- * Edit-capable modes (such as `accept-edits`) and full/auto modes are never permitted
- * because draft text and custom instructions are untrusted model input.
+ * Lowest-privilege permission modes allowed for hidden text-refinement threads, ordered
+ * from most restrictive to least restrictive. Prefers `read-only` when a host exposes it;
+ * otherwise uses `accept-edits` (Zana's lowest-privilege mode) only when `onToolPolicy` is
+ * active to deny native tool invocations before side effects run. Because hidden threads
+ * cannot surface approval prompts to the user, polling also fast-fails and stops any thread
+ * that enters a pending interaction state. `auto` and `full` are never permitted.
  */
-export const RESTRICTED_THREAD_PERMISSION_MODES = ['read-only'] as const;
+export const RESTRICTED_THREAD_PERMISSION_MODES = ['read-only', 'accept-edits'] as const;
 
 const INPUT_TAG_BASE = 'draft_studio_input';
 const INPUT_TAG_PATTERN = /<\/?draft_studio_input(?:_(\d+))?>/g;
@@ -52,7 +86,20 @@ export interface ThreadsSdk {
     visibility?: 'visible' | 'hidden';
     environment?: { kind: 'unmanaged' | 'personal' };
   }): Promise<{ id: string }>;
-  get(args: { threadId: string }): Promise<{ status: string } | null>;
+  get(args: { threadId: string }): Promise<{
+    status: string;
+    title?: string | null;
+    originPluginId?: string | null;
+    visibility?: string;
+  } | null>;
+  events?: {
+    list(args: {
+      threadId: string;
+      limit?: number;
+      types?: readonly string[];
+      order?: 'asc' | 'desc';
+    }): Promise<Array<{ seq: number; type: string; payload: unknown }>>;
+  };
   output(args: { threadId: string }): Promise<{ output: string }>;
   stop(args: { threadId: string }): Promise<{ ok: true }>;
   archive(args: { threadId: string }): Promise<{ id: string }>;
@@ -61,9 +108,33 @@ export interface ThreadsSdk {
 export interface ThreadLifecycleEvent {
   name: string;
   threadId: string;
+  projectId?: string;
+  thread?: {
+    id?: string;
+    title?: string | null;
+    originPluginId?: string | null;
+    visibility?: string;
+  };
   lastAssistantText?: string;
   error?: unknown;
 }
+
+export interface ThreadToolPolicyRequest {
+  invocationId?: string;
+  /** Thread id, or for an unbound PTY session the PTY session id (not a thread record). */
+  threadId: string;
+  /** PTY session id; present only when `surface` is `'pty'`. */
+  sessionId?: string;
+  surface?: 'pty' | 'modern';
+  projectId: string;
+  providerId: string;
+  toolName: string;
+  input?: Record<string, unknown>;
+}
+
+export type ThreadToolPolicyDecision =
+  | { action: 'allow' }
+  | { action: 'deny'; reason: string };
 
 export interface ProviderExecutionDefaults {
   permissionMode?: string;
@@ -87,6 +158,7 @@ export interface ThreadLlmRunArgs {
 export interface ThreadLlmRunner {
   run(args: ThreadLlmRunArgs): Promise<string>;
   onEvent(event: ThreadLifecycleEvent): Promise<void>;
+  evaluateToolPolicy(request: ThreadToolPolicyRequest): Promise<ThreadToolPolicyDecision>;
   dispose(): Promise<void>;
 }
 
@@ -97,6 +169,10 @@ export interface ThreadLlmRunnerDeps {
     providerId: string,
     modelId?: string
   ) => ProviderExecutionDefaults | Promise<ProviderExecutionDefaults>;
+  /** True when the host registered `zcc.hooks.onToolPolicy` to block native tool execution. */
+  toolPolicyEnforced?: boolean;
+  /** Plugin identifier used to recognize Draft Studio-owned hidden threads on `thread.created` / `threads.get`. */
+  pluginId?: string;
   log?: { warn(message: string): void };
   pollMs?: number;
   cleanupTimeoutMs?: number;
@@ -118,10 +194,14 @@ interface CleanupTracker {
   cleanup(threadId: string, stopFirst: boolean): Promise<void>;
   retryAll(): Promise<void>;
   hasPendingCleanup(threadId: string): boolean;
+  /** True only after the host confirmed `archive` for this thread (not merely after retries ran out). */
+  isTerminated(threadId: string): boolean;
+  /** Drops termination bookkeeping once ownership has been released. */
+  forget(threadId: string): void;
   activeIds(): string[];
 }
 
-/** Picks the lowest-privilege supported read-only permission mode (`read-only`). */
+/** Picks the lowest-privilege supported restricted permission mode (`read-only`, then `accept-edits`). */
 export function selectRestrictedPermissionMode(modes: readonly string[] | undefined): string | undefined {
   if (!Array.isArray(modes) || modes.length === 0) return undefined;
   for (const preferred of RESTRICTED_THREAD_PERMISSION_MODES) {
@@ -317,7 +397,9 @@ function recordCleanupOutcome(
   }
   pendingCleanups.delete(threadId);
   activeThreads.delete(threadId);
-  log?.warn(`Hidden thread cleanup gave up for ${threadId} after ${entry.attempts} attempts: ${failures.join(', ')}.`);
+  log?.warn(
+    `Hidden thread cleanup gave up for ${threadId} after ${entry.attempts} attempts: ${failures.join(', ')}. Its tools stay denied.`
+  );
 }
 
 function createCleanupTracker(
@@ -328,6 +410,7 @@ function createCleanupTracker(
   const activeThreads = new Set<string>();
   const pendingCleanups = new Map<string, CleanupEntry>();
   const inFlight = new Map<string, Promise<void>>();
+  const terminated = new Set<string>();
 
   async function performCleanup(threadId: string, stopFirst: boolean): Promise<void> {
     const existing = pendingCleanups.get(threadId);
@@ -336,6 +419,8 @@ function createCleanupTracker(
       attempts: (existing?.attempts ?? 0) + 1
     };
     const { archived, failures } = await attemptThreadCleanup(threads, threadId, entry, cleanupTimeoutMs);
+    // Terminated only when nothing could still be running: archive confirmed and any requested stop succeeded.
+    if (archived && !entry.needsStop) terminated.add(threadId);
     recordCleanupOutcome(threadId, entry, archived, failures, activeThreads, pendingCleanups, log);
   }
 
@@ -361,6 +446,10 @@ function createCleanupTracker(
     },
     cleanup,
     hasPendingCleanup: (threadId) => pendingCleanups.has(threadId),
+    isTerminated: (threadId) => terminated.has(threadId),
+    forget: (threadId) => {
+      terminated.delete(threadId);
+    },
     activeIds: () => Array.from(activeThreads),
     async retryAll(): Promise<void> {
       const ids = Array.from(new Set([...activeThreads, ...pendingCleanups.keys()]));
@@ -407,71 +496,229 @@ async function resolveTargetProjectId(listProjects?: () => Promise<ThreadProject
 
 async function resolveRestrictedDefaults(
   args: ThreadLlmRunArgs,
-  getProviderDefaults: ThreadLlmRunnerDeps['getProviderDefaults']
+  getProviderDefaults: ThreadLlmRunnerDeps['getProviderDefaults'],
+  toolPolicyEnforced: boolean
 ): Promise<ProviderExecutionDefaults & { permissionMode: string }> {
   const defaults = (await getProviderDefaults?.(args.providerId, args.model)) ?? {};
   if (!isRestrictedPermissionMode(defaults.permissionMode)) {
     throw new DraftStudioError(
       'LLM_FAILED',
-      `${args.providerId} cannot run text refinement in a read-only permission mode. Switch to Zana Assistant or another model.`,
-      { detail: `${args.providerId} did not confirm a read-only permission mode for hidden thread refinement` }
+      `${args.providerId} does not offer a restricted permission mode for text refinement. Switch to Zana Assistant or another model.`,
+      { detail: `${args.providerId} did not confirm a restricted permission mode (read-only or accept-edits) for hidden thread refinement` }
+    );
+  }
+  if (defaults.permissionMode.toLowerCase() !== 'read-only' && !toolPolicyEnforced) {
+    throw new DraftStudioError(
+      'LLM_FAILED',
+      `${args.providerId} requires host tool-policy enforcement for hidden text refinement. Switch to Zana Assistant or another model.`,
+      { detail: `${args.providerId} resolved permissionMode="${defaults.permissionMode}" without active onToolPolicy enforcement` }
     );
   }
   return { ...defaults, permissionMode: defaults.permissionMode };
 }
 
+function createPendingInteractionError(providerId: string): DraftStudioError {
+  return new DraftStudioError(
+    'LLM_FAILED',
+    `${providerId} requested interactive approval during text refinement and was stopped. Switch to Zana Assistant or try again.`,
+    { detail: `${providerId} hidden refinement thread entered a pending interaction state` }
+  );
+}
+
+function extractInteractionRecord(payload: unknown): { id: string | null; status: string } | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const rec = payload as Record<string, unknown>;
+  const nested =
+    rec.interaction && typeof rec.interaction === 'object' ? (rec.interaction as Record<string, unknown>) : null;
+  const status = typeof nested?.status === 'string' ? nested.status : typeof rec.status === 'string' ? rec.status : null;
+  if (!status) return null;
+  const id =
+    typeof nested?.id === 'string' && nested.id.length > 0
+      ? nested.id
+      : typeof rec.interactionId === 'string' && rec.interactionId.length > 0
+        ? rec.interactionId
+        : null;
+  return { id, status };
+}
+
+type InteractionEventRow = { seq: number; type: string; payload: unknown };
+
+/**
+ * Latest known status per interaction, accumulated across polls. Records without an id are
+ * grouped by event type so a newer id-less `resolved` record supersedes an older `pending` one.
+ * Because state persists between polls, a pending interaction stays pending even after newer
+ * events push it out of the fixed-size recent-events window.
+ */
+export interface InteractionTracker {
+  ingest(rows: ReadonlyArray<InteractionEventRow>): void;
+  hasPending(): boolean;
+}
+
+export function createInteractionTracker(): InteractionTracker {
+  const latest = new Map<string, { seq: number; status: string }>();
+  return {
+    ingest(rows) {
+      for (const row of rows) {
+        const record = extractInteractionRecord(row.payload);
+        if (!record) continue;
+        const key = record.id ? `id:${record.id}` : `type:${row.type}`;
+        const prev = latest.get(key);
+        if (prev && prev.seq >= row.seq) continue;
+        latest.set(key, { seq: row.seq, status: record.status.toLowerCase() });
+      }
+    },
+    hasPending() {
+      for (const { status } of latest.values()) {
+        if (PENDING_INTERACTION_STATUSES.has(status)) return true;
+      }
+      return false;
+    }
+  };
+}
+
+async function checkPendingInteraction(params: {
+  threads: ThreadsSdk;
+  threadId: string;
+  remainingMs: number;
+  tracker: InteractionTracker;
+  onLookupFailure: (err: unknown) => void;
+}): Promise<boolean> {
+  const { threads, threadId, tracker } = params;
+  if (!threads.events?.list || params.remainingMs <= 0) return tracker.hasPending();
+  try {
+    const rows = await callWithTimeout(
+      threads.events.list({ threadId, types: INTERACTION_EVENT_TYPES, limit: INTERACTION_EVENTS_PAGE_LIMIT, order: 'desc' }),
+      Math.min(params.remainingMs, INTERACTION_LOOKUP_TIMEOUT_MS)
+    );
+    if (Array.isArray(rows)) tracker.ingest(rows);
+  } catch (err) {
+    params.onLookupFailure(err);
+  }
+  return tracker.hasPending();
+}
+
+/**
+ * Stops and archives a thread whose spawn timed out, keeping it owned (tools denied) and tracked
+ * (so dispose() retries) until the host confirms termination. Idempotent via the cleanup tracker.
+ */
+function cleanUpOrphanedThread(
+  threadId: string,
+  cleanupTracker: CleanupTracker,
+  ownership: HiddenThreadOwnership,
+  releaseIfTerminated: (threadId: string) => void
+): void {
+  ownership.markOwned(threadId);
+  cleanupTracker.track(threadId);
+  void cleanupTracker.cleanup(threadId, true).then(() => releaseIfTerminated(threadId));
+}
+
 async function spawnWithTimeout(
   threads: ThreadsSdk,
   cleanupTracker: CleanupTracker,
-  spawnArgs: Parameters<ThreadsSdk['spawn']>[0],
+  ownership: HiddenThreadOwnership,
+  releaseIfTerminated: (threadId: string) => void,
+  spawnArgs: Omit<Parameters<ThreadsSdk['spawn']>[0], 'title'>,
   timeoutMs: number
 ): Promise<string> {
-  const spawnPromise = threads.spawn(spawnArgs);
+  const spawn = ownership.beginSpawn(spawnArgs.projectId);
+  let spawnPromise: Promise<{ id: string }>;
+  try {
+    // The per-run title is the refinement's identity until the host returns the thread id.
+    spawnPromise = threads.spawn({ ...spawnArgs, title: spawn.title });
+  } catch (err) {
+    // Synchronous throw: nothing was spawned, so no in-flight marker may linger.
+    spawn.settled();
+    throw err;
+  }
   try {
     const spawned = await callWithTimeout(spawnPromise, timeoutMs);
+    ownership.markOwned(spawned.id);
+    spawn.settled();
     return spawned.id;
   } catch (err) {
-    // If spawn timed out before returning an id, still clean up the orphaned thread if it resolves later.
+    // The spawn timed out locally but may still start a thread. The per-call lookup window is
+    // bounded by a grace timer (so a never-settling spawn cannot force lookups forever), while
+    // `thread.created` attribution stays active until the spawn really settles, so a thread the
+    // host starts late is still recognised by its origin plugin and denied.
+    const graceTimer = setTimeout(spawn.endLookupWindow, ORPHAN_SPAWN_GRACE_MS);
+    (graceTimer as { unref?: () => void }).unref?.();
+    // If the host announces the thread via a title-matched `thread.created`, stop and archive it
+    // now (and keep it tracked so dispose() retries) instead of waiting on the spawn promise.
+    spawn.onThreadCreated((threadId) => cleanUpOrphanedThread(threadId, cleanupTracker, ownership, releaseIfTerminated));
     void spawnPromise
-      .then((spawned) => cleanupTracker.cleanup(spawned.id, true))
-      .catch(() => undefined);
+      .then(async (spawned) => {
+        ownership.markOwned(spawned.id);
+        clearTimeout(graceTimer);
+        spawn.settled();
+        await cleanupTracker.cleanup(spawned.id, true);
+        releaseIfTerminated(spawned.id);
+      })
+      .catch(() => {
+        clearTimeout(graceTimer);
+        spawn.settled();
+      });
     throw err;
   }
 }
 
-async function pollThreadUntilSettled(params: {
+interface PollParams {
   threads: ThreadsSdk;
   threadId: string;
+  providerId: string;
   pollMs: number;
   deadline: number;
   timeoutMs: number;
   signal: AbortSignal;
+  log?: { warn(message: string): void };
   isFinished: () => boolean;
   settle: (outcome: { text: string } | { error: unknown }) => void;
-}): Promise<void> {
-  const checkOnce = async (): Promise<void> => {
-    if (params.isFinished()) return;
-    const remaining = params.deadline - Date.now();
-    if (remaining <= 0) {
-      params.settle({ error: createTimeoutError(params.timeoutMs) });
-      return;
-    }
-    const thread = await callWithTimeout(params.threads.get({ threadId: params.threadId }), remaining).catch(
-      () => null
-    );
-    if (params.isFinished()) return;
-    const status = thread?.status?.toLowerCase() ?? '';
-    if (FAILED_STATUSES.has(status)) {
-      params.settle({ error: new Error(`Provider thread ended with status "${status}"`) });
-    } else if (STOPPED_STATUSES.has(status)) {
-      params.settle({ error: new Error('Provider thread was stopped') });
-    } else if (DONE_STATUSES.has(status)) {
-      const text = await readThreadOutput(params.threads, params.threadId, params.deadline - Date.now());
-      if (!params.isFinished() && text.trim()) params.settle({ text });
-    }
-  };
+}
 
-  await checkOnce();
+/** Interaction tracking for one hidden thread, warning once if event lookups fail. */
+function createThreadInteractionProbe(params: Pick<PollParams, 'threads' | 'threadId' | 'log'>) {
+  const tracker = createInteractionTracker();
+  let warned = false;
+  const onLookupFailure = (err: unknown) => {
+    // Warn once per thread: polling retries every tick and would otherwise flood the log.
+    if (warned) return;
+    warned = true;
+    params.log?.warn(
+      `Interaction event lookup failed for hidden thread ${params.threadId}: ${describeUnexpectedFailure(err, 'threads.events.list')}`
+    );
+  };
+  return (remainingMs: number) =>
+    checkPendingInteraction({ threads: params.threads, threadId: params.threadId, remainingMs, tracker, onLookupFailure });
+}
+
+/** One poll: maps the thread's status (or a pending interaction) to a settlement, if any. */
+async function pollThreadOnce(params: PollParams, hasPendingInteraction: (remainingMs: number) => Promise<boolean>): Promise<void> {
+  if (params.isFinished()) return;
+  const remaining = params.deadline - Date.now();
+  if (remaining <= 0) {
+    params.settle({ error: createTimeoutError(params.timeoutMs) });
+    return;
+  }
+  const thread = await callWithTimeout(params.threads.get({ threadId: params.threadId }), remaining).catch(() => null);
+  if (params.isFinished()) return;
+  const status = thread?.status?.toLowerCase() ?? '';
+  if (WAITING_STATUSES.has(status)) {
+    params.settle({ error: createPendingInteractionError(params.providerId) });
+  } else if (FAILED_STATUSES.has(status)) {
+    params.settle({ error: new Error(`Provider thread ended with status "${status}"`) });
+  } else if (STOPPED_STATUSES.has(status)) {
+    params.settle({ error: new Error('Provider thread was stopped') });
+  } else if (DONE_STATUSES.has(status)) {
+    const text = await readThreadOutput(params.threads, params.threadId, params.deadline - Date.now());
+    if (!params.isFinished() && text.trim()) params.settle({ text });
+  } else if (await hasPendingInteraction(params.deadline - Date.now())) {
+    if (!params.isFinished()) params.settle({ error: createPendingInteractionError(params.providerId) });
+  }
+}
+
+/** Owns polling cadence and termination; each tick delegates to `pollThreadOnce`. */
+async function pollThreadUntilSettled(params: PollParams): Promise<void> {
+  const hasPendingInteraction = createThreadInteractionProbe(params);
+  await pollThreadOnce(params, hasPendingInteraction);
   while (!params.isFinished()) {
     const remaining = params.deadline - Date.now();
     if (remaining <= 0) {
@@ -483,7 +730,7 @@ async function pollThreadUntilSettled(params: {
     } catch {
       return;
     }
-    await checkOnce();
+    await pollThreadOnce(params, hasPendingInteraction);
   }
 }
 
@@ -495,14 +742,19 @@ async function awaitThreadTurn(params: {
   threads: ThreadsSdk;
   waiters: Map<string, Waiter>;
   cleanupTracker: CleanupTracker;
+  ownership: HiddenThreadOwnership;
+  releaseIfTerminated: (threadId: string) => void;
   threadId: string;
+  providerId: string;
   pollMs: number;
+  log?: { warn(message: string): void };
   timeoutMs: number;
   deadline: number;
   settle: (threadId: string, outcome: { text: string } | { error: unknown }) => void;
 }): Promise<string> {
-  const { threadId, timeoutMs, deadline, waiters, cleanupTracker } = params;
+  const { threadId, providerId, timeoutMs, deadline, waiters, cleanupTracker, ownership } = params;
   cleanupTracker.track(threadId);
+  ownership.markOwned(threadId);
   let finished = false;
   let succeeded = false;
   const stopPolling = new AbortController();
@@ -531,10 +783,12 @@ async function awaitThreadTurn(params: {
   const pollLoop = pollThreadUntilSettled({
     threads: params.threads,
     threadId,
+    providerId,
     pollMs: params.pollMs,
     deadline,
     timeoutMs,
     signal: stopPolling.signal,
+    log: params.log,
     isFinished: () => finished,
     settle: (outcome) => params.settle(threadId, outcome)
   });
@@ -550,15 +804,262 @@ async function awaitThreadTurn(params: {
     // Polling SDK calls are already bounded by `deadline`; do not stall cleanup awaiting them.
     void pollLoop.catch(() => undefined);
     await cleanupTracker.cleanup(threadId, !succeeded);
+    params.releaseIfTerminated(threadId);
   }
+}
+
+type ThreadSummary = { title?: string | null; originPluginId?: string | null; visibility?: string } | null | undefined;
+
+const denyTools = (reason = TOOL_DENIED_REASON): ThreadToolPolicyDecision => ({ action: 'deny', reason });
+
+/** True only when the host attributes a hidden thread to this plugin; never matches without a `pluginId`. */
+function isOwnedHiddenThreadSummary(thread: ThreadSummary, pluginId: string | undefined): boolean {
+  if (!pluginId || !thread || thread.visibility !== 'hidden') return false;
+  return thread.originPluginId === pluginId;
+}
+
+/** True when the host explicitly attributes a hidden thread to a different plugin. */
+function isForeignHiddenThreadSummary(thread: ThreadSummary, pluginId: string | undefined): boolean {
+  const origin = thread?.originPluginId;
+  return Boolean(pluginId) && typeof origin === 'string' && origin.length > 0 && origin !== pluginId;
+}
+
+/**
+ * An unbound PTY session reports its session id as `threadId`; it is not a thread record, and
+ * Draft Studio's hidden refinement threads always run on the Modern surface, so it cannot be ours.
+ */
+function isUnboundPtyRequest(request: ThreadToolPolicyRequest): boolean {
+  return request.surface === 'pty' && typeof request.sessionId === 'string' && request.sessionId === request.threadId;
+}
+
+/** Per-project reference counter. */
+function createProjectCounter() {
+  const counts = new Map<string, number>();
+  return {
+    increment(projectId: string) {
+      counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
+    },
+    decrement(projectId: string) {
+      const next = (counts.get(projectId) ?? 1) - 1;
+      if (next <= 0) counts.delete(projectId);
+      else counts.set(projectId, next);
+    },
+    has(projectId: string | undefined) {
+      return projectId ? (counts.get(projectId) ?? 0) > 0 : counts.size > 0;
+    }
+  };
+}
+
+/** Returns an idempotent wrapper around `fn`. */
+function once(fn: () => void): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+}
+
+interface SpawnPolicyContext {
+  threads: ThreadsSdk;
+  pluginId?: string;
+  lookupTimeoutMs: number;
+  owned: Set<string>;
+  /** Unique titles of spawns that have not returned a thread id yet. */
+  pendingTitles: Set<string>;
+  /** Logs an unverified-ownership denial at most once per thread id per spawn window. */
+  warnUnverified(threadId: string, message: string): void;
+}
+
+/** A thread record proves it is ours by carrying a pending refinement title, or our origin plugin. */
+function isOwnRefinementRecord(thread: ThreadSummary, ctx: SpawnPolicyContext): boolean {
+  if (!thread) return false;
+  if (typeof thread.title === 'string' && ctx.pendingTitles.has(thread.title)) return true;
+  return isOwnedHiddenThreadSummary(thread, ctx.pluginId);
+}
+
+/**
+ * Policy for a tool call in a project with a spawn whose thread id is not yet known.
+ * Identity comes from the unique title Draft Studio assigns each spawn, so a thread record that
+ * exposes any other title (or none) is provably not ours and is allowed without relying on
+ * optional origin metadata. Only a failed or empty lookup, or a host that exposes no titles and
+ * no origin for a hidden thread, fails closed.
+ */
+async function evaluateDuringSpawn(
+  request: ThreadToolPolicyRequest,
+  ctx: SpawnPolicyContext
+): Promise<ThreadToolPolicyDecision> {
+  const unverified = (why: string) => {
+    ctx.warnUnverified(request.threadId, `Denied ${request.toolName} on ${request.threadId}: ${why} during Draft Studio spawn`);
+    return denyTools(OWNERSHIP_UNVERIFIED_REASON);
+  };
+  let thread: ThreadSummary;
+  try {
+    thread = await callWithTimeout(ctx.threads.get({ threadId: request.threadId }), ctx.lookupTimeoutMs);
+  } catch (err) {
+    return unverified(`ownership lookup failed (${describeUnexpectedFailure(err, 'threads.get')})`);
+  }
+  // The spawn result or a creation event may have registered the thread while we awaited.
+  if (ctx.owned.has(request.threadId)) return denyTools();
+  if (!thread) return unverified('ownership lookup returned no thread');
+  if (isOwnRefinementRecord(thread, ctx)) {
+    ctx.owned.add(request.threadId);
+    return denyTools();
+  }
+  // We always set a unique non-empty title, so only a non-empty, non-matching title proves "not ours".
+  if (typeof thread.title === 'string' && thread.title.trim().length > 0) return { action: 'allow' };
+  // Null/empty/missing title (or a legacy host): fall back to fail-closed visibility/origin checks.
+  if (thread.visibility === 'visible') return { action: 'allow' };
+  if (thread.visibility === 'hidden' && isForeignHiddenThreadSummary(thread, ctx.pluginId)) return { action: 'allow' };
+  return unverified('ownership unverifiable');
+}
+
+/** Handle for one spawn: ends the bounded lookup window, or marks the spawn fully settled. */
+export interface SpawnTracking {
+  /** Unique title to pass to `threads.spawn`; identifies this refinement before its id is known. */
+  title: string;
+  endLookupWindow(): void;
+  settled(): void;
+  /**
+   * Calls `listener` with the thread id announced by a title-matched `thread.created` event
+   * (immediately if it already arrived). Lets a timed-out spawn clean up a thread whose id is
+   * known from the creation event even if the spawn promise never settles.
+   */
+  onThreadCreated(listener: (threadId: string) => void): void;
+}
+
+/**
+ * Tracks which hidden threads belong to Draft Studio and decides tool policy for them.
+ * Ownership comes from the spawn result, from `thread.created` while a spawn is unsettled,
+ * or from a `threads.get` lookup made by the policy hook during the bounded lookup window.
+ */
+export interface HiddenThreadOwnership {
+  beginSpawn(projectId: string): SpawnTracking;
+  markOwned(threadId: string): void;
+  release(threadId: string): void;
+  ownedIds(): string[];
+  handleCreated(event: ThreadLifecycleEvent): void;
+  evaluate(request: ThreadToolPolicyRequest): Promise<ThreadToolPolicyDecision>;
+}
+
+/**
+ * Bookkeeping for spawns whose thread id is not yet known: a bounded per-call lookup window,
+ * an unsettled window for `thread.created` attribution, and each spawn's unique title.
+ */
+function createSpawnRegistry(onAllLookupWindowsClosed: () => void) {
+  const lookupWindows = createProjectCounter();
+  const unsettledSpawns = createProjectCounter();
+  const pendingTitles = new Set<string>();
+  const created = new Map<string, { threadId?: string; listener?: (threadId: string) => void }>();
+  return {
+    pendingTitles,
+    /** Records the thread id for a pending spawn's title and notifies its listener, if any. */
+    notifyCreated(title: string, threadId: string) {
+      const entry = created.get(title);
+      if (!entry || entry.threadId) return;
+      entry.threadId = threadId;
+      entry.listener?.(threadId);
+    },
+    isLookupWindowOpen: (projectId: string | undefined) => lookupWindows.has(projectId),
+    isUnsettled: (projectId: string | undefined) => unsettledSpawns.has(projectId),
+    begin(projectId: string): SpawnTracking {
+      const title = `${REFINEMENT_TITLE_PREFIX} ${randomUUID()}`;
+      pendingTitles.add(title);
+      const createdEntry: { threadId?: string; listener?: (threadId: string) => void } = {};
+      created.set(title, createdEntry);
+      lookupWindows.increment(projectId);
+      unsettledSpawns.increment(projectId);
+      const endLookupWindow = once(() => {
+        lookupWindows.decrement(projectId);
+        if (!lookupWindows.has(undefined)) onAllLookupWindowsClosed();
+      });
+      const endUnsettled = once(() => {
+        unsettledSpawns.decrement(projectId);
+        pendingTitles.delete(title);
+        created.delete(title);
+      });
+      return {
+        title,
+        endLookupWindow,
+        onThreadCreated(listener) {
+          createdEntry.listener = listener;
+          if (createdEntry.threadId) listener(createdEntry.threadId);
+        },
+        settled: () => {
+          endLookupWindow();
+          endUnsettled();
+        }
+      };
+    }
+  };
+}
+
+export function createHiddenThreadOwnership(deps: {
+  threads: ThreadsSdk;
+  pluginId?: string;
+  lookupTimeoutMs: number;
+  log?: { warn(message: string): void };
+}): HiddenThreadOwnership {
+  const owned = new Set<string>();
+  const warnedThreads = new Set<string>();
+  const spawns = createSpawnRegistry(() => warnedThreads.clear());
+  const ctx: SpawnPolicyContext = {
+    ...deps,
+    owned,
+    pendingTitles: spawns.pendingTitles,
+    warnUnverified(threadId, message) {
+      if (warnedThreads.has(threadId)) return;
+      warnedThreads.add(threadId);
+      deps.log?.warn(message);
+    }
+  };
+
+  return {
+    beginSpawn: (projectId) => spawns.begin(projectId),
+    markOwned: (threadId) => {
+      owned.add(threadId);
+    },
+    release: (threadId) => {
+      owned.delete(threadId);
+    },
+    ownedIds: () => Array.from(owned),
+    handleCreated(event) {
+      if (!spawns.isUnsettled(event.projectId)) return;
+      if (!isOwnRefinementRecord(event.thread, ctx)) return;
+      owned.add(event.threadId);
+      const title = event.thread?.title;
+      if (typeof title === 'string') spawns.notifyCreated(title, event.threadId);
+    },
+    async evaluate(request) {
+      if (owned.has(request.threadId)) return denyTools();
+      if (isUnboundPtyRequest(request)) return { action: 'allow' };
+      if (!spawns.isLookupWindowOpen(request.projectId)) return { action: 'allow' };
+      return evaluateDuringSpawn(request, ctx);
+    }
+  };
 }
 
 async function handleThreadLifecycleEvent(
   event: ThreadLifecycleEvent,
   threads: ThreadsSdk,
   waiters: Map<string, Waiter>,
+  ownership: HiddenThreadOwnership,
+  cleanupTracker: CleanupTracker,
   settle: (threadId: string, outcome: { text: string } | { error: unknown }) => void
 ): Promise<void> {
+  if (event.name === 'thread.created') {
+    ownership.handleCreated(event);
+    return;
+  }
+  if (ARCHIVED_EVENT_NAMES.has(event.name)) {
+    // Host-confirmed archive/delete releases the thread, unless our own stop/archive is still
+    // pending for it (a failed stop means it may still be running).
+    if (!waiters.has(event.threadId) && !cleanupTracker.hasPendingCleanup(event.threadId)) {
+      ownership.release(event.threadId);
+      cleanupTracker.forget(event.threadId);
+    }
+    return;
+  }
   const waiter = waiters.get(event.threadId);
   if (!waiter) return;
   if (event.name === 'thread.failed') {
@@ -580,7 +1081,7 @@ function buildSpawnArgs(
   projectId: string,
   args: ThreadLlmRunArgs,
   defaults: ProviderExecutionDefaults & { permissionMode: string }
-): Parameters<ThreadsSdk['spawn']>[0] {
+): Omit<Parameters<ThreadsSdk['spawn']>[0], 'title'> {
   const model = args.model?.trim() || undefined;
   return {
     projectId,
@@ -589,7 +1090,6 @@ function buildSpawnArgs(
     ...(model ? { model } : {}),
     ...(defaults.reasoningLevel ? { reasoningLevel: defaults.reasoningLevel } : {}),
     permissionMode: defaults.permissionMode,
-    title: 'Draft Studio refinement',
     visibility: 'hidden',
     environment: { kind: 'unmanaged' }
   };
@@ -598,14 +1098,29 @@ function buildSpawnArgs(
 /**
  * Runs one-shot text refinements in hidden Zana provider threads (`zcc.sdk.threads.spawn`)
  * so Composer providers execute on their selected provider and model when the host guarantees
- * a read-only permission mode and isolated `quickAgent` project.
+ * a restricted permission mode, active tool-policy enforcement (when not `read-only`),
+ * and an isolated `quickAgent` project.
  */
 export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunner {
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
   const cleanupTimeoutMs = deps.cleanupTimeoutMs ?? DEFAULT_CLEANUP_TIMEOUT_MS;
+  const toolPolicyEnforced = deps.toolPolicyEnforced === true;
   const waiters = new Map<string, Waiter>();
+  const ownership = createHiddenThreadOwnership({
+    threads: deps.threads,
+    pluginId: deps.pluginId,
+    lookupTimeoutMs: Math.min(cleanupTimeoutMs, OWNERSHIP_LOOKUP_TIMEOUT_MS),
+    log: deps.log
+  });
   const cleanupTracker = createCleanupTracker(deps.threads, cleanupTimeoutMs, deps.log);
   let disposed = false;
+
+  /** Releases tool-policy ownership only after the host confirmed the thread was archived. */
+  function releaseIfTerminated(threadId: string): void {
+    if (!cleanupTracker.isTerminated(threadId)) return;
+    ownership.release(threadId);
+    cleanupTracker.forget(threadId);
+  }
 
   function settle(threadId: string, outcome: { text: string } | { error: unknown }): void {
     const waiter = waiters.get(threadId);
@@ -618,18 +1133,39 @@ export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunne
   async function run(args: ThreadLlmRunArgs): Promise<string> {
     if (disposed) throw new Error('Draft Studio plugin disposed');
     const projectId = await resolveTargetProjectId(deps.listProjects);
-    const defaults = await resolveRestrictedDefaults(args, deps.getProviderDefaults);
+    const defaults = await resolveRestrictedDefaults(args, deps.getProviderDefaults, toolPolicyEnforced);
     if (disposed) throw new Error('Draft Studio plugin disposed');
 
     const timeoutMs = Math.max(1, args.timeoutMs);
     const deadline = Date.now() + timeoutMs;
-    const threadId = await spawnWithTimeout(deps.threads, cleanupTracker, buildSpawnArgs(projectId, args, defaults), timeoutMs);
+    const threadId = await spawnWithTimeout(
+      deps.threads,
+      cleanupTracker,
+      ownership,
+      releaseIfTerminated,
+      buildSpawnArgs(projectId, args, defaults),
+      timeoutMs
+    );
 
     if (disposed) {
       await cleanupTracker.cleanup(threadId, true);
+      releaseIfTerminated(threadId);
       throw new Error('Draft Studio plugin disposed');
     }
-    return awaitThreadTurn({ threads: deps.threads, waiters, cleanupTracker, threadId, pollMs, timeoutMs, deadline, settle });
+    return awaitThreadTurn({
+      threads: deps.threads,
+      waiters,
+      cleanupTracker,
+      ownership,
+      releaseIfTerminated,
+      threadId,
+      providerId: args.providerId,
+      pollMs,
+      log: deps.log,
+      timeoutMs,
+      deadline,
+      settle
+    });
   }
 
   async function dispose(): Promise<void> {
@@ -638,9 +1174,16 @@ export function createThreadLlmRunner(deps: ThreadLlmRunnerDeps): ThreadLlmRunne
       settle(threadId, { error: new Error('Draft Studio plugin disposed') });
     }
     await cleanupTracker.retryAll();
+    // Threads whose archive was never confirmed stay denied, even after retries are exhausted.
+    for (const threadId of ownership.ownedIds()) releaseIfTerminated(threadId);
   }
 
-  return { run, onEvent: (event) => handleThreadLifecycleEvent(event, deps.threads, waiters, settle), dispose };
+  return {
+    run,
+    onEvent: (event) => handleThreadLifecycleEvent(event, deps.threads, waiters, ownership, cleanupTracker, settle),
+    evaluateToolPolicy: (request) => ownership.evaluate(request),
+    dispose
+  };
 }
 
 /**
