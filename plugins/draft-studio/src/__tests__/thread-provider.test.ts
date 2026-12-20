@@ -231,79 +231,132 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
     ).resolves.toEqual({ action: 'allow' });
   });
 
-  it('fast-fails and stops hidden threads that enter a pending interaction/approval state', async () => {
-    const eventsThreads = makeFakeThreads({
-      get: async () => ({ status: 'active' }),
-      eventsList: async () => [
-        {
-          seq: 5,
-          type: 'system/interaction/lifecycle',
-          payload: { interaction: { id: 'int-1', status: 'pending' } }
-        }
-      ]
+  describe('pending interaction detection', () => {
+    function makeInteractionRunner(threads: ReturnType<typeof makeFakeThreads>, log?: { warn(message: string): void }) {
+      return createThreadLlmRunner({
+        threads,
+        listProjects: QUICK_AGENT_PROJECTS,
+        getProviderDefaults: RESTRICTED_DEFAULTS,
+        toolPolicyEnforced: true,
+        pluginId: 'draft-studio',
+        log,
+        pollMs: 5
+      });
+    }
+    const interactionEvent = (seq: number, status: string, id?: string, type = 'system/interaction/lifecycle') => ({
+      seq,
+      type,
+      payload: id ? { interaction: { id, status } } : { status }
     });
-    const eventsRunner = createThreadLlmRunner({
-      threads: eventsThreads,
-      listProjects: QUICK_AGENT_PROJECTS,
-      getProviderDefaults: RESTRICTED_DEFAULTS,
-      toolPolicyEnforced: true,
-      pollMs: 5
-    });
-    const eventsProvider = new ThreadLlmProvider(eventsRunner, 'claude-code', 'claude-sonnet');
-    await expect(eventsProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject({
+    const APPROVAL_ERROR = {
       code: 'LLM_FAILED',
       userMessage: expect.stringContaining('requested interactive approval')
-    });
-    expect(eventsThreads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
-    expect(eventsThreads.archive).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+    };
 
-    // A previously pending interaction that has since resolved must NOT fail the turn.
-    let polls = 0;
-    const resolvedThreads = makeFakeThreads({
-      get: async () => ({ status: ++polls >= 2 ? 'idle' : 'active' }),
-      eventsList: async () => [
-        {
-          seq: 1,
-          type: 'system/interaction/lifecycle',
-          payload: { interaction: { id: 'int-old', status: 'pending' } }
-        },
-        {
-          seq: 2,
-          type: 'system/interaction/lifecycle',
-          payload: { interaction: { id: 'int-old', status: 'resolved' } }
+    it('fast-fails and stops a hidden thread with a pending lifecycle interaction', async () => {
+      const threads = makeFakeThreads({
+        get: async () => ({ status: 'active' }),
+        eventsList: async () => [interactionEvent(5, 'pending', 'int-1')]
+      });
+      const provider = new ThreadLlmProvider(makeInteractionRunner(threads), 'claude-code', 'claude-sonnet');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject(APPROVAL_ERROR);
+      expect(threads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+      expect(threads.archive).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+    });
+
+    it('does not fail when a previously pending interaction has since resolved', async () => {
+      let polls = 0;
+      const threads = makeFakeThreads({
+        get: async () => ({ status: ++polls >= 2 ? 'idle' : 'active' }),
+        eventsList: async () => [interactionEvent(1, 'pending', 'int-old'), interactionEvent(2, 'resolved', 'int-old')]
+      });
+      const provider = new ThreadLlmProvider(makeInteractionRunner(threads), 'claude-code', 'claude-sonnet');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 2_000 })).resolves.toBe('Transformed output.');
+      expect(threads.stop).not.toHaveBeenCalled();
+    });
+
+    it('lets a newer id-less resolved record supersede an older id-less pending record of the same type', async () => {
+      let polls = 0;
+      const threads = makeFakeThreads({
+        get: async () => ({ status: ++polls >= 2 ? 'idle' : 'active' }),
+        eventsList: async () => [interactionEvent(4, 'resolved'), interactionEvent(3, 'pending')]
+      });
+      const provider = new ThreadLlmProvider(makeInteractionRunner(threads), 'claude-code', 'claude-sonnet');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 2_000 })).resolves.toBe('Transformed output.');
+      expect(threads.stop).not.toHaveBeenCalled();
+    });
+
+    it('keeps a pending interaction pending after newer events push it out of the recent-events window', async () => {
+      let call = 0;
+      const threads = makeFakeThreads({
+        get: async () => ({ status: 'active' }),
+        eventsList: async () => {
+          call++;
+          // First poll: nothing pending yet. Second poll: int-1 becomes pending. Later polls only
+          // return newer unrelated events, as if int-1 was pushed out of the fixed-size window.
+          if (call === 1) return [];
+          if (call === 2) return [interactionEvent(10, 'pending', 'int-1')];
+          return [interactionEvent(10 + call, 'resolved', `int-other-${call}`)];
         }
-      ]
+      });
+      const runner = createThreadLlmRunner({
+        threads,
+        listProjects: QUICK_AGENT_PROJECTS,
+        getProviderDefaults: RESTRICTED_DEFAULTS,
+        toolPolicyEnforced: true,
+        pluginId: 'draft-studio',
+        pollMs: 5
+      });
+      const provider = new ThreadLlmProvider(runner, 'claude-code', 'claude-sonnet');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject(APPROVAL_ERROR);
+      expect(threads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
     });
-    const resolvedRunner = createThreadLlmRunner({
-      threads: resolvedThreads,
-      listProjects: QUICK_AGENT_PROJECTS,
-      getProviderDefaults: RESTRICTED_DEFAULTS,
-      toolPolicyEnforced: true,
-      pollMs: 5
-    });
-    const resolvedProvider = new ThreadLlmProvider(resolvedRunner, 'claude-code', 'claude-sonnet');
-    await expect(resolvedProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 2_000 })).resolves.toBe(
-      'Transformed output.'
-    );
-    expect(resolvedThreads.stop).not.toHaveBeenCalled();
 
-    // Explicit waiting status from threads.get also fast-fails and stops the hidden thread.
-    const waitingThreads = makeFakeThreads({
-      get: async () => ({ status: 'waiting_for_approval' })
+    it('fast-fails and stops on an explicit waiting status from threads.get', async () => {
+      const threads = makeFakeThreads({ get: async () => ({ status: 'waiting_for_approval' }) });
+      const provider = new ThreadLlmProvider(makeInteractionRunner(threads), 'antigravity', 'gemini-4-hydrogen');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject(APPROVAL_ERROR);
+      expect(threads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
     });
-    const waitingRunner = createThreadLlmRunner({
-      threads: waitingThreads,
-      listProjects: QUICK_AGENT_PROJECTS,
-      getProviderDefaults: RESTRICTED_DEFAULTS,
-      toolPolicyEnforced: true,
-      pollMs: 5
+
+    it('bounds a stalled interaction lookup so status polling still completes without an idle event', async () => {
+      vi.useFakeTimers();
+      try {
+        let polls = 0;
+        const log = { warn: vi.fn() };
+        const threads = makeFakeThreads({
+          get: async () => ({ status: ++polls >= 2 ? 'idle' : 'active' }),
+          eventsList: () => new Promise(() => undefined)
+        });
+        const provider = new ThreadLlmProvider(makeInteractionRunner(threads, log), 'claude-code', 'claude-sonnet');
+        const pending = provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 });
+        const settled = pending.then(
+          (text) => ({ text }),
+          (error: unknown) => ({ error })
+        );
+        await vi.advanceTimersByTimeAsync(3_000);
+        await expect(settled).resolves.toEqual({ text: 'Transformed output.' });
+        expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('Interaction event lookup failed for hidden thread hidden-thread-1'));
+      } finally {
+        vi.useRealTimers();
+      }
     });
-    const waitingProvider = new ThreadLlmProvider(waitingRunner, 'antigravity', 'gemini-4-hydrogen');
-    await expect(waitingProvider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject({
-      code: 'LLM_FAILED',
-      userMessage: expect.stringContaining('requested interactive approval')
+
+    it('logs a warning once per thread when events.list rejects', async () => {
+      let polls = 0;
+      const log = { warn: vi.fn() };
+      const threads = makeFakeThreads({
+        get: async () => ({ status: ++polls >= 4 ? 'idle' : 'active' }),
+        eventsList: async () => {
+          throw new Error('events unavailable');
+        }
+      });
+      const provider = new ThreadLlmProvider(makeInteractionRunner(threads, log), 'claude-code', 'claude-sonnet');
+      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 2_000 })).resolves.toBe('Transformed output.');
+      const lookupWarnings = log.warn.mock.calls.filter(([msg]) => String(msg).includes('Interaction event lookup failed'));
+      expect(lookupWarnings).toHaveLength(1);
+      expect(String(lookupWarnings[0]?.[0])).toContain('hidden-thread-1');
     });
-    expect(waitingThreads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
   });
 
   it('fails closed when no isolated quickAgent project is available or listProjects fails', async () => {
@@ -621,6 +674,184 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
   });
 });
 
+describe('hidden thread ownership tool policy', () => {
+  const POLICY_REQUEST = (threadId: string, projectId = 'default-quick-agent'): ThreadToolPolicyRequest => ({
+    threadId,
+    projectId,
+    providerId: 'claude-code',
+    toolName: 'Edit'
+  });
+  const RUN_ARGS = {
+    providerId: 'claude-code',
+    model: 'claude-sonnet',
+    systemPrompt: 'Polish.',
+    userMessage: 'Raw text:\nhello',
+    timeoutMs: 10_000
+  };
+
+  /** Starts a run whose spawn stays pending until `resolveSpawn` is called. */
+  async function startPendingSpawn(
+    get: ThreadsSdk['get'],
+    extra: { pluginId?: string; log?: { warn(message: string): void } } = { pluginId: 'draft-studio' }
+  ) {
+    let resolveSpawn!: (value: { id: string }) => void;
+    const threads = makeFakeThreads({
+      spawn: () => new Promise<{ id: string }>((resolve) => { resolveSpawn = resolve; }),
+      get
+    });
+    const runner = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pollMs: 5_000,
+      ...extra
+    });
+    const pending = runner.run(RUN_ARGS);
+    await vi.waitFor(() => expect(threads.spawn).toHaveBeenCalledTimes(1));
+    return { threads, runner, pending, resolveSpawn: (id: string) => resolveSpawn({ id }) };
+  }
+
+  async function finish(ctx: Awaited<ReturnType<typeof startPendingSpawn>>, id = 'hidden-thread-1') {
+    ctx.resolveSpawn(id);
+    await vi.waitFor(() => expect(ctx.threads.eventsList).toHaveBeenCalled());
+    await ctx.runner.onEvent({ name: 'thread.idle', threadId: id });
+    await ctx.pending;
+  }
+
+  it('denies (fail closed) and logs when the ownership lookup rejects during an in-flight spawn', async () => {
+    const log = { warn: vi.fn() };
+    const ctx = await startPendingSpawn(async () => { throw new Error('host busy'); }, { pluginId: 'draft-studio', log });
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('unknown-thread'))).resolves.toMatchObject({ action: 'deny' });
+    expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('ownership lookup failed'));
+    await finish(ctx);
+  });
+
+  it('denies when the ownership lookup times out or returns no visibility during an in-flight spawn', async () => {
+    const stalled = await startPendingSpawn(() => new Promise(() => undefined));
+    await expect(stalled.runner.evaluateToolPolicy(POLICY_REQUEST('t-stalled'))).resolves.toMatchObject({ action: 'deny' });
+    stalled.resolveSpawn('hidden-thread-1');
+    await stalled.runner.dispose();
+    await expect(stalled.pending).rejects.toThrow();
+
+    const empty = await startPendingSpawn(async () => null);
+    await expect(empty.runner.evaluateToolPolicy(POLICY_REQUEST('t-null'))).resolves.toMatchObject({ action: 'deny' });
+    await finish(empty);
+
+    const opaque = await startPendingSpawn(async () => ({ status: 'active' }));
+    await expect(opaque.runner.evaluateToolPolicy(POLICY_REQUEST('t-opaque'))).resolves.toMatchObject({ action: 'deny' });
+    await finish(opaque);
+  });
+
+  it('rechecks ownership after the lookup so a spawn that resolves meanwhile is still denied', async () => {
+    let resolveGet!: (value: { status: string; visibility: string; originPluginId: null }) => void;
+    let getCalls = 0;
+    // Only the policy lookup (first call) is deferred; later polling lookups answer immediately.
+    const ctx = await startPendingSpawn(() =>
+      ++getCalls === 1
+        ? new Promise((resolve) => { resolveGet = resolve; })
+        : Promise.resolve({ status: 'active' })
+    );
+    const decision = ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'));
+    await vi.waitFor(() => expect(ctx.threads.get).toHaveBeenCalled());
+    ctx.resolveSpawn('hidden-thread-1');
+    await vi.waitFor(() => expect(ctx.threads.eventsList).toHaveBeenCalled());
+    // Host lookup claims a visible thread, but the spawn result registered it first.
+    resolveGet({ status: 'active', visibility: 'visible', originPluginId: null });
+    await expect(decision).resolves.toMatchObject({ action: 'deny' });
+    await ctx.runner.onEvent({ name: 'thread.idle', threadId: 'hidden-thread-1' });
+    await ctx.pending;
+  });
+
+  it('never claims hidden threads by summary when pluginId is missing, but still denies them during a spawn', async () => {
+    const ctx = await startPendingSpawn(
+      async () => ({ status: 'active', visibility: 'hidden', originPluginId: 'other-plugin' }),
+      {}
+    );
+    await ctx.runner.onEvent({
+      name: 'thread.created',
+      threadId: 'other-hidden',
+      projectId: 'default-quick-agent',
+      thread: { visibility: 'hidden', originPluginId: 'other-plugin' }
+    });
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('other-hidden'))).resolves.toMatchObject({
+      action: 'deny',
+      reason: expect.stringContaining('could not verify thread ownership')
+    });
+    await finish(ctx);
+    // Once the spawn window closes, the unrelated hidden thread was never added to the owned set.
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('other-hidden'))).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('allows other plugins\' hidden threads during a spawn when pluginId is known', async () => {
+    const ctx = await startPendingSpawn(async () => ({ status: 'active', visibility: 'hidden', originPluginId: 'other-plugin' }));
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('other-hidden'))).resolves.toEqual({ action: 'allow' });
+    await finish(ctx);
+  });
+
+  it('only attributes thread.created while a spawn is in flight for that project and releases on archive', async () => {
+    const ctx = await startPendingSpawn(async () => ({ status: 'active', visibility: 'visible', originPluginId: null }));
+    const created = (threadId: string, projectId: string) =>
+      ctx.runner.onEvent({
+        name: 'thread.created',
+        threadId,
+        projectId,
+        thread: { visibility: 'hidden', originPluginId: 'draft-studio' }
+      });
+    await created('created-other-project', 'user-repo');
+    await created('created-in-flight', 'default-quick-agent');
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-in-flight'))).resolves.toMatchObject({ action: 'deny' });
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-other-project', 'user-repo'))).resolves.toEqual({
+      action: 'allow'
+    });
+
+    await ctx.runner.onEvent({ name: 'thread.archived', threadId: 'created-in-flight' });
+    await finish(ctx);
+    await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-in-flight'))).resolves.toEqual({ action: 'allow' });
+  });
+
+  it('releases the in-flight marker when threads.spawn throws synchronously', async () => {
+    const threads = makeFakeThreads({
+      spawn: () => { throw new Error('sync spawn failure'); }
+    });
+    const runner = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pluginId: 'draft-studio'
+    });
+    await expect(runner.run(RUN_ARGS)).rejects.toThrow('sync spawn failure');
+    await expect(runner.evaluateToolPolicy(POLICY_REQUEST('user-thread'))).resolves.toEqual({ action: 'allow' });
+    expect(threads.get).not.toHaveBeenCalled();
+  });
+
+  it('releases the in-flight marker after a bounded grace period when a timed-out spawn never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const threads = makeFakeThreads({ spawn: () => new Promise(() => undefined), get: async () => null });
+      const runner = createThreadLlmRunner({
+        threads,
+        listProjects: QUICK_AGENT_PROJECTS,
+        getProviderDefaults: RESTRICTED_DEFAULTS,
+        toolPolicyEnforced: true,
+        pluginId: 'draft-studio'
+      });
+      const run = runner.run({ ...RUN_ARGS, timeoutMs: 50 }).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(run).resolves.toMatchObject({ name: 'TimeoutError' });
+      // Still inside the grace window: ownership is unverifiable, so fail closed.
+      await expect(runner.evaluateToolPolicy(POLICY_REQUEST('user-thread'))).resolves.toMatchObject({ action: 'deny' });
+      await vi.advanceTimersByTimeAsync(31_000);
+      const getCalls = threads.get.mock.calls.length;
+      await expect(runner.evaluateToolPolicy(POLICY_REQUEST('user-thread'))).resolves.toEqual({ action: 'allow' });
+      expect(threads.get.mock.calls.length).toBe(getCalls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Composer provider routing via hidden threads', () => {
   it('routes host Composer providers to ThreadLlmProvider while keeping Zana Assistant on sdk.assistant', async () => {
     const threads = makeFakeThreads({ get: async () => ({ status: 'idle' }) });
@@ -807,10 +1038,15 @@ describe('Composer provider routing via hidden threads', () => {
     });
 
     expect(toolPolicyHandler).toBeDefined();
+    for (const name of ['thread.created', 'thread.idle', 'thread.failed', 'thread.archived', 'thread.deleted']) {
+      expect(eventHandlers.get(name)?.length ?? 0).toBeGreaterThan(0);
+    }
+    // A creation event outside any in-flight spawn is not attributed to Draft Studio.
     for (const handler of eventHandlers.get('thread.created') ?? []) {
       await handler({
         name: 'thread.created',
         threadId: 'hidden-created-early',
+        projectId: 'default-proj',
         thread: { id: 'hidden-created-early', originPluginId: 'draft-studio', visibility: 'hidden' }
       });
     }
@@ -821,7 +1057,7 @@ describe('Composer provider routing via hidden threads', () => {
         providerId: 'claude-code',
         toolName: 'Write'
       })
-    ).resolves.toMatchObject({ action: 'deny' });
+    ).resolves.toEqual({ action: 'allow' });
     await expect(
       toolPolicyHandler!({
         threadId: 'normal-user-thread',

@@ -149,6 +149,9 @@ function initThreadRunner(
     zcc.events?.on?.('thread.created', forwardThreadEvent);
     zcc.events?.on?.('thread.idle', forwardThreadEvent);
     zcc.events?.on?.('thread.failed', forwardThreadEvent);
+    // Release ownership of archived/deleted hidden threads so the owned set stays bounded.
+    zcc.events?.on?.('thread.archived', forwardThreadEvent);
+    zcc.events?.on?.('thread.deleted', forwardThreadEvent);
     zcc.onDispose?.(() => threadRunner.dispose());
   }
   return threadRunner;
