@@ -117,7 +117,11 @@ export interface ThreadLifecycleEvent {
 
 export interface ThreadToolPolicyRequest {
   invocationId?: string;
+  /** Thread id, or for an unbound PTY session the PTY session id (not a thread record). */
   threadId: string;
+  /** PTY session id; present only when `surface` is `'pty'`. */
+  sessionId?: string;
+  surface?: 'pty' | 'modern';
   projectId: string;
   providerId: string;
   toolName: string;
@@ -583,42 +587,44 @@ async function spawnWithTimeout(
   spawnArgs: Parameters<ThreadsSdk['spawn']>[0],
   timeoutMs: number
 ): Promise<string> {
-  const releaseInFlight = ownership.beginSpawn(spawnArgs.projectId);
+  const spawn = ownership.beginSpawn(spawnArgs.projectId);
   let spawnPromise: Promise<{ id: string }>;
   try {
     spawnPromise = threads.spawn(spawnArgs);
   } catch (err) {
-    // Synchronous throw: nothing was spawned, so the in-flight marker must not linger.
-    releaseInFlight();
+    // Synchronous throw: nothing was spawned, so no in-flight marker may linger.
+    spawn.settled();
     throw err;
   }
   try {
     const spawned = await callWithTimeout(spawnPromise, timeoutMs);
     ownership.markOwned(spawned.id);
-    releaseInFlight();
+    spawn.settled();
     return spawned.id;
   } catch (err) {
-    // If spawn timed out before returning an id, keep tracking until it settles (bounded by a
-    // grace timer so a never-settling spawn cannot pin the in-flight marker) and clean up the orphan.
-    const graceTimer = setTimeout(releaseInFlight, ORPHAN_SPAWN_GRACE_MS);
+    // The spawn timed out locally but may still start a thread. The per-call lookup window is
+    // bounded by a grace timer (so a never-settling spawn cannot force lookups forever), while
+    // `thread.created` attribution stays active until the spawn really settles, so a thread the
+    // host starts late is still recognised by its origin plugin and denied.
+    const graceTimer = setTimeout(spawn.endLookupWindow, ORPHAN_SPAWN_GRACE_MS);
     (graceTimer as { unref?: () => void }).unref?.();
     void spawnPromise
       .then(async (spawned) => {
         ownership.markOwned(spawned.id);
         clearTimeout(graceTimer);
-        releaseInFlight();
+        spawn.settled();
         await cleanupTracker.cleanup(spawned.id, true);
         if (!cleanupTracker.hasPendingCleanup(spawned.id)) ownership.release(spawned.id);
       })
       .catch(() => {
         clearTimeout(graceTimer);
-        releaseInFlight();
+        spawn.settled();
       });
     throw err;
   }
 }
 
-async function pollThreadUntilSettled(params: {
+interface PollParams {
   threads: ThreadsSdk;
   threadId: string;
   providerId: string;
@@ -629,52 +635,53 @@ async function pollThreadUntilSettled(params: {
   log?: { warn(message: string): void };
   isFinished: () => boolean;
   settle: (outcome: { text: string } | { error: unknown }) => void;
-}): Promise<void> {
-  const interactions = createInteractionTracker();
-  let interactionLookupWarned = false;
-  const onInteractionLookupFailure = (err: unknown) => {
+}
+
+/** Interaction tracking for one hidden thread, warning once if event lookups fail. */
+function createThreadInteractionProbe(params: Pick<PollParams, 'threads' | 'threadId' | 'log'>) {
+  const tracker = createInteractionTracker();
+  let warned = false;
+  const onLookupFailure = (err: unknown) => {
     // Warn once per thread: polling retries every tick and would otherwise flood the log.
-    if (interactionLookupWarned) return;
-    interactionLookupWarned = true;
+    if (warned) return;
+    warned = true;
     params.log?.warn(
       `Interaction event lookup failed for hidden thread ${params.threadId}: ${describeUnexpectedFailure(err, 'threads.events.list')}`
     );
   };
-  const checkOnce = async (): Promise<void> => {
-    if (params.isFinished()) return;
-    const remaining = params.deadline - Date.now();
-    if (remaining <= 0) {
-      params.settle({ error: createTimeoutError(params.timeoutMs) });
-      return;
-    }
-    const thread = await callWithTimeout(params.threads.get({ threadId: params.threadId }), remaining).catch(
-      () => null
-    );
-    if (params.isFinished()) return;
-    const status = thread?.status?.toLowerCase() ?? '';
-    if (WAITING_STATUSES.has(status)) {
-      params.settle({ error: createPendingInteractionError(params.providerId) });
-    } else if (FAILED_STATUSES.has(status)) {
-      params.settle({ error: new Error(`Provider thread ended with status "${status}"`) });
-    } else if (STOPPED_STATUSES.has(status)) {
-      params.settle({ error: new Error('Provider thread was stopped') });
-    } else if (DONE_STATUSES.has(status)) {
-      const text = await readThreadOutput(params.threads, params.threadId, params.deadline - Date.now());
-      if (!params.isFinished() && text.trim()) params.settle({ text });
-    } else if (
-      await checkPendingInteraction({
-        threads: params.threads,
-        threadId: params.threadId,
-        remainingMs: params.deadline - Date.now(),
-        tracker: interactions,
-        onLookupFailure: onInteractionLookupFailure
-      })
-    ) {
-      if (!params.isFinished()) params.settle({ error: createPendingInteractionError(params.providerId) });
-    }
-  };
+  return (remainingMs: number) =>
+    checkPendingInteraction({ threads: params.threads, threadId: params.threadId, remainingMs, tracker, onLookupFailure });
+}
 
-  await checkOnce();
+/** One poll: maps the thread's status (or a pending interaction) to a settlement, if any. */
+async function pollThreadOnce(params: PollParams, hasPendingInteraction: (remainingMs: number) => Promise<boolean>): Promise<void> {
+  if (params.isFinished()) return;
+  const remaining = params.deadline - Date.now();
+  if (remaining <= 0) {
+    params.settle({ error: createTimeoutError(params.timeoutMs) });
+    return;
+  }
+  const thread = await callWithTimeout(params.threads.get({ threadId: params.threadId }), remaining).catch(() => null);
+  if (params.isFinished()) return;
+  const status = thread?.status?.toLowerCase() ?? '';
+  if (WAITING_STATUSES.has(status)) {
+    params.settle({ error: createPendingInteractionError(params.providerId) });
+  } else if (FAILED_STATUSES.has(status)) {
+    params.settle({ error: new Error(`Provider thread ended with status "${status}"`) });
+  } else if (STOPPED_STATUSES.has(status)) {
+    params.settle({ error: new Error('Provider thread was stopped') });
+  } else if (DONE_STATUSES.has(status)) {
+    const text = await readThreadOutput(params.threads, params.threadId, params.deadline - Date.now());
+    if (!params.isFinished() && text.trim()) params.settle({ text });
+  } else if (await hasPendingInteraction(params.deadline - Date.now())) {
+    if (!params.isFinished()) params.settle({ error: createPendingInteractionError(params.providerId) });
+  }
+}
+
+/** Owns polling cadence and termination; each tick delegates to `pollThreadOnce`. */
+async function pollThreadUntilSettled(params: PollParams): Promise<void> {
+  const hasPendingInteraction = createThreadInteractionProbe(params);
+  await pollThreadOnce(params, hasPendingInteraction);
   while (!params.isFinished()) {
     const remaining = params.deadline - Date.now();
     if (remaining <= 0) {
@@ -686,7 +693,7 @@ async function pollThreadUntilSettled(params: {
     } catch {
       return;
     }
-    await checkOnce();
+    await pollThreadOnce(params, hasPendingInteraction);
   }
 }
 
@@ -764,6 +771,9 @@ async function awaitThreadTurn(params: {
 }
 
 type ThreadSummary = { originPluginId?: string | null; visibility?: string } | null | undefined;
+type PolicyLog = { warn(message: string): void } | undefined;
+
+const denyTools = (reason = TOOL_DENIED_REASON): ThreadToolPolicyDecision => ({ action: 'deny', reason });
 
 /** True only when the host attributes a hidden thread to this plugin; never matches without a `pluginId`. */
 function isOwnedHiddenThreadSummary(thread: ThreadSummary, pluginId: string | undefined): boolean {
@@ -771,14 +781,92 @@ function isOwnedHiddenThreadSummary(thread: ThreadSummary, pluginId: string | un
   return thread.originPluginId === pluginId;
 }
 
+/** True when the host explicitly attributes a hidden thread to a different plugin. */
+function isForeignHiddenThreadSummary(thread: ThreadSummary, pluginId: string | undefined): boolean {
+  const origin = thread?.originPluginId;
+  return Boolean(pluginId) && typeof origin === 'string' && origin.length > 0 && origin !== pluginId;
+}
+
+/**
+ * An unbound PTY session reports its session id as `threadId`; it is not a thread record, and
+ * Draft Studio's hidden refinement threads always run on the Modern surface, so it cannot be ours.
+ */
+function isUnboundPtyRequest(request: ThreadToolPolicyRequest): boolean {
+  return request.surface === 'pty' && typeof request.sessionId === 'string' && request.sessionId === request.threadId;
+}
+
+/** Per-project reference counter. */
+function createProjectCounter() {
+  const counts = new Map<string, number>();
+  return {
+    increment(projectId: string) {
+      counts.set(projectId, (counts.get(projectId) ?? 0) + 1);
+    },
+    decrement(projectId: string) {
+      const next = (counts.get(projectId) ?? 1) - 1;
+      if (next <= 0) counts.delete(projectId);
+      else counts.set(projectId, next);
+    },
+    has(projectId: string | undefined) {
+      return projectId ? (counts.get(projectId) ?? 0) > 0 : counts.size > 0;
+    }
+  };
+}
+
+/** Returns an idempotent wrapper around `fn`. */
+function once(fn: () => void): () => void {
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+}
+
+/**
+ * Policy for a tool call in a project with a spawn whose thread id is not yet known.
+ * Fails closed: any lookup that cannot prove the thread is not ours denies the call.
+ */
+async function evaluateDuringSpawn(
+  request: ThreadToolPolicyRequest,
+  ctx: { threads: ThreadsSdk; pluginId?: string; lookupTimeoutMs: number; owned: Set<string>; log?: PolicyLog }
+): Promise<ThreadToolPolicyDecision> {
+  const unverified = (why: string) => {
+    ctx.log?.warn(`Denied ${request.toolName} on ${request.threadId}: ${why} during Draft Studio spawn`);
+    return denyTools(OWNERSHIP_UNVERIFIED_REASON);
+  };
+  let thread: ThreadSummary;
+  try {
+    thread = await callWithTimeout(ctx.threads.get({ threadId: request.threadId }), ctx.lookupTimeoutMs);
+  } catch (err) {
+    return unverified(`ownership lookup failed (${describeUnexpectedFailure(err, 'threads.get')})`);
+  }
+  // The spawn result or a creation event may have registered the thread while we awaited.
+  if (ctx.owned.has(request.threadId)) return denyTools();
+  if (!thread || typeof thread.visibility !== 'string') return unverified('ownership unverifiable');
+  if (thread.visibility !== 'hidden') return { action: 'allow' };
+  if (isOwnedHiddenThreadSummary(thread, ctx.pluginId)) {
+    ctx.owned.add(request.threadId);
+    return denyTools();
+  }
+  // Allow a hidden thread only when the host explicitly names a different origin plugin.
+  if (isForeignHiddenThreadSummary(thread, ctx.pluginId)) return { action: 'allow' };
+  return unverified('hidden thread origin unknown');
+}
+
+/** Handle for one spawn: ends the bounded lookup window, or marks the spawn fully settled. */
+export interface SpawnTracking {
+  endLookupWindow(): void;
+  settled(): void;
+}
+
 /**
  * Tracks which hidden threads belong to Draft Studio and decides tool policy for them.
- * Ownership comes from the spawn result, from `thread.created` while a spawn is in flight,
- * or from a `threads.get` lookup made by the policy hook during the spawn window.
+ * Ownership comes from the spawn result, from `thread.created` while a spawn is unsettled,
+ * or from a `threads.get` lookup made by the policy hook during the bounded lookup window.
  */
 export interface HiddenThreadOwnership {
-  /** Marks a spawn as in flight for `projectId`; returns an idempotent release function. */
-  beginSpawn(projectId: string): () => void;
+  beginSpawn(projectId: string): SpawnTracking;
   markOwned(threadId: string): void;
   release(threadId: string): void;
   ownedIds(): string[];
@@ -793,54 +881,26 @@ export function createHiddenThreadOwnership(deps: {
   log?: { warn(message: string): void };
 }): HiddenThreadOwnership {
   const owned = new Set<string>();
-  const inFlightSpawns = new Map<string, number>();
-  const deny = (reason = TOOL_DENIED_REASON): ThreadToolPolicyDecision => ({ action: 'deny', reason });
-
-  function isSpawnInFlight(projectId: string | undefined): boolean {
-    if (projectId) return (inFlightSpawns.get(projectId) ?? 0) > 0;
-    return inFlightSpawns.size > 0;
-  }
-
-  function beginSpawn(projectId: string): () => void {
-    inFlightSpawns.set(projectId, (inFlightSpawns.get(projectId) ?? 0) + 1);
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      const next = (inFlightSpawns.get(projectId) ?? 1) - 1;
-      if (next <= 0) inFlightSpawns.delete(projectId);
-      else inFlightSpawns.set(projectId, next);
-    };
-  }
-
-  /** Fails closed: any lookup that cannot prove the thread is not ours denies the call. */
-  async function evaluateDuringSpawn(request: ThreadToolPolicyRequest): Promise<ThreadToolPolicyDecision> {
-    let thread: ThreadSummary;
-    try {
-      thread = await callWithTimeout(deps.threads.get({ threadId: request.threadId }), deps.lookupTimeoutMs);
-    } catch (err) {
-      deps.log?.warn(
-        `Denied ${request.toolName} on ${request.threadId}: ownership lookup failed during Draft Studio spawn (${describeUnexpectedFailure(err, 'threads.get')})`
-      );
-      return deny(OWNERSHIP_UNVERIFIED_REASON);
-    }
-    // The spawn result or a creation event may have registered the thread while we awaited.
-    if (owned.has(request.threadId)) return deny();
-    if (!thread || typeof thread.visibility !== 'string') {
-      deps.log?.warn(`Denied ${request.toolName} on ${request.threadId}: ownership unverifiable during Draft Studio spawn`);
-      return deny(OWNERSHIP_UNVERIFIED_REASON);
-    }
-    if (thread.visibility !== 'hidden') return { action: 'allow' };
-    if (isOwnedHiddenThreadSummary(thread, deps.pluginId)) {
-      owned.add(request.threadId);
-      return deny();
-    }
-    // Without a pluginId a hidden thread cannot be attributed; deny without claiming it.
-    return deps.pluginId ? { action: 'allow' } : deny(OWNERSHIP_UNVERIFIED_REASON);
-  }
+  /** Spawns still inside the bounded window where unknown threads get an ownership lookup. */
+  const lookupWindows = createProjectCounter();
+  /** Spawns whose promise has not settled; `thread.created` is attributed while any remain. */
+  const unsettledSpawns = createProjectCounter();
+  const ctx = { ...deps, owned };
 
   return {
-    beginSpawn,
+    beginSpawn(projectId) {
+      lookupWindows.increment(projectId);
+      unsettledSpawns.increment(projectId);
+      const endLookupWindow = once(() => lookupWindows.decrement(projectId));
+      const endUnsettled = once(() => unsettledSpawns.decrement(projectId));
+      return {
+        endLookupWindow,
+        settled: () => {
+          endLookupWindow();
+          endUnsettled();
+        }
+      };
+    },
     markOwned: (threadId) => {
       owned.add(threadId);
     },
@@ -849,13 +909,14 @@ export function createHiddenThreadOwnership(deps: {
     },
     ownedIds: () => Array.from(owned),
     handleCreated(event) {
-      if (!isSpawnInFlight(event.projectId)) return;
+      if (!unsettledSpawns.has(event.projectId)) return;
       if (isOwnedHiddenThreadSummary(event.thread, deps.pluginId)) owned.add(event.threadId);
     },
     async evaluate(request) {
-      if (owned.has(request.threadId)) return deny();
-      if (!isSpawnInFlight(request.projectId)) return { action: 'allow' };
-      return evaluateDuringSpawn(request);
+      if (owned.has(request.threadId)) return denyTools();
+      if (isUnboundPtyRequest(request)) return { action: 'allow' };
+      if (!lookupWindows.has(request.projectId)) return { action: 'allow' };
+      return evaluateDuringSpawn(request, ctx);
     }
   };
 }

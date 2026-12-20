@@ -4,6 +4,7 @@ import { createAvailableModelsLoader } from '../server/handlers.ts';
 import { createLlmProvider } from '../server/llm/providers.ts';
 import {
   buildThreadPrompt,
+  createInteractionTracker,
   createThreadLlmRunner,
   ThreadLlmProvider,
   type ThreadLifecycleEvent,
@@ -286,30 +287,32 @@ describe('createThreadLlmRunner and ThreadLlmProvider', () => {
       expect(threads.stop).not.toHaveBeenCalled();
     });
 
-    it('keeps a pending interaction pending after newer events push it out of the recent-events window', async () => {
-      let call = 0;
-      const threads = makeFakeThreads({
-        get: async () => ({ status: 'active' }),
-        eventsList: async () => {
-          call++;
-          // First poll: nothing pending yet. Second poll: int-1 becomes pending. Later polls only
-          // return newer unrelated events, as if int-1 was pushed out of the fixed-size window.
-          if (call === 1) return [];
-          if (call === 2) return [interactionEvent(10, 'pending', 'int-1')];
-          return [interactionEvent(10 + call, 'resolved', `int-other-${call}`)];
-        }
-      });
-      const runner = createThreadLlmRunner({
-        threads,
-        listProjects: QUICK_AGENT_PROJECTS,
-        getProviderDefaults: RESTRICTED_DEFAULTS,
-        toolPolicyEnforced: true,
-        pluginId: 'draft-studio',
-        pollMs: 5
-      });
-      const provider = new ThreadLlmProvider(runner, 'claude-code', 'claude-sonnet');
-      await expect(provider.refine('Polish.', 'Raw text:\nhello', { timeoutMs: 10_000 })).rejects.toMatchObject(APPROVAL_ERROR);
-      expect(threads.stop).toHaveBeenCalledWith({ threadId: 'hidden-thread-1' });
+    it('keeps a pending interaction pending across polls after newer pages omit it, until it resolves', () => {
+      const tracker = createInteractionTracker();
+      tracker.ingest([interactionEvent(10, 'pending', 'int-1')]);
+      expect(tracker.hasPending()).toBe(true);
+
+      // A newer page that no longer contains int-1 (pushed out of the window) must not clear it.
+      tracker.ingest([interactionEvent(11, 'resolved', 'int-other'), interactionEvent(12, 'resolved', 'int-other-2')]);
+      expect(tracker.hasPending()).toBe(true);
+
+      // An older page re-delivering a stale record must not override newer state either.
+      tracker.ingest([interactionEvent(9, 'resolved', 'int-1')]);
+      expect(tracker.hasPending()).toBe(true);
+
+      tracker.ingest([interactionEvent(13, 'resolved', 'int-1')]);
+      expect(tracker.hasPending()).toBe(false);
+    });
+
+    it('tracks id-less records per event type so one type cannot mask another', () => {
+      const tracker = createInteractionTracker();
+      tracker.ingest([
+        interactionEvent(1, 'pending', undefined, 'system/permissionGrant/lifecycle'),
+        interactionEvent(2, 'resolved', undefined, 'system/userQuestion/lifecycle')
+      ]);
+      expect(tracker.hasPending()).toBe(true);
+      tracker.ingest([interactionEvent(3, 'resolved', undefined, 'system/permissionGrant/lifecycle')]);
+      expect(tracker.hasPending()).toBe(false);
     });
 
     it('fast-fails and stops on an explicit waiting status from threads.get', async () => {
@@ -810,6 +813,30 @@ describe('hidden thread ownership tool policy', () => {
     await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('created-in-flight'))).resolves.toEqual({ action: 'allow' });
   });
 
+  it('denies hidden threads whose origin plugin is missing or null during an in-flight spawn', async () => {
+    for (const originPluginId of [undefined, null]) {
+      const ctx = await startPendingSpawn(async () => ({ status: 'active', visibility: 'hidden', originPluginId }));
+      await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-unknown-origin'))).resolves.toMatchObject({
+        action: 'deny',
+        reason: expect.stringContaining('could not verify thread ownership')
+      });
+      await finish(ctx);
+    }
+  });
+
+  it('passes unbound PTY session requests through without an ownership lookup during a spawn', async () => {
+    const ctx = await startPendingSpawn(async () => null);
+    await expect(
+      ctx.runner.evaluateToolPolicy({ ...POLICY_REQUEST('pty-session-7'), surface: 'pty', sessionId: 'pty-session-7' })
+    ).resolves.toEqual({ action: 'allow' });
+    expect(ctx.threads.get).not.toHaveBeenCalled();
+    // A PTY call bound to a real thread still goes through the fail-closed lookup.
+    await expect(
+      ctx.runner.evaluateToolPolicy({ ...POLICY_REQUEST('bound-thread'), surface: 'pty', sessionId: 'pty-session-8' })
+    ).resolves.toMatchObject({ action: 'deny' });
+    await finish(ctx);
+  });
+
   it('releases the in-flight marker when threads.spawn throws synchronously', async () => {
     const threads = makeFakeThreads({
       spawn: () => { throw new Error('sync spawn failure'); }
@@ -846,6 +873,15 @@ describe('hidden thread ownership tool policy', () => {
       const getCalls = threads.get.mock.calls.length;
       await expect(runner.evaluateToolPolicy(POLICY_REQUEST('user-thread'))).resolves.toEqual({ action: 'allow' });
       expect(threads.get.mock.calls.length).toBe(getCalls);
+
+      // The spawn is still unsettled, so a thread the host starts late is still attributed and denied.
+      await runner.onEvent({
+        name: 'thread.created',
+        threadId: 'late-hidden',
+        projectId: 'default-quick-agent',
+        thread: { visibility: 'hidden', originPluginId: 'draft-studio' }
+      });
+      await expect(runner.evaluateToolPolicy(POLICY_REQUEST('late-hidden'))).resolves.toMatchObject({ action: 'deny' });
     } finally {
       vi.useRealTimers();
     }
