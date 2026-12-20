@@ -910,6 +910,72 @@ describe('hidden thread ownership tool policy', () => {
       vi.useRealTimers();
     }
   });
+
+  it('treats null, undefined, and empty titles as unverified and falls back to the fail-closed metadata checks', async () => {
+    for (const title of [null, undefined, '', '   ']) {
+      const ctx = await startPendingSpawn(async () => ({ status: 'active', title, visibility: 'hidden', originPluginId: null }));
+      await expect(ctx.runner.evaluateToolPolicy(POLICY_REQUEST('hidden-untitled'))).resolves.toMatchObject({
+        action: 'deny',
+        reason: expect.stringContaining('could not verify thread ownership')
+      });
+      await finish(ctx);
+    }
+  });
+
+  it('keeps denying when archive succeeds but stop failed, even if the host reports thread.archived mid-retry', async () => {
+    const threads = makeFakeThreads({ stop: async () => { throw new Error('stop unavailable'); } });
+    const runner = createThreadLlmRunner({
+      threads,
+      listProjects: QUICK_AGENT_PROJECTS,
+      getProviderDefaults: RESTRICTED_DEFAULTS,
+      toolPolicyEnforced: true,
+      pluginId: 'draft-studio',
+      log: { warn: vi.fn() },
+      pollMs: 5_000,
+      cleanupTimeoutMs: 50
+    });
+    await expect(runner.run({ ...RUN_ARGS, timeoutMs: 25 })).rejects.toThrow();
+    expect(threads.archive).toHaveBeenCalled();
+    await expect(runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toMatchObject({ action: 'deny' });
+
+    // Our stop is still pending a retry, so a thread.archived event must not release the thread.
+    await runner.onEvent({ name: 'thread.archived', threadId: 'hidden-thread-1' });
+    await expect(runner.evaluateToolPolicy(POLICY_REQUEST('hidden-thread-1'))).resolves.toMatchObject({ action: 'deny' });
+  });
+
+  it('stops and archives a title-matched thread.created thread when its spawn times out and never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const threads = makeFakeThreads({ spawn: () => new Promise(() => undefined), get: async () => null });
+      const runner = createThreadLlmRunner({
+        threads,
+        listProjects: QUICK_AGENT_PROJECTS,
+        getProviderDefaults: RESTRICTED_DEFAULTS,
+        toolPolicyEnforced: true,
+        pluginId: 'draft-studio'
+      });
+      const run = runner.run({ ...RUN_ARGS, timeoutMs: 50 }).catch((e: unknown) => e);
+      await vi.waitFor(() => expect(threads.spawn).toHaveBeenCalledTimes(1));
+      const title = (threads.spawn.mock.calls[0]?.[0] as { title: string }).title;
+      await runner.onEvent({
+        name: 'thread.created',
+        threadId: 'orphan-hidden',
+        projectId: 'default-quick-agent',
+        thread: { title, visibility: 'hidden', originPluginId: null }
+      });
+      await vi.advanceTimersByTimeAsync(60);
+      await expect(run).resolves.toMatchObject({ name: 'TimeoutError' });
+      await vi.waitFor(() => {
+        expect(threads.stop).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'orphan-hidden' }));
+        expect(threads.archive).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'orphan-hidden' }));
+      });
+      // Confirmed stop + archive releases ownership (checked once the lookup window has closed).
+      await vi.advanceTimersByTimeAsync(31_000);
+      await expect(runner.evaluateToolPolicy(POLICY_REQUEST('orphan-hidden'))).resolves.toEqual({ action: 'allow' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Composer provider routing via hidden threads', () => {

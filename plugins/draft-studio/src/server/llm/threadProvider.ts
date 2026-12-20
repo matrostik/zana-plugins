@@ -419,7 +419,8 @@ function createCleanupTracker(
       attempts: (existing?.attempts ?? 0) + 1
     };
     const { archived, failures } = await attemptThreadCleanup(threads, threadId, entry, cleanupTimeoutMs);
-    if (archived) terminated.add(threadId);
+    // Terminated only when nothing could still be running: archive confirmed and any requested stop succeeded.
+    if (archived && !entry.needsStop) terminated.add(threadId);
     recordCleanupOutcome(threadId, entry, archived, failures, activeThreads, pendingCleanups, log);
   }
 
@@ -596,6 +597,21 @@ async function checkPendingInteraction(params: {
   return tracker.hasPending();
 }
 
+/**
+ * Stops and archives a thread whose spawn timed out, keeping it owned (tools denied) and tracked
+ * (so dispose() retries) until the host confirms termination. Idempotent via the cleanup tracker.
+ */
+function cleanUpOrphanedThread(
+  threadId: string,
+  cleanupTracker: CleanupTracker,
+  ownership: HiddenThreadOwnership,
+  releaseIfTerminated: (threadId: string) => void
+): void {
+  ownership.markOwned(threadId);
+  cleanupTracker.track(threadId);
+  void cleanupTracker.cleanup(threadId, true).then(() => releaseIfTerminated(threadId));
+}
+
 async function spawnWithTimeout(
   threads: ThreadsSdk,
   cleanupTracker: CleanupTracker,
@@ -626,6 +642,9 @@ async function spawnWithTimeout(
     // host starts late is still recognised by its origin plugin and denied.
     const graceTimer = setTimeout(spawn.endLookupWindow, ORPHAN_SPAWN_GRACE_MS);
     (graceTimer as { unref?: () => void }).unref?.();
+    // If the host announces the thread via a title-matched `thread.created`, stop and archive it
+    // now (and keep it tracked so dispose() retries) instead of waiting on the spawn promise.
+    spawn.onThreadCreated((threadId) => cleanUpOrphanedThread(threadId, cleanupTracker, ownership, releaseIfTerminated));
     void spawnPromise
       .then(async (spawned) => {
         ownership.markOwned(spawned.id);
@@ -887,9 +906,9 @@ async function evaluateDuringSpawn(
     ctx.owned.add(request.threadId);
     return denyTools();
   }
-  // Hosts that expose titles: we always set a unique title, so any other value means "not ours".
-  if ('title' in thread) return { action: 'allow' };
-  // Legacy hosts without titles: fall back to visibility/origin metadata.
+  // We always set a unique non-empty title, so only a non-empty, non-matching title proves "not ours".
+  if (typeof thread.title === 'string' && thread.title.trim().length > 0) return { action: 'allow' };
+  // Null/empty/missing title (or a legacy host): fall back to fail-closed visibility/origin checks.
   if (thread.visibility === 'visible') return { action: 'allow' };
   if (thread.visibility === 'hidden' && isForeignHiddenThreadSummary(thread, ctx.pluginId)) return { action: 'allow' };
   return unverified('ownership unverifiable');
@@ -901,6 +920,12 @@ export interface SpawnTracking {
   title: string;
   endLookupWindow(): void;
   settled(): void;
+  /**
+   * Calls `listener` with the thread id announced by a title-matched `thread.created` event
+   * (immediately if it already arrived). Lets a timed-out spawn clean up a thread whose id is
+   * known from the creation event even if the spawn promise never settles.
+   */
+  onThreadCreated(listener: (threadId: string) => void): void;
 }
 
 /**
@@ -925,13 +950,23 @@ function createSpawnRegistry(onAllLookupWindowsClosed: () => void) {
   const lookupWindows = createProjectCounter();
   const unsettledSpawns = createProjectCounter();
   const pendingTitles = new Set<string>();
+  const created = new Map<string, { threadId?: string; listener?: (threadId: string) => void }>();
   return {
     pendingTitles,
+    /** Records the thread id for a pending spawn's title and notifies its listener, if any. */
+    notifyCreated(title: string, threadId: string) {
+      const entry = created.get(title);
+      if (!entry || entry.threadId) return;
+      entry.threadId = threadId;
+      entry.listener?.(threadId);
+    },
     isLookupWindowOpen: (projectId: string | undefined) => lookupWindows.has(projectId),
     isUnsettled: (projectId: string | undefined) => unsettledSpawns.has(projectId),
     begin(projectId: string): SpawnTracking {
       const title = `${REFINEMENT_TITLE_PREFIX} ${randomUUID()}`;
       pendingTitles.add(title);
+      const createdEntry: { threadId?: string; listener?: (threadId: string) => void } = {};
+      created.set(title, createdEntry);
       lookupWindows.increment(projectId);
       unsettledSpawns.increment(projectId);
       const endLookupWindow = once(() => {
@@ -941,10 +976,15 @@ function createSpawnRegistry(onAllLookupWindowsClosed: () => void) {
       const endUnsettled = once(() => {
         unsettledSpawns.decrement(projectId);
         pendingTitles.delete(title);
+        created.delete(title);
       });
       return {
         title,
         endLookupWindow,
+        onThreadCreated(listener) {
+          createdEntry.listener = listener;
+          if (createdEntry.threadId) listener(createdEntry.threadId);
+        },
         settled: () => {
           endLookupWindow();
           endUnsettled();
@@ -985,7 +1025,10 @@ export function createHiddenThreadOwnership(deps: {
     ownedIds: () => Array.from(owned),
     handleCreated(event) {
       if (!spawns.isUnsettled(event.projectId)) return;
-      if (isOwnRefinementRecord(event.thread, ctx)) owned.add(event.threadId);
+      if (!isOwnRefinementRecord(event.thread, ctx)) return;
+      owned.add(event.threadId);
+      const title = event.thread?.title;
+      if (typeof title === 'string') spawns.notifyCreated(title, event.threadId);
     },
     async evaluate(request) {
       if (owned.has(request.threadId)) return denyTools();
@@ -1009,8 +1052,9 @@ async function handleThreadLifecycleEvent(
     return;
   }
   if (ARCHIVED_EVENT_NAMES.has(event.name)) {
-    // Host-confirmed archive/delete: the thread can no longer run tools, so release it.
-    if (!waiters.has(event.threadId)) {
+    // Host-confirmed archive/delete releases the thread, unless our own stop/archive is still
+    // pending for it (a failed stop means it may still be running).
+    if (!waiters.has(event.threadId) && !cleanupTracker.hasPendingCleanup(event.threadId)) {
       ownership.release(event.threadId);
       cleanupTracker.forget(event.threadId);
     }
