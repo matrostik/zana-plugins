@@ -125,7 +125,12 @@ for (const id of targetPlugins) {
   }
 
   // 5. Check Bundle Drift (Source vs Committed Bundles)
-  if (pkg.scripts?.build && !pkg.scripts.build.includes('zcc plugin build')) {
+  const usesExternalMonorepoBuild =
+    pkg.devDependencies?.['@zana-ai/zcc-plugin-build'] === 'workspace:*' &&
+    !existsSync(join(root, 'packages', 'plugin-build'));
+  if (usesExternalMonorepoBuild) {
+    console.log(`[BUILD:SKIP] ${id} build requires the external Zana monorepo (@zana-ai/zcc-plugin-build).`);
+  } else if (pkg.scripts?.build && !pkg.scripts.build.includes('zcc plugin build')) {
     console.log(`[BUILD] Checking bundle drift for ${id}...`);
     try {
       execFileSync('npm', ['run', 'build'], { cwd: pDir, stdio: 'inherit', shell: true });

@@ -15,10 +15,25 @@ test('the repository lockfile contains no extraneous platform binaries', () => {
   }
 });
 
-test('the committed host source map normalizes checkout line endings', () => {
-  const map = JSON.parse(readFileSync(new URL('../plugins/provider-antigravity/dist/host.js.map', import.meta.url), 'utf8'));
-  for (const [index, source] of map.sourcesContent.entries()) {
-    if (typeof source === 'string') assert.ok(!source.includes('\r\n'), `${map.sources[index]} contains checkout-specific CRLF`);
+test('a plugin requiring external @zana-ai/zcc-plugin-build skips bundle drift check when monorepo is absent', () => {
+  const root = mkdtempSync(join(tmpdir(), 'plugin-ci-external-build-'));
+  try {
+    const plugin = join(root, 'plugins', 'external-plugin');
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(plugin, 'package.json'), JSON.stringify({
+      name: 'external-plugin',
+      type: 'module',
+      scripts: { build: 'node --import tsx scripts/build-app.mjs' },
+      devDependencies: { '@zana-ai/zcc-plugin-build': 'workspace:*' }
+    }));
+    spawnSync('git', ['init', '--quiet', root]);
+    const result = spawnSync(process.execPath, [fileURLToPath(runner)], {
+      cwd: root, encoding: 'utf8'
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /\[BUILD:SKIP\] external-plugin build requires the external Zana monorepo/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

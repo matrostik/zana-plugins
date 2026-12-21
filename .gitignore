@@ -52,5 +52,5 @@ test-results/
 .grok/
 .zana-sdk/
 
-# Draft Studio source maps (bundles themselves stay committed for marketplace installs)
-plugins/draft-studio/*.map
+# Plugin source maps (bundles themselves stay committed for marketplace installs)
+plugins/**/*.map
