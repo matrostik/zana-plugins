@@ -799,3 +799,59 @@ export function mergeCatalogObjects(
 
   return Array.from(byKey.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
+
+/**
+ * Salesforce CLI / REST signals that the stored credentials can no longer mint a session
+ * (revoked or expired refresh token, invalidated session, or missing auth file).
+ */
+const AUTH_FAILURE_PATTERN =
+  /INVALID_SESSION_ID|invalid_grant|expired access\/refresh token|NoAuthInfoFound|No authorization information found|Error authenticating with the refresh token|RefreshTokenAuthError|Session expired or invalid/i;
+
+const AUTH_EXPIRED_MESSAGE_PATTERN =
+  /Salesforce (?:session for "([^"]*)" has expired or was revoked|login for "([^"]*)" switched to a different org)/;
+
+/**
+ * Message for an org key blocked by a credential hold: a browser login replaced the sf CLI
+ * credentials behind it with another org and the user has not confirmed that yet. Matches
+ * {@link extractAuthExpiredOrgKey} so the UI offers "Refresh credentials".
+ */
+export function buildCredentialHoldMessage(orgKey: string): string {
+  return (
+    `Salesforce login for "${orgKey}" switched to a different org and has not been confirmed. ` +
+    'Open D360 Toolkit → Org & Tools and click "Refresh credentials" to keep the new login or sign in to the previous org again.'
+  );
+}
+
+/** Agent- and user-facing message for credentials that need a refresh; detected by `isAuthExpiredMessage`. */
+export function buildAuthExpiredMessage(orgKey: string): string {
+  return (
+    `Salesforce session for "${orgKey}" has expired or was revoked. ` +
+    'Open D360 Toolkit → Org & Tools and click "Refresh credentials".'
+  );
+}
+
+/** True when raw Salesforce CLI / REST error text indicates broken credentials (not a permissions error). */
+export function isAuthFailureText(text: string | null | undefined): boolean {
+  return Boolean(text && AUTH_FAILURE_PATTERN.test(text));
+}
+
+/** True when an error message (e.g. relayed over RPC) means the org needs "Refresh credentials". */
+export function isAuthExpiredMessage(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return AUTH_EXPIRED_MESSAGE_PATTERN.test(message) || isAuthFailureText(message);
+}
+
+/**
+ * Org whose credentials an error says need a refresh. Uses the org named in the toolkit's own
+ * message; raw CLI/REST auth text without an org name is attributed to `fallbackOrgKey`.
+ * Returns null when the message is not an auth failure.
+ */
+export function extractAuthExpiredOrgKey(
+  message: string | null | undefined,
+  fallbackOrgKey: string | null | undefined
+): string | null {
+  if (!message || !isAuthExpiredMessage(message)) return null;
+  const match = AUTH_EXPIRED_MESSAGE_PATTERN.exec(message);
+  const named = (match?.[1] ?? match?.[2])?.trim();
+  return named || fallbackOrgKey || null;
+}

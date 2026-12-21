@@ -60,6 +60,67 @@ export interface SfOrgSummary {
   defaultDataspace: string;
   hasExplicitDefaultDataspace?: boolean;
   transportMode?: TransportMode;
+  /** Other Zana projects (excluding the requesting project) explicitly bound to this org. */
+  usedByProjects?: ProjectRef[];
+}
+
+export interface ProjectRef {
+  id: string;
+  name: string;
+}
+
+/** Org identity snapshot used to detect re-authentication as a different user/org. */
+export interface OrgIdentity {
+  orgKey: string;
+  username: string;
+  orgId?: string;
+}
+
+/**
+ * Outcome of `orgs.refreshCredentials`:
+ * - `refreshed`: the cached token was dropped and a silent `sf` token refresh succeeded.
+ * - `reauthenticated`: silent refresh failed; browser login (same alias/instance URL) succeeded.
+ * - `identity-mismatch`: browser login completed as a different user/org; caller must confirm.
+ */
+export type RefreshCredentialsResult =
+  | { outcome: 'refreshed'; orgKey: string }
+  | { outcome: 'reauthenticated'; orgKey: string }
+  /**
+   * The browser login authenticated a different user/org than before (or the previous identity is
+   * unknown: `expected === null`). The org alias still points at the previous login until the user
+   * confirms with `orgs.confirmCredentialIdentity`.
+   */
+  | {
+      outcome: 'identity-mismatch';
+      orgKey: string;
+      expected: OrgIdentity | null;
+      actual: OrgIdentity;
+      /** One-time token for this exact login; a later refresh of the same org supersedes it. */
+      confirmationId: string;
+      /**
+       * Other projects that switch identity: those bound to exactly `orgKey`, plus — when
+       * `credentialsReplaced` — every project bound to a key of the username the login overwrote.
+       */
+      sharedWith: ProjectRef[];
+      /**
+       * The sf CLI already stored this login over an existing username's credentials (same username,
+       * different org). Those org keys are blocked until the user keeps the login or signs in again.
+       */
+      credentialsReplaced: boolean;
+    };
+
+/** Result of "Dismiss"; `heldOrgKeys` stay blocked because the CLI still holds the unconfirmed login. */
+export interface DismissCredentialIdentityResult {
+  dismissed: boolean;
+  heldOrgKeys: string[];
+}
+
+/** Result of confirming a pending login; `orgKey` is the key the project should use from now on. */
+export interface ConfirmCredentialIdentityResult {
+  orgKey: string;
+  previousOrgKey: string;
+  /** Projects (including the caller) rebound from an old username key to the new username. */
+  reboundProjectIds: string[];
 }
 
 export interface OrgPrefs {

@@ -116,7 +116,7 @@ function listDataspacesTool(toolkit: D360Toolkit): ToolRegistration {
     parameters: {
       type: 'object',
       properties: {
-        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the project pinned/default org.' },
+        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the org explicitly bound to this project in D360 Toolkit.' },
         refresh: { type: 'boolean', description: 'Bypass the 5-minute in-memory Data Space cache and fetch fresh Data Spaces from Salesforce.' }
       }
     },
@@ -200,7 +200,7 @@ function listObjectsTool(toolkit: D360Toolkit): ToolRegistration {
     parameters: {
       type: 'object',
       properties: {
-        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the project pinned/default org.' },
+        org: { type: 'string', description: 'Optional Salesforce CLI org alias or username. Defaults to the org explicitly bound to this project in D360 Toolkit.' },
         dataspace: {
           type: 'string',
           description: 'Data Space API name. Optional only when the project has an explicitly selected Data Space or the org has a single Data Space.'

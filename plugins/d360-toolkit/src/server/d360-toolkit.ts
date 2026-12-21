@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import {
   analyzeData360SqlAdvisories,
   assertResolvedRoute,
+  buildCredentialHoldMessage,
   buildDataGraphQueryPath,
   dedupeRelationships,
   isInactiveRelationship,
@@ -50,9 +52,14 @@ import {
   type DataGraphSummary,
   type DataGraphType,
   type DataSpaceInfo,
+  type OrgIdentity,
   type OrgPrefs,
+  type ProjectRef,
   type ProjectOrgBinding,
   type ProjectWorkbenchState,
+  type RefreshCredentialsResult,
+  type ConfirmCredentialIdentityResult,
+  type DismissCredentialIdentityResult,
   type ResolvedDataspaceContext,
   type SchemaCatalog,
   type SchemaGraphSummaryResult,
@@ -63,7 +70,13 @@ import {
   type SqlQueryStatusState,
   type TransportMode
 } from '../shared/types.ts';
-import { SalesforceApiError, type SfTransport } from './sf-transport.ts';
+import {
+  SalesforceApiError,
+  isSalesforceAuthError,
+  type ConnectRequest,
+  type ConnectResponse,
+  type SfTransport
+} from './sf-transport.ts';
 import { paginateSsotPages } from './ssot-pagination.ts';
 import { SqlResultsSessionStore } from './sql-results-session-store.ts';
 import {
@@ -71,7 +84,7 @@ import {
   runBoundedConcurrency,
   type SchemaGraphSummaryOptions
 } from './schema-graph-service.ts';
-import type { WorkbenchStore } from './workbench-store.ts';
+import type { CredentialHold, WorkbenchStore } from './workbench-store.ts';
 
 const MAX_SQL_QUERY_META_CACHE_ENTRIES = 50;
 
@@ -97,6 +110,36 @@ export interface ProjectInfo {
   path: string | null;
 }
 
+/** How long a browser login with a different identity waits for "Keep new login". */
+const PENDING_LOGIN_TTL_MS = 15 * 60 * 1000;
+/** Parallel per-project lookups when the host has no bulk project listing. */
+const PROJECT_NAME_LOOKUP_CONCURRENCY = 4;
+/** `sf alias list` results are reused this long so org listings don't spawn it on every call. */
+const CLI_ALIAS_CACHE_TTL_MS = 30 * 1000;
+
+/** A browser login that authenticated a different identity, awaiting the user's explicit choice. */
+interface PendingLogin {
+  confirmationId: string;
+  /** Project the refresh was started from; only that project may confirm it. */
+  projectId: string | null;
+  expected: OrgIdentity | null;
+  actual: OrgIdentity;
+  createdAt: number;
+}
+
+/** State captured before a browser login, compared against its result. */
+interface RefreshSnapshot {
+  expected: OrgIdentity | null;
+  hold: CredentialHold | null;
+  orgsBefore: SfOrgSummary[];
+  instanceUrl?: string;
+}
+
+interface BrowserLogin {
+  actual: OrgIdentity;
+  orgs: SfOrgSummary[];
+}
+
 export interface D360ToolkitDeps {
   transport: SfTransport;
   store: WorkbenchStore;
@@ -105,6 +148,8 @@ export interface D360ToolkitDeps {
   defaultApiVersion?: () => string;
   retainGraphHistoryValues?: () => boolean;
   resolveProject?: (projectId: string) => Promise<ProjectInfo | null>;
+  /** Bulk project listing (one host call) used to name the projects sharing an org. */
+  listProjects?: () => Promise<ProjectInfo[]>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   dataspaceCacheTtlMs?: number;
@@ -1044,11 +1089,25 @@ export class D360Toolkit {
   private readonly defaultApiVersion: () => string;
   private readonly retainGraphHistoryValues: () => boolean;
   private readonly resolveProject: (projectId: string) => Promise<ProjectInfo | null>;
+  private readonly listProjects?: () => Promise<ProjectInfo[]>;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => number;
   private readonly dataspaceCacheTtlMs: number;
   private readonly apiVersionsWarmupTimeoutMs: number;
   private readonly knownOrgKeys = new Map<string, string[]>();
+  /**
+   * Browser logins whose identity differed from the org's previous user, keyed by the org key the
+   * user refreshed. The alias keeps pointing at the previous login until the user confirms with the
+   * matching one-time `confirmationId`; a newer refresh of the same org supersedes the entry.
+   */
+  private readonly pendingLogins = new Map<string, PendingLogin>();
+  /** Last `sf org list` entry per alias / username, kept after an auth file disappears (re-login hints). */
+  private readonly lastListedOrgs = new Map<string, SfOrgSummary>();
+  private cliAliasCache: { pairs: Array<{ alias: string; username: string }>; fetchedAt: number } | null = null;
+  /** Tail of the credential-operation queue per lower-cased org key (see `withCredentialLock`). */
+  private readonly credentialLocks = new Map<string, Promise<void>>();
+  /** In-memory copy of the persisted credential holds; null means reload from the store. */
+  private credentialHolds: CredentialHold[] | null = null;
   private readonly dataSpacesCache = new Map<string, CachedDataSpaces>();
   private readonly apiVersionsCache = new Map<string, CachedApiVersions>();
   /** De-dupes concurrent cold `/services/data` lookups (e.g. parallel catalog section loads). */
@@ -1066,6 +1125,7 @@ export class D360Toolkit {
     this.defaultApiVersion = deps.defaultApiVersion ?? (() => DEFAULT_API_VERSION);
     this.retainGraphHistoryValues = deps.retainGraphHistoryValues ?? (() => false);
     this.resolveProject = deps.resolveProject ?? (async () => null);
+    this.listProjects = deps.listProjects;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? (() => Date.now());
     this.dataspaceCacheTtlMs = deps.dataspaceCacheTtlMs ?? DATASPACE_CACHE_TTL_MS;
@@ -1081,6 +1141,7 @@ export class D360Toolkit {
       const keys = [org.alias, org.username].filter((k): k is string => Boolean(k));
       for (const key of keys) {
         this.knownOrgKeys.set(key, keys);
+        this.lastListedOrgs.set(key, org);
       }
     }
   }
@@ -1228,7 +1289,7 @@ export class D360Toolkit {
 
   private async fetchApiVersions(orgKey: string, generation: number): Promise<string[]> {
     try {
-      const res = await this.transport.request(orgKey, { method: 'GET', path: '/services/data' });
+      const res = await this.orgRequest(orgKey, { method: 'GET', path: '/services/data' });
       const items = parseApiVersionsResponse(res.data);
       if (this.getApiVersionsGeneration(orgKey) === generation) {
         this.setCachedApiVersions(
@@ -1304,17 +1365,18 @@ export class D360Toolkit {
   }> {
     const project = projectId ? await this.resolveProject(projectId) : null;
     const projectPath = project?.path ?? null;
+    if (projectId) await this.migrateImplicitBinding(projectId, project);
     const binding = projectId ? this.store.getProjectBinding(projectId) : null;
 
-    const orgKey =
-      explicitOrg?.trim() ||
-      binding?.orgKey ||
-      this.transport.detectProjectDefaultOrg(projectPath) ||
-      '';
-
+    // Only an explicit argument or an explicit project binding selects an org; a local
+    // `.sf/config.json` target-org is merely suggested in the Org & Tools view.
+    const orgKey = explicitOrg?.trim() || binding?.orgKey || '';
     if (!orgKey) {
+      const detected = this.transport.detectProjectDefaultOrg(projectPath);
+      const hint = detected ? ` (detected sf target-org "${detected}" is not bound yet)` : '';
       throw new Error(
-        'No Salesforce org selected for this project. Open the D360 Toolkit tab to choose or connect an org.'
+        `No Salesforce org is bound to this project${hint}. ` +
+          'Open D360 Toolkit → Org & Tools and click "Use for Project", or pass an explicit org.'
       );
     }
 
@@ -1435,8 +1497,9 @@ export class D360Toolkit {
     const project = await this.resolveProject(projectId);
     const projectPath = project?.path ?? null;
     const detectedSfDefaultOrg = this.transport.detectProjectDefaultOrg(projectPath);
+    await this.migrateImplicitBinding(projectId, project, detectedSfDefaultOrg);
     const savedBinding = this.store.getProjectBinding(projectId);
-    const effectiveOrgKey = savedBinding.orgKey ?? detectedSfDefaultOrg;
+    const effectiveOrgKey = savedBinding.orgKey;
 
     let effectiveDataspace: string | null = savedBinding.orgKey ? savedBinding.dataspace : null;
     if (effectiveOrgKey && !effectiveDataspace) {
@@ -1485,18 +1548,29 @@ export class D360Toolkit {
     this.recordOrgAliases(rawOrgs);
     const prefsMap = this.store.listAllOrgPrefs();
     if (projectId) {
-      await this.warmProjectOrgApiVersions(projectId, project?.path ?? null, rawOrgs, prefsMap);
+      await this.warmProjectOrgApiVersions(projectId, rawOrgs, prefsMap);
     }
+    const usedByLookup = await this.buildOrgUsageLookup(rawOrgs, projectId, project?.path ?? undefined);
 
     return rawOrgs.map((org) => {
       const key = org.alias ?? org.username;
+      const usedByProjects = usedByLookup(org);
       const prefs = this.findPrefsInMap(key, prefsMap) ?? this.findPrefsInMap(org.username, prefsMap);
       // Unpinned orgs report the cached latest version (only the project's org is warmed above).
       const autoApiVersion = this.getCachedLatestApiVersion(key) ?? org.apiVersion;
-      if (!prefs) return { ...org, apiVersion: autoApiVersion, hasExplicitApiVersion: false, hasExplicitDefaultDataspace: false };
+      if (!prefs) {
+        return {
+          ...org,
+          apiVersion: autoApiVersion,
+          hasExplicitApiVersion: false,
+          hasExplicitDefaultDataspace: false,
+          usedByProjects
+        };
+      }
       const hasExplicitApiVersion = Boolean(prefs.hasExplicitApiVersion);
       return {
         ...org,
+        usedByProjects,
         apiVersion: hasExplicitApiVersion ? prefs.apiVersion : autoApiVersion,
         hasExplicitApiVersion,
         defaultDataspace: prefs.defaultDataspace,
@@ -1507,17 +1581,15 @@ export class D360Toolkit {
   }
 
   /**
-   * Discover API versions for the project's bound (or sf-default) org so the listing reports its
+   * Discover API versions for the org explicitly bound to the project so the listing reports its
    * latest version on first open. Bounded by a short timeout so a slow org never blocks `listOrgs`.
    */
   private async warmProjectOrgApiVersions(
     projectId: string,
-    projectPath: string | null,
     orgs: readonly SfOrgSummary[],
     prefsMap: Map<string, OrgPrefs>
   ): Promise<void> {
-    const projectOrgKey =
-      this.store.getProjectBinding(projectId).orgKey ?? this.transport.detectProjectDefaultOrg(projectPath);
+    const projectOrgKey = this.store.getProjectBinding(projectId).orgKey;
     if (!projectOrgKey) return;
     const isListed = orgs.some((o) => o.alias === projectOrgKey || o.username === projectOrgKey);
     if (!isListed || this.findPrefsInMap(projectOrgKey, prefsMap)?.hasExplicitApiVersion) return;
@@ -1548,6 +1620,7 @@ export class D360Toolkit {
       instanceUrl: input.instanceUrl,
       cwd: project?.path ?? undefined
     });
+    this.invalidateCliAliasCache();
     return this.listOrgs(input.projectId);
   }
 
@@ -1556,19 +1629,635 @@ export class D360Toolkit {
     if (!orgKey) {
       throw new Error('Target Salesforce org is required.');
     }
-    const project = input.projectId ? await this.resolveProject(input.projectId) : null;
-    const relatedKeys = this.knownOrgKeys.get(orgKey) ?? [orgKey];
-    await this.transport.logoutOrg({
-      orgKey,
-      cwd: project?.path ?? undefined
+    await this.withCredentialLock(orgKey, async () => {
+      const project = input.projectId ? await this.resolveProject(input.projectId) : null;
+      const relatedKeys = this.knownOrgKeys.get(orgKey) ?? [orgKey];
+      await this.transport.logoutOrg({
+        orgKey,
+        cwd: project?.path ?? undefined
+      });
+      this.store.clearOrgConnectionData(relatedKeys);
+      this.clearDataSpacesCache(relatedKeys);
+      this.clearApiVersionsCache(relatedKeys);
+      // Logging out removes the unconfirmed credentials too, so nothing is left to hold.
+      for (const hold of this.findCredentialHolds(relatedKeys)) this.releaseCredentialHold(hold.username);
+      this.forgetOrgKeys(relatedKeys);
+      this.invalidateCliAliasCache();
     });
-    this.store.clearOrgConnectionData(relatedKeys);
-    this.clearDataSpacesCache(relatedKeys);
-    this.clearApiVersionsCache(relatedKeys);
-    for (const k of relatedKeys) {
-      this.knownOrgKeys.delete(k);
-    }
     return this.listOrgs(input.projectId);
+  }
+
+  /**
+   * One-time upgrade path from the implicit `.sf/config.json` target-org fallback: a project whose
+   * SQL / Data Graph history shows the detected org was actually used gets it persisted as an
+   * explicit binding. Auto-created SQL tabs are not evidence. History may be recorded under the org's
+   * alias or its username, so the detected key is expanded through the sf CLI when the in-memory alias
+   * map can't prove usage (e.g. right after a restart). A project is only marked done once the check
+   * was conclusive — an unresolved project path, an unreachable sf CLI or a failed bind is retried.
+   */
+  private async migrateImplicitBinding(projectId: string, project: ProjectInfo | null, detected?: string | null): Promise<void> {
+    if (this.store.isBindingMigrated(projectId)) return;
+    if (this.store.getProjectBinding(projectId).orgKey || !this.store.hasOrgUsageHistory(projectId)) {
+      this.store.markBindingMigrated(projectId);
+      return;
+    }
+    // Without the project path the `.sf` config can't be read yet; try again later.
+    if (!project?.path) return;
+
+    const detectedOrg = detected !== undefined ? detected : this.transport.detectProjectDefaultOrg(project.path);
+    if (!detectedOrg) {
+      this.store.markBindingMigrated(projectId);
+      return;
+    }
+    let usedDetectedOrg = this.store.hasOrgUsageHistory(projectId, this.getOrgKeyAliases(detectedOrg));
+    if (!usedDetectedOrg) {
+      const relatedKeys = await this.resolveRelatedOrgKeys(detectedOrg, project.path);
+      if (!relatedKeys) return;
+      usedDetectedOrg = this.store.hasOrgUsageHistory(projectId, relatedKeys);
+    }
+    if (usedDetectedOrg && !this.persistMigratedBinding(projectId, detectedOrg)) return;
+    this.store.markBindingMigrated(projectId);
+  }
+
+  private persistMigratedBinding(projectId: string, orgKey: string): boolean {
+    try {
+      this.bindProjectOrg({ projectId, orgKey });
+    } catch (err) {
+      this.logger?.warn(`D360 Toolkit: could not persist sf target-org "${orgKey}" for project ${projectId}: ${String(err)}`);
+      return false;
+    }
+    this.logger?.info(
+      `D360 Toolkit: persisted previously implicit sf target-org "${orgKey}" as the explicit org for project ${projectId}.`
+    );
+    return true;
+  }
+
+  /**
+   * `orgKey` plus its listed alias / username and every CLI alias of that username. Null when the sf
+   * CLI org listing failed, so callers can retry instead of concluding the org is unrelated.
+   */
+  private async resolveRelatedOrgKeys(orgKey: string, cwd?: string): Promise<string[] | null> {
+    let orgs: SfOrgSummary[];
+    try {
+      orgs = await this.transport.listOrgs(cwd);
+    } catch (err) {
+      this.logger?.debug(`D360 Toolkit: could not list sf orgs to resolve "${orgKey}": ${String(err)}`);
+      return null;
+    }
+    this.recordOrgAliases(orgs);
+    const pairs = await this.listCliAliases(cwd);
+    const usernames = new Set<string>();
+    for (const o of orgs) if (o.alias === orgKey || o.username === orgKey) usernames.add(o.username);
+    for (const p of pairs) if (p.alias === orgKey) usernames.add(p.username);
+    const keys = new Set([orgKey, ...usernames]);
+    for (const o of orgs) if (o.alias && usernames.has(o.username)) keys.add(o.alias);
+    for (const p of pairs) if (usernames.has(p.username)) keys.add(p.alias);
+    return Array.from(keys);
+  }
+
+  /**
+   * Maps each listed org to the *other* projects explicitly bound to it — by its alias, its username,
+   * or any further CLI alias of the same username (`sf alias list`, only consulted for binding keys the
+   * org listing can't resolve). Project names are looked up only for bindings that match a listed org.
+   */
+  private async buildOrgUsageLookup(
+    orgs: readonly SfOrgSummary[],
+    currentProjectId?: string,
+    cwd?: string
+  ): Promise<(org: SfOrgSummary) => ProjectRef[]> {
+    const bindings = this.store.listAllProjectBindings().filter((b) => b.projectId !== currentProjectId);
+    if (bindings.length === 0) return () => [];
+
+    const usernameByKey = new Map<string, string>();
+    for (const org of orgs) {
+      usernameByKey.set(org.username, org.username);
+      if (org.alias) usernameByKey.set(org.alias, org.username);
+    }
+    if (bindings.some((b) => !usernameByKey.has(b.orgKey))) {
+      for (const { alias, username } of await this.listCliAliases(cwd)) {
+        if (!usernameByKey.has(alias)) usernameByKey.set(alias, username);
+      }
+    }
+
+    const idsByUsername = new Map<string, Set<string>>();
+    for (const b of bindings) {
+      const username = usernameByKey.get(b.orgKey);
+      if (!username) continue;
+      const ids = idsByUsername.get(username) ?? new Set<string>();
+      ids.add(b.projectId);
+      idsByUsername.set(username, ids);
+    }
+    if (idsByUsername.size === 0) return () => [];
+
+    const matchedIds = new Set<string>();
+    for (const ids of idsByUsername.values()) for (const id of ids) matchedIds.add(id);
+    const names = await this.resolveProjectNames(Array.from(matchedIds));
+    return (org) => this.toProjectRefs(idsByUsername.get(org.username) ?? [], names);
+  }
+
+  private toProjectRefs(ids: Iterable<string>, names: Map<string, string>): ProjectRef[] {
+    return Array.from(ids, (id) => ({ id, name: names.get(id) ?? id })).sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /**
+   * CLI alias → username pairs, cached for {@link CLI_ALIAS_CACHE_TTL_MS} (failures too) so org
+   * listings don't spawn `sf alias list` every time a stale binding can't be resolved. Empty when the
+   * transport can't list aliases or the CLI call fails.
+   */
+  private async listCliAliases(cwd?: string): Promise<Array<{ alias: string; username: string }>> {
+    if (!this.transport.listAliases) return [];
+    const cached = this.cliAliasCache;
+    if (cached && this.now() - cached.fetchedAt < CLI_ALIAS_CACHE_TTL_MS) return cached.pairs;
+    let pairs: Array<{ alias: string; username: string }> = [];
+    try {
+      pairs = await this.transport.listAliases(cwd);
+    } catch (err) {
+      this.logger?.debug(`D360 Toolkit: could not list sf aliases: ${String(err)}`);
+    }
+    this.cliAliasCache = { pairs, fetchedAt: this.now() };
+    return pairs;
+  }
+
+  private invalidateCliAliasCache(): void {
+    this.cliAliasCache = null;
+  }
+
+  /**
+   * Project id → display name via one bulk `listProjects` call. Without a bulk provider, falls back to
+   * bounded per-project lookups. Unresolved projects are shown by id.
+   */
+  private async resolveProjectNames(ids: readonly string[]): Promise<Map<string, string>> {
+    const names = new Map<string, string>();
+    if (ids.length === 0) return names;
+    if (this.listProjects) {
+      try {
+        for (const p of await this.listProjects()) names.set(p.id, p.name);
+      } catch (err) {
+        this.logger?.warn(`D360 Toolkit: could not list projects to name org usage: ${String(err)}`);
+      }
+      return names;
+    }
+    for (let i = 0; i < ids.length; i += PROJECT_NAME_LOOKUP_CONCURRENCY) {
+      await Promise.all(
+        ids.slice(i, i + PROJECT_NAME_LOOKUP_CONCURRENCY).map(async (id) => {
+          try {
+            const info = await this.resolveProject(id);
+            if (info?.name) names.set(id, info.name);
+          } catch (err) {
+            this.logger?.debug(`D360 Toolkit: could not resolve project ${id} for org usage: ${String(err)}`);
+          }
+        })
+      );
+    }
+    return names;
+  }
+
+  /**
+   * Other projects that switch identity because of this login: those bound to exactly `orgKey` (the
+   * alias "Keep new login" repoints, or the username it rebinds) plus — when the login already
+   * replaced a username's live credentials — every project bound to a key on that hold.
+   */
+  private async projectsAffectedByLogin(
+    orgKey: string,
+    excludeProjectId: string | undefined,
+    hold: CredentialHold | null
+  ): Promise<ProjectRef[]> {
+    const keys = new Set([orgKey.toLowerCase()]);
+    if (hold) for (const k of [hold.username, ...hold.orgKeys]) keys.add(k.toLowerCase());
+    const ids = new Set(
+      this.store
+        .listAllProjectBindings()
+        .filter((b) => b.projectId !== excludeProjectId && keys.has(b.orgKey.toLowerCase()))
+        .map((b) => b.projectId)
+    );
+    if (ids.size === 0) return [];
+    return this.toProjectRefs(ids, await this.resolveProjectNames(Array.from(ids)));
+  }
+
+  /** Drops alias/username bookkeeping and any staged login for keys that no longer resolve as before. */
+  private forgetOrgKeys(keys: readonly string[], options: { keepPendingLogins?: boolean } = {}): void {
+    for (const k of keys) {
+      this.knownOrgKeys.delete(k);
+      this.lastListedOrgs.delete(k);
+      if (!options.keepPendingLogins) this.pendingLogins.delete(k);
+    }
+  }
+
+  private toIdentity(orgKey: string, org: SfOrgSummary | null): OrgIdentity | null {
+    return org ? { orgKey, username: org.username, orgId: org.orgId } : null;
+  }
+
+  /** Drops every in-memory session/data-space/api-version cache entry for an org's alias + username. */
+  private resetOrgSessionState(orgKey: string): void {
+    const related = this.getOrgKeyAliases(orgKey);
+    for (const key of related) this.transport.clearSessionCache(key);
+    this.clearDataSpacesCache(related);
+    this.clearApiVersionsCache(related);
+  }
+
+  /**
+   * Runs credential operations (login staging, confirm, Remove) for one org key one at a time, so a
+   * confirmation can't race a newer login or a logout of the same org.
+   */
+  private async withCredentialLock<T>(orgKey: string, fn: () => Promise<T>): Promise<T> {
+    const key = orgKey.trim().toLowerCase();
+    const previous = this.credentialLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.credentialLocks.set(key, tail);
+    try {
+      await previous;
+      return await fn();
+    } finally {
+      release();
+      if (this.credentialLocks.get(key) === tail) this.credentialLocks.delete(key);
+    }
+  }
+
+  // ── Credential holds ──────────────────────────────────────────────────────────────────────────
+
+  private getCredentialHolds(): CredentialHold[] {
+    this.credentialHolds ??= this.store.listCredentialHolds();
+    return this.credentialHolds;
+  }
+
+  /** Holds whose username or recorded org keys match any of `keys` (case-insensitive). */
+  private findCredentialHolds(keys: Iterable<string>): CredentialHold[] {
+    const lookup = new Set(Array.from(keys, (k) => k.trim().toLowerCase()));
+    return this.getCredentialHolds().filter(
+      (h) => lookup.has(h.username) || h.orgKeys.some((k) => lookup.has(k.toLowerCase()))
+    );
+  }
+
+  private releaseCredentialHold(username: string): void {
+    this.store.clearCredentialHold(username);
+    this.credentialHolds = null;
+  }
+
+  /** Refuses Salesforce calls through an org key whose live credentials changed org unconfirmed. */
+  private assertNoCredentialHold(orgKey: string): void {
+    if (this.getCredentialHolds().length === 0) return;
+    if (this.findCredentialHolds([orgKey, ...this.getOrgKeyAliases(orgKey)]).length === 0) return;
+    throw new Error(buildCredentialHoldMessage(orgKey));
+  }
+
+  /** Every Salesforce REST call goes through here so a credential hold blocks it. */
+  private orgRequest<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>> {
+    this.assertNoCredentialHold(orgKey);
+    return this.transport.request<T>(orgKey, req);
+  }
+
+  // ── Refresh credentials ───────────────────────────────────────────────────────────────────────
+
+  /**
+   * "Refresh credentials": first drops the cached token and silently re-mints one via the sf CLI
+   * (probing `GET /services/data`). Only when the stored credentials are truly broken — and the
+   * caller allows it — runs `sf org login web` (without `--alias`, so the existing alias is never
+   * repointed before the identity check). When the same user authenticated, the alias already
+   * resolves to the fresh tokens; a different user is staged as a pending login that only takes
+   * effect through {@link confirmCredentialIdentity} with the returned `confirmationId`.
+   *
+   * The sf CLI stores a login under its username immediately. When that overwrote the credentials of
+   * an existing username with another org, every key of that username is put on a persisted
+   * credential hold until the user keeps the new login, signs in to the previous org again, or removes it.
+   */
+  async refreshOrgCredentials(input: {
+    orgKey: string;
+    projectId?: string;
+    allowInteractive?: boolean;
+    /** Skip the silent probe and go straight to the browser ("Try again" after a mismatch). */
+    forceInteractive?: boolean;
+  }): Promise<RefreshCredentialsResult> {
+    const orgKey = input.orgKey.trim();
+    if (!orgKey) throw new Error('Target Salesforce org is required.');
+    const project = input.projectId ? await this.resolveProject(input.projectId) : null;
+    const cwd = project?.path ?? undefined;
+    const before = await this.snapshotBeforeRefresh(orgKey, cwd);
+
+    this.resetOrgSessionState(orgKey);
+    const interactive = Boolean(input.allowInteractive);
+    // A held org's live credentials are the unconfirmed ones; a silent "refresh" would just bless them.
+    if (!before.hold && !(input.forceInteractive && interactive)) {
+      const silent = await this.trySilentRefresh(orgKey);
+      if (silent === 'ok') {
+        this.pendingLogins.delete(orgKey);
+        return { outcome: 'refreshed', orgKey };
+      }
+      if (!interactive) throw silent;
+    }
+    if (!interactive) throw new Error(buildCredentialHoldMessage(orgKey));
+
+    const login = await this.loginAndIdentify(orgKey, { instanceUrl: before.instanceUrl, cwd });
+    return this.withCredentialLock(orgKey, () => this.settleLogin(orgKey, input.projectId, cwd, before, login));
+  }
+
+  /** Identity and org listing before the login, so the result can be compared against them. */
+  private async snapshotBeforeRefresh(orgKey: string, cwd?: string): Promise<RefreshSnapshot> {
+    const remembered = this.lastListedOrgs.get(orgKey) ?? null;
+    // Copied: the comparison must see the listing as it was before the login changed it.
+    const orgsBefore = [
+      ...(await this.transport.listOrgs(cwd).catch((err) => {
+        this.logger?.warn(`D360 Toolkit: could not list sf orgs before refreshing "${orgKey}": ${String(err)}`);
+        return [] as SfOrgSummary[];
+      }))
+    ];
+    this.recordOrgAliases(orgsBefore);
+    const listed = orgsBefore.find((o) => o.alias === orgKey || o.username === orgKey) ?? null;
+    const [hold = null] = this.findCredentialHolds([orgKey, ...this.getOrgKeyAliases(orgKey)]);
+    // Compare against the *original* user: a held org's listing already shows the unconfirmed login,
+    // and a retry after a mismatch must not compare against the staged one.
+    const expected =
+      hold?.expected ??
+      this.getPendingLogin(orgKey)?.expected ??
+      this.toIdentity(orgKey, listed) ??
+      this.toIdentity(orgKey, remembered);
+    // An org whose auth file vanished is no longer listed; reuse the URL from an earlier listing.
+    return { expected, hold, orgsBefore, instanceUrl: listed?.instanceUrl ?? remembered?.instanceUrl };
+  }
+
+  /** Decides the outcome of a finished browser login (runs under the org's credential lock). */
+  private async settleLogin(
+    orgKey: string,
+    projectId: string | undefined,
+    cwd: string | undefined,
+    before: RefreshSnapshot,
+    login: BrowserLogin
+  ): Promise<RefreshCredentialsResult> {
+    const { actual } = login;
+    if (before.expected && this.isSameIdentity(before.expected, actual)) {
+      this.pendingLogins.delete(orgKey);
+      if (before.hold) this.releaseCredentialHold(before.hold.username);
+      await this.restoreMissingAlias(orgKey, actual, login.orgs, cwd);
+      this.resetOrgSessionState(orgKey);
+      return { outcome: 'reauthenticated', orgKey };
+    }
+
+    const hold = this.replacedLiveCredentials(orgKey, actual, before)
+      ? await this.placeCredentialHold(actual, before, login.orgs, cwd)
+      : null;
+    const pending: PendingLogin = {
+      confirmationId: randomUUID(),
+      projectId: projectId ?? null,
+      expected: before.expected,
+      actual,
+      createdAt: this.now()
+    };
+    this.pendingLogins.set(orgKey, pending);
+    return {
+      outcome: 'identity-mismatch',
+      orgKey,
+      expected: before.expected,
+      actual,
+      confirmationId: pending.confirmationId,
+      sharedWith: await this.projectsAffectedByLogin(orgKey, projectId, hold),
+      credentialsReplaced: hold !== null
+    };
+  }
+
+  /**
+   * Whether the login is already live for an existing key: the sf CLI stored it under a username that
+   * previously belonged to another org, or under the very username key being refreshed.
+   */
+  private replacedLiveCredentials(orgKey: string, actual: OrgIdentity, before: RefreshSnapshot): boolean {
+    const user = actual.username.toLowerCase();
+    if (this.findCredentialHolds([user]).length > 0) return true;
+    const prior =
+      this.toIdentity(orgKey, before.orgsBefore.find((o) => o.username.toLowerCase() === user) ?? null) ??
+      (before.expected?.username.toLowerCase() === user ? before.expected : null);
+    if (prior) return !this.isSameIdentity(prior, actual);
+    return orgKey.toLowerCase() === user;
+  }
+
+  private async placeCredentialHold(
+    actual: OrgIdentity,
+    before: RefreshSnapshot,
+    orgsAfter: readonly SfOrgSummary[],
+    cwd?: string
+  ): Promise<CredentialHold> {
+    const user = actual.username.toLowerCase();
+    const keys = new Set([actual.username]);
+    for (const o of [...before.orgsBefore, ...orgsAfter]) {
+      if (o.alias && o.username.toLowerCase() === user) keys.add(o.alias);
+    }
+    for (const p of await this.listCliAliases(cwd)) if (p.username.toLowerCase() === user) keys.add(p.alias);
+    const prior = before.orgsBefore.find((o) => o.username.toLowerCase() === user) ?? null;
+    const hold = {
+      username: user,
+      orgKeys: Array.from(keys),
+      expected: before.hold?.expected ?? this.toIdentity(actual.username, prior) ?? before.expected,
+      actual
+    };
+    this.store.saveCredentialHold(hold);
+    this.credentialHolds = null;
+    this.logger?.warn(
+      `D360 Toolkit: sf CLI login for ${actual.username} now points at org ${actual.orgId ?? 'unknown'}; ` +
+        `blocking ${hold.orgKeys.join(', ')} until the new login is confirmed.`
+    );
+    return { ...hold, createdAt: this.now() };
+  }
+
+  /**
+   * The login ran without `--alias`, so an alias whose auth file had been removed externally is not
+   * re-created by the CLI. Once the identity is confirmed to be the same, point it at the user again.
+   */
+  private async restoreMissingAlias(
+    orgKey: string,
+    actual: OrgIdentity,
+    orgsAfter: readonly SfOrgSummary[],
+    cwd?: string
+  ): Promise<void> {
+    if (orgKey.toLowerCase() === actual.username.toLowerCase()) return;
+    if (orgsAfter.some((o) => o.alias === orgKey)) return;
+    if (!this.transport.setOrgAlias) return;
+    try {
+      await this.transport.setOrgAlias({ alias: orgKey, username: actual.username, cwd });
+    } catch (err) {
+      throw new Error(
+        `Signed in to ${actual.username} again, but could not restore the alias "${orgKey}": ` +
+          (err instanceof Error ? err.message : String(err)),
+        { cause: err }
+      );
+    }
+    this.invalidateCliAliasCache();
+    const keys = [orgKey, actual.username];
+    for (const k of keys) this.knownOrgKeys.set(k, keys);
+    this.logger?.info(`D360 Toolkit: restored alias "${orgKey}" for ${actual.username}.`);
+  }
+
+  /** Probes the org after dropping cached tokens. Returns the auth error when re-auth is needed. */
+  private async trySilentRefresh(orgKey: string): Promise<'ok' | Error> {
+    try {
+      // Raw transport on purpose: held orgs never reach the silent probe (see refreshOrgCredentials).
+      await this.transport.request(orgKey, { method: 'GET', path: '/services/data' });
+      return 'ok';
+    } catch (err) {
+      if (isSalesforceAuthError(err) || this.isMissingAuthError(err)) {
+        return err instanceof Error ? err : new Error(String(err));
+      }
+      throw new Error(
+        `Could not verify the Salesforce session for "${orgKey}": ${err instanceof Error ? err.message : String(err)}`,
+        { cause: err }
+      );
+    }
+  }
+
+  /** The staged login for `orgKey`, dropping it once it has expired. */
+  private getPendingLogin(orgKey: string): PendingLogin | null {
+    const pending = this.pendingLogins.get(orgKey);
+    if (!pending) return null;
+    if (this.now() - pending.createdAt > PENDING_LOGIN_TTL_MS) {
+      this.pendingLogins.delete(orgKey);
+      return null;
+    }
+    return pending;
+  }
+
+  /**
+   * Validates that `confirmationId` is the current staged login for `orgKey` and belongs to
+   * `projectId`, and removes it in the same synchronous step so it can be applied only once.
+   */
+  private claimPendingLogin(orgKey: string, confirmationId: string, projectId: string | null): PendingLogin {
+    const pending = this.getPendingLogin(orgKey);
+    if (!pending || !confirmationId || pending.confirmationId !== confirmationId) {
+      throw new Error(
+        `This Salesforce login for "${orgKey}" is no longer pending (it expired or a newer login replaced it). ` +
+          'Click "Refresh credentials" again.'
+      );
+    }
+    if (pending.projectId !== projectId) {
+      throw new Error(`This Salesforce login for "${orgKey}" was started from another project. Confirm it there.`);
+    }
+    this.pendingLogins.delete(orgKey);
+    return pending;
+  }
+
+  /**
+   * "Keep new login" after an identity mismatch: points the org's alias at the newly authenticated
+   * user, or — for a username key — rebinds every project bound to the old username, then releases
+   * any credential hold and drops every cache for the old and new identity.
+   */
+  async confirmCredentialIdentity(input: {
+    orgKey: string;
+    confirmationId: string;
+    projectId?: string;
+  }): Promise<ConfirmCredentialIdentityResult> {
+    const orgKey = input.orgKey.trim();
+    if (!orgKey) throw new Error('Target Salesforce org is required.');
+    return this.withCredentialLock(orgKey, async () => {
+      const pending = this.claimPendingLogin(orgKey, input.confirmationId.trim(), input.projectId ?? null);
+      try {
+        return await this.applyConfirmedIdentity(orgKey, pending, input.projectId);
+      } catch (err) {
+        // Let the user retry the same prompt; nothing newer can have been staged under the lock.
+        if (!this.pendingLogins.has(orgKey)) this.pendingLogins.set(orgKey, pending);
+        throw err;
+      }
+    });
+  }
+
+  private async applyConfirmedIdentity(
+    orgKey: string,
+    pending: PendingLogin,
+    projectId: string | undefined
+  ): Promise<ConfirmCredentialIdentityResult> {
+    const project = projectId ? await this.resolveProject(projectId) : null;
+    const cwd = project?.path ?? undefined;
+    const newUsername = pending.actual.username;
+    const previousKeys = this.getOrgKeyAliases(orgKey);
+
+    let nextOrgKey = orgKey;
+    let reboundProjectIds: string[] = [];
+    if (await this.isUsernameKey(orgKey, cwd)) {
+      nextOrgKey = newUsername;
+      reboundProjectIds = this.rebindProjects(orgKey, newUsername);
+    } else {
+      if (!this.transport.setOrgAlias) {
+        throw new Error('This Salesforce transport cannot repoint org aliases.');
+      }
+      await this.transport.setOrgAlias({ alias: orgKey, username: newUsername, cwd });
+      this.invalidateCliAliasCache();
+    }
+    this.releaseCredentialHold(newUsername);
+    this.dropIdentityCaches(previousKeys, [nextOrgKey, newUsername]);
+    this.logger?.info(
+      `D360 Toolkit: "${nextOrgKey}" now uses Salesforce user ${newUsername} (was ${pending.expected?.username ?? 'unknown'}).`
+    );
+    return { orgKey: nextOrgKey, previousOrgKey: orgKey, reboundProjectIds };
+  }
+
+  /** Moves every project bound to exactly `fromKey` to `toKey`; returns the rebound project ids. */
+  private rebindProjects(fromKey: string, toKey: string): string[] {
+    const rebound: string[] = [];
+    for (const b of this.store.listAllProjectBindings()) {
+      if (b.orgKey !== fromKey) continue;
+      this.bindProjectOrg({ projectId: b.projectId, orgKey: toKey });
+      rebound.push(b.projectId);
+    }
+    return rebound;
+  }
+
+  private dropIdentityCaches(previousKeys: readonly string[], nextKeyList: readonly string[]): void {
+    const nextKeys = Array.from(new Set(nextKeyList));
+    const touchedKeys = Array.from(new Set([...previousKeys, ...nextKeys]));
+    // Staged logins of *other* keys are unrelated to this confirmation; leave them alone.
+    this.forgetOrgKeys(touchedKeys, { keepPendingLogins: true });
+    for (const k of nextKeys) this.knownOrgKeys.set(k, nextKeys);
+    for (const k of touchedKeys) this.transport.clearSessionCache(k);
+    this.clearDataSpacesCache(touchedKeys);
+    this.clearApiVersionsCache(touchedKeys);
+    this.store.clearOrgMetadataCache(touchedKeys);
+  }
+
+  /**
+   * "Dismiss" after an identity mismatch: discard the staged login; the alias stays on the previous
+   * user. If the login already replaced live credentials, the hold stays and `heldOrgKeys` lists the
+   * keys that remain blocked.
+   */
+  dismissCredentialIdentity(input: { orgKey: string; confirmationId: string }): DismissCredentialIdentityResult {
+    const orgKey = input.orgKey.trim();
+    const pending = this.pendingLogins.get(orgKey);
+    if (!pending || pending.confirmationId !== input.confirmationId.trim()) return { dismissed: false, heldOrgKeys: [] };
+    this.pendingLogins.delete(orgKey);
+    const [hold] = this.findCredentialHolds([pending.actual.username]);
+    return { dismissed: true, heldOrgKeys: hold ? hold.orgKeys : [] };
+  }
+
+  private async loginAndIdentify(orgKey: string, options: { instanceUrl?: string; cwd?: string }): Promise<BrowserLogin> {
+    if (!this.transport.loginOrgWeb) {
+      throw new Error('This Salesforce transport cannot run a browser login.');
+    }
+    const res = await this.transport.loginOrgWeb(options);
+    this.invalidateCliAliasCache();
+    this.recordOrgAliases(res.orgs);
+    if (!res.identity) {
+      throw new Error(`Salesforce login for "${orgKey}" finished but the CLI did not report which user signed in.`);
+    }
+    return { actual: { orgKey, username: res.identity.username, orgId: res.identity.orgId }, orgs: res.orgs };
+  }
+
+  /**
+   * Whether `orgKey` is a username (vs. an alias): decided by the recorded org listing, then the CLI
+   * alias list; only an unknown key falls back to the "contains @" heuristic.
+   */
+  private async isUsernameKey(orgKey: string, cwd?: string): Promise<boolean> {
+    const known = this.lastListedOrgs.get(orgKey);
+    if (known) return known.username === orgKey;
+    if ((await this.listCliAliases(cwd)).some((a) => a.alias === orgKey)) return false;
+    return orgKey.includes('@');
+  }
+
+  private isSameIdentity(a: OrgIdentity, b: OrgIdentity): boolean {
+    if (a.orgId && b.orgId && a.orgId.slice(0, 15) !== b.orgId.slice(0, 15)) return false;
+    return a.username.toLowerCase() === b.username.toLowerCase();
+  }
+
+  /** `sf org display` / REST fallback failures for an alias the CLI no longer has auth for. */
+  private isMissingAuthError(err: unknown): boolean {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /NoOrgFound|No (?:org|authorization information) found|NamedOrgNotFound/i.test(msg);
   }
 
   /**
@@ -1659,7 +2348,7 @@ export class D360Toolkit {
       maxPages: MAX_DATASPACE_PAGES,
       now: this.now,
       fetchPage: async (path) => {
-        const res = await this.transport.request<Record<string, unknown>>(cleanOrg, {
+        const res = await this.orgRequest<Record<string, unknown>>(cleanOrg, {
           method: 'GET',
           path
         });
@@ -1703,7 +2392,7 @@ export class D360Toolkit {
         pageTimeoutMs: DATASPACE_MEMBER_PAGE_TIMEOUT_MS,
         now: this.now,
         fetchPage: async (path, timeoutMs) => {
-          const res = await this.transport.request(orgKey, {
+          const res = await this.orgRequest(orgKey, {
             method: 'GET',
             path,
             timeoutMs
@@ -1798,7 +2487,7 @@ export class D360Toolkit {
     };
 
     if (options.section === 'metadata') {
-      const res = await this.transport.request(orgKey, {
+      const res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${scope.version}/ssot/metadata?dataspace=${scope.dsParam}`
       });
@@ -1806,7 +2495,7 @@ export class D360Toolkit {
     }
 
     if (options.section === 'dlo') {
-      const res = await this.transport.request(orgKey, {
+      const res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`,
         timeoutMs: CATALOG_DLO_TIMEOUT_MS
@@ -1831,7 +2520,7 @@ export class D360Toolkit {
     }
 
     if (options.section === 'ci') {
-      const res = await this.transport.request(orgKey, {
+      const res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`,
         timeoutMs: CATALOG_SECTION_TIMEOUT_MS
@@ -1844,7 +2533,7 @@ export class D360Toolkit {
 
     const offset = Math.max(0, Math.floor(typeof options.offset === 'number' && Number.isFinite(options.offset) ? options.offset : 0));
     const limit = clampPositiveInt(options.limit, DMO_PAGE_SIZE, DMO_PAGE_SIZE);
-    const res = await this.transport.request(orgKey, {
+    const res = await this.orgRequest(orgKey, {
       method: 'GET',
       path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${limit}&offset=${offset}`,
       timeoutMs: CATALOG_SECTION_TIMEOUT_MS
@@ -1879,15 +2568,15 @@ export class D360Toolkit {
       mergedObjects = [...cached.objects];
     } else {
       const [metaRes, dloRes, ciRes] = await Promise.allSettled([
-        this.transport.request(orgKey, {
+        this.orgRequest(orgKey, {
           method: 'GET',
           path: `/services/data/${scope.version}/ssot/metadata?dataspace=${scope.dsParam}`
         }),
-        this.transport.request(orgKey, {
+        this.orgRequest(orgKey, {
           method: 'GET',
           path: `/services/data/${scope.version}/ssot/data-lake-objects?dataspace=${scope.dsParam}`
         }),
-        this.transport.request(orgKey, {
+        this.orgRequest(orgKey, {
           method: 'GET',
           path: `/services/data/${scope.version}/ssot/calculated-insights?dataspace=${scope.dsParam}&batchSize=300`
         })
@@ -1943,7 +2632,7 @@ export class D360Toolkit {
     const collected: D360ObjectSummary[] = [];
     for (let page = 0; page < MAX_UNMAPPED_DMO_PAGES; page++) {
       const offset = page * DMO_PAGE_SIZE;
-      const res = await this.transport.request(orgKey, {
+      const res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${scope.version}/ssot/data-model-objects?dataspace=${scope.dsParam}&limit=${DMO_PAGE_SIZE}&offset=${offset}`
       });
@@ -1973,7 +2662,7 @@ export class D360Toolkit {
 
     // Query space-scoped /ssot/metadata first so Salesforce enforces Data Space membership.
     try {
-      const metaRes = await this.transport.request(orgKey, {
+      const metaRes = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${version}/ssot/metadata?dataspace=${encodeURIComponent(ds)}&entityName=${encoded}`
       });
@@ -1994,7 +2683,7 @@ export class D360Toolkit {
           ? `/services/data/${version}/ssot/calculated-insights/${encoded}`
           : `/services/data/${version}/ssot/data-model-objects/${encoded}`;
 
-    const res = await this.transport.request<Record<string, unknown>>(orgKey, {
+    const res = await this.orgRequest<Record<string, unknown>>(orgKey, {
       method: 'GET',
       path: endpoint
     });
@@ -2048,7 +2737,7 @@ export class D360Toolkit {
       maxPages: 10,
       now: this.now,
       fetchPage: async (path) => {
-        const res = await this.transport.request(orgKey, {
+        const res = await this.orgRequest(orgKey, {
           method: 'GET',
           path
         });
@@ -2300,7 +2989,7 @@ export class D360Toolkit {
 
     let result: SqlExecutionResult;
     try {
-      const res = await this.transport.request(params.orgKey, {
+      const res = await this.orgRequest(params.orgKey, {
         method: 'POST', path: reqSpec.path, body: reqSpec.body, timeoutMs: reqSpec.timeoutMs
       });
       const parsed = parseSqlResponse(res.data, 'sync', 0, reqSpec.pageSize, res.latencyMs, ds, dsPrefix, res.transportMode);
@@ -2435,7 +3124,7 @@ export class D360Toolkit {
         : Math.max(20_000, waitTimeMs + 15_000);
     let res;
     try {
-      res = await this.transport.request(orgKey, {
+      res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}&workloadName=${encodeURIComponent(workload)}${waitParam}`,
         timeoutMs: requestTimeoutMs
@@ -2493,7 +3182,7 @@ export class D360Toolkit {
 
     let res;
     try {
-      res = await this.transport.request(orgKey, {
+      res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}/rows?dataspace=${encodeURIComponent(ds)}&offset=${offset}&rowLimit=${limit}&workloadName=${encodeURIComponent(workload)}${omitSchema ? '&omitSchema=true' : ''}`,
         ...(timeoutMs !== undefined ? { timeoutMs } : {})
@@ -2521,7 +3210,7 @@ export class D360Toolkit {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const workload = resolveWorkloadName(options.caller);
-    const response = await this.transport.request(orgKey, {
+    const response = await this.orgRequest(orgKey, {
       method: 'DELETE',
       path: `/services/data/${version}/ssot/query-sql/${encodeURIComponent(queryId)}?dataspace=${encodeURIComponent(ds)}&workloadName=${encodeURIComponent(workload)}`
     });
@@ -2800,7 +3489,7 @@ export class D360Toolkit {
   private async fetchDataGraphSObjectTypes(orgKey: string, version: string): Promise<DataGraphSObjectTypeMap | undefined> {
     const soql = 'SELECT DataGraphApiName, DataGraphType, DataSpace.Name FROM DataGraph';
     try {
-      const res = await this.transport.request(orgKey, {
+      const res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${version}/query?q=${encodeURIComponent(soql)}`
       });
@@ -2815,7 +3504,7 @@ export class D360Toolkit {
     const version = await this.resolveApiVersion(orgKey);
     const ds = dataspace.trim() || DEFAULT_DATASPACE;
     const [res, sobjectTypes] = await Promise.all([
-      this.transport.request(orgKey, {
+      this.orgRequest(orgKey, {
         method: 'GET',
         path: `/services/data/${version}/ssot/data-graphs/metadata?dataspace=${encodeURIComponent(ds)}`
       }),
@@ -2908,7 +3597,7 @@ export class D360Toolkit {
 
     let res;
     try {
-      res = await this.transport.request(orgKey, {
+      res = await this.orgRequest(orgKey, {
         method: 'GET',
         path: built.path
       });
@@ -2960,7 +3649,7 @@ export class D360Toolkit {
     const prefix = `/services/data/${version}/ssot/data-graphs/`;
     const path = `${prefix}${encodeURIComponent(cleanName)}/actions/refresh`;
     assertResolvedRoute(path, prefix, 3);
-    const res = await this.transport.request(orgKey, {
+    const res = await this.orgRequest(orgKey, {
       method: 'POST',
       path,
       body: {}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { dedupeRelationships, mergeCatalogObjects } from '../shared/d360-utils.ts';
+import { dedupeRelationships, extractAuthExpiredOrgKey, mergeCatalogObjects } from '../shared/d360-utils.ts';
 import {
   DEFAULT_API_VERSION,
   type CatalogLoadProgress,
@@ -9,12 +9,14 @@ import {
   type DataGraphSummary,
   type DataSpaceInfo,
   type DataspacePhase,
+  type ConfirmCredentialIdentityResult,
   type ProjectWorkbenchState,
   type SfCliStatus,
   type SfOrgSummary
 } from '../shared/types.ts';
 import { loadCatalogIncremental } from './loadCatalogIncremental.ts';
 import { loadProjectSession } from './projectSessionStore.ts';
+import { useCredentialRefresh } from './useCredentialRefresh.ts';
 import {
   activateSqlWorkbenchProject,
   getProjectSqlResultWriteSeq,
@@ -49,6 +51,8 @@ function deriveScopeKey(snapshot: ProjectDataSnapshot): string {
   }
   return '';
 }
+
+export type { CredentialRefreshState, RefreshCredentialsOutcome } from './useCredentialRefresh.ts';
 
 const IDLE_CATALOG_PROGRESS: CatalogLoadProgress = {
   loading: false,
@@ -395,8 +399,9 @@ export function useD360ProjectData(
         updateDataForProject(targetProjectId, { dataspacesState: { orgKey, status: 'loaded', items: list, error: null } });
 
         const currentBinding = committedRef.current.data.workbench?.binding;
-        const currentBoundDs = currentBinding?.orgKey === orgKey ? currentBinding.dataspace : null;
-        if (findMatchingSpace(list, currentBoundDs)) {
+        // The project may have switched orgs while this (possibly slow) load was in flight.
+        if (currentBinding?.orgKey !== orgKey) return;
+        if (findMatchingSpace(list, currentBinding.dataspace)) {
           return;
         }
 
@@ -659,6 +664,113 @@ export function useD360ProjectData(
     committedRef
   ]);
 
+  const unbindProject = useCallback(
+    (notice?: string): Promise<boolean> => bindProject(null, undefined, notice),
+    [bindProject]
+  );
+
+  const showUnmappedDmosRef = useRef(showUnmappedDmos);
+  showUnmappedDmosRef.current = showUnmappedDmos;
+
+  /**
+   * True while `orgKey` / `ds` is still the project's committed read scope and (unless the space was
+   * chosen manually after discovery failed) still among the org's discovered Data Spaces. Reads the
+   * synchronously-updated session snapshot, so it is safe right after an await.
+   */
+  const isReadScopeCurrent = useCallback(
+    (orgKey: string, ds: string): boolean => {
+      const data = committedRef.current.data;
+      if (data.workbench?.binding.orgKey !== orgKey || data.workbench?.cliStatus?.available === false) return false;
+      if (data.unverifiedOverride?.orgKey === orgKey) return sameSpace(data.unverifiedOverride.dataspace, ds);
+      if (!sameSpace(data.workbench.binding.dataspace, ds)) return false;
+      return data.dataspacesState.orgKey === orgKey && Boolean(findMatchingSpace(data.dataspacesState.items, ds));
+    },
+    [committedRef]
+  );
+
+  /**
+   * Data Space that is ready for reads on `orgKey` right now, from the committed snapshot rather than
+   * this render's values — a browser login can take minutes, during which the user may switch spaces.
+   */
+  const currentReadySpace = useCallback(
+    (orgKey: string): string | null => {
+      const data = committedRef.current.data;
+      const ds =
+        data.unverifiedOverride?.orgKey === orgKey ? data.unverifiedOverride.dataspace : data.workbench?.binding.dataspace;
+      return ds && isReadScopeCurrent(orgKey, ds) ? ds : null;
+    },
+    [committedRef, isReadScopeCurrent]
+  );
+
+  /** Re-run org-scoped reads after a session was restored. SQL / Data Graph calls are never replayed. */
+  const reloadReadsAfterRefresh = useCallback(
+    async (orgKey: string) => {
+      const gen = projectGenRef.current;
+      void loadOrgs(gen, { background: true });
+      const workbenchNow = committedRef.current.data.workbench;
+      if (workbenchNow?.cliStatus?.available === false || workbenchNow?.binding.orgKey !== orgKey) return;
+      const ds = currentReadySpace(orgKey);
+      if (!ds) {
+        await loadDataspaces(orgKey, true);
+        return;
+      }
+      // Revalidate in the background so the ready phase (and in-flight reads) aren't torn down.
+      await loadDataspaces(orgKey, true, { background: true });
+      // The user may have switched org or Data Space while discovery was in flight.
+      if (projectGenRef.current !== gen || !isReadScopeCurrent(orgKey, ds)) return;
+      void loadCatalog(orgKey, ds, true, showUnmappedDmosRef.current);
+      void loadGraphs(orgKey, ds);
+    },
+    [loadOrgs, loadDataspaces, loadCatalog, loadGraphs, isReadScopeCurrent, currentReadySpace, committedRef]
+  );
+
+  /**
+   * After "Keep new login" the org key may resolve to a different user/org: drop every cached scope
+   * (Data Spaces, manual override, catalog, graphs), reload the workbench (a username-bound project
+   * may have been rebound), then rediscover Data Spaces for whatever org is bound now.
+   */
+  const reloadAfterIdentityChange = useCallback(
+    async (result: ConfirmCredentialIdentityResult): Promise<boolean> => {
+      const targetProjectId = projectId;
+      const gen = projectGenRef.current;
+      updateDataForProject(targetProjectId, (prev) => ({
+        ...prev,
+        unverifiedOverride: null,
+        dataspacesState: { orgKey: null, status: 'idle', items: [], error: null },
+        catalogState: { scopeKey: '', data: null, includesUnmappedDmos: false, complete: false },
+        graphsState: { scopeKey: '', items: [], loaded: false }
+      }));
+      const wb = await loadWorkbench(gen);
+      if (!wb || !isProjectOpCurrent(targetProjectId, gen)) return false;
+      setError(null);
+      setContextNotice(`Using the new login for "${result.orgKey}".`);
+      void loadOrgs(gen, { background: true });
+      const boundOrgKey = wb.binding.orgKey;
+      if (boundOrgKey && wb.cliStatus?.available !== false) await loadDataspaces(boundOrgKey, true);
+      return isProjectOpCurrent(targetProjectId, gen);
+    },
+    [projectId, updateDataForProject, loadWorkbench, loadOrgs, loadDataspaces, isProjectOpCurrent]
+  );
+
+  const getProjectGeneration = useCallback(() => projectGenRef.current, []);
+  const credentials = useCredentialRefresh({
+    projectId,
+    rpcCall,
+    isOpCurrent: isProjectOpCurrent,
+    getGeneration: getProjectGeneration,
+    onRestored: (orgKey, notice) => {
+      setError(null);
+      setContextNotice(notice);
+      void reloadReadsAfterRefresh(orgKey);
+    },
+    onIdentityChanged: reloadAfterIdentityChange,
+    onError: setError
+  });
+
+  /** Org whose session the current error says has expired (null when the error is unrelated). */
+  const authErrorOrgKey = extractAuthExpiredOrgKey(error, activeOrgKey);
+  const needsOrg = Boolean(workbench && !workbench.binding.orgKey && !cliUnavailable);
+
   const switchDataspace = useCallback(
     async (nextDs: string, notice?: string): Promise<boolean> => {
       if (!activeOrgKey) return false;
@@ -706,6 +818,10 @@ export function useD360ProjectData(
     loadOrgs,
     rescanOrgs,
     bindProject,
+    unbindProject,
+    needsOrg,
+    authErrorOrgKey,
+    ...credentials,
     switchDataspace,
     continueWithUnverifiedDataspace,
     refreshDataspaces: () => {

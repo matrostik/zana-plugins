@@ -11,6 +11,7 @@ import {
   type SfOrgSummary,
   type TransportMode
 } from '../shared/types.ts';
+import { buildAuthExpiredMessage, isAuthFailureText } from '../shared/d360-utils.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,14 +77,46 @@ export class SalesforceApiError extends Error {
   }
 }
 
+export const AUTH_EXPIRED_ERROR_CODE = 'AUTH_EXPIRED';
+
+/**
+ * Credentials for an org can no longer mint a session (revoked/expired refresh token or
+ * invalidated session). Recoverable only via "Refresh credentials" (`sf org login web`).
+ */
+export class SalesforceAuthError extends SalesforceApiError {
+  readonly orgKey: string;
+
+  constructor(orgKey: string, bodyText = '') {
+    super({ status: 401, message: buildAuthExpiredMessage(orgKey), errorCode: AUTH_EXPIRED_ERROR_CODE, bodyText });
+    this.name = 'SalesforceAuthError';
+    this.orgKey = orgKey;
+  }
+}
+
+export function isSalesforceAuthError(err: unknown): err is SalesforceAuthError {
+  return err instanceof SalesforceAuthError;
+}
+
 export interface SfTransport {
   listOrgs(cwd?: string): Promise<SfOrgSummary[]>;
   loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]>;
+  /** Browser login that also reports which user/org actually authenticated (for identity checks). */
+  loginOrgWeb?(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfWebLoginResult>;
   logoutOrg(options: { orgKey: string; cwd?: string }): Promise<SfOrgSummary[]>;
+  /** Point an existing alias at another authenticated username (`sf alias set alias=username`). */
+  setOrgAlias?(options: { alias: string; username: string; cwd?: string }): Promise<void>;
+  /** Every CLI alias → username pair (`sf alias list`); one username may have several aliases. */
+  listAliases?(cwd?: string): Promise<Array<{ alias: string; username: string }>>;
   request<T = unknown>(orgKey: string, req: ConnectRequest): Promise<ConnectResponse<T>>;
   detectProjectDefaultOrg(projectPath: string | null): string | null;
   clearSessionCache(orgKey?: string): void;
   getCliStatus?(): SfCliStatus;
+}
+
+export interface SfWebLoginResult {
+  /** User/org reported by `sf org login web --json`; null when the CLI output omits it. */
+  identity: { username: string; orgId?: string } | null;
+  orgs: SfOrgSummary[];
 }
 
 interface CachedSession {
@@ -333,6 +366,21 @@ function parseJsonSafe<T>(text: string): T | null {
     }
     return null;
   }
+}
+
+/** Parses `sf alias list --json` (`result: [{ alias | key, value }]`). */
+export function parseAliasListResult(raw: unknown): Array<{ alias: string; username: string }> {
+  const result = (raw as { result?: unknown })?.result;
+  if (!Array.isArray(result)) return [];
+  const pairs: Array<{ alias: string; username: string }> = [];
+  for (const item of result) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const alias = typeof rec.alias === 'string' ? rec.alias : typeof rec.key === 'string' ? rec.key : '';
+    const username = typeof rec.value === 'string' ? rec.value : '';
+    if (alias.trim() && username.trim()) pairs.push({ alias: alias.trim(), username: username.trim() });
+  }
+  return pairs;
 }
 
 function extractSfErrorMessage(stdout: string, stderr: string, fallback: string): string {
@@ -614,6 +662,10 @@ export class SfSessionTransport implements SfTransport {
   }
 
   async loginOrg(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfOrgSummary[]> {
+    return (await this.loginOrgWeb(options)).orgs;
+  }
+
+  async loginOrgWeb(options: { alias?: string; instanceUrl?: string; cwd?: string }): Promise<SfWebLoginResult> {
     const args = ['org', 'login', 'web', '--json'];
     const alias = options.alias?.trim();
     if (alias) {
@@ -631,7 +683,13 @@ export class SfSessionTransport implements SfTransport {
       throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Salesforce CLI web login failed.'));
     }
     this.clearSessionCache();
-    return this.listOrgs(options.cwd);
+    const loginJson = parseJsonSafe<{ result?: { username?: unknown; orgId?: unknown } }>(res.stdout);
+    const username = typeof loginJson?.result?.username === 'string' ? loginJson.result.username : '';
+    const orgId = typeof loginJson?.result?.orgId === 'string' ? loginJson.result.orgId : undefined;
+    return {
+      identity: username ? { username, orgId } : null,
+      orgs: await this.listOrgs(options.cwd)
+    };
   }
 
   async logoutOrg(options: { orgKey: string; cwd?: string }): Promise<SfOrgSummary[]> {
@@ -654,6 +712,31 @@ export class SfSessionTransport implements SfTransport {
     return this.listOrgs(options.cwd);
   }
 
+  async setOrgAlias(options: { alias: string; username: string; cwd?: string }): Promise<void> {
+    const alias = validateLoginAlias(options.alias.trim());
+    if (!alias || alias.includes('=')) throw new Error('Invalid org alias.');
+    const username = options.username.trim();
+    if (!username || username.startsWith('-') || /[\s\x00-\x1f=]/.test(username)) {
+      throw new Error('Invalid Salesforce username.');
+    }
+    const res = await this.runner(this.sfExecutable(), ['alias', 'set', `${alias}=${username}`, '--json'], {
+      cwd: options.cwd
+    });
+    if (res.exitCode !== 0) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, `Failed to point alias "${alias}" at ${username}.`));
+    }
+    this.clearSessionCache(alias);
+    this.clearSessionCache(username);
+  }
+
+  async listAliases(cwd?: string): Promise<Array<{ alias: string; username: string }>> {
+    const res = await this.runner(this.sfExecutable(), ['alias', 'list', '--json'], { cwd });
+    if (res.exitCode !== 0) {
+      throw new Error(extractSfErrorMessage(res.stdout, res.stderr, 'Failed to list Salesforce CLI aliases.'));
+    }
+    return parseAliasListResult(parseJsonSafe(res.stdout));
+  }
+
   private computeRetryDelayMs(attempt: number, retryAfterMs?: number): number {
     if (retryAfterMs !== undefined && Number.isFinite(retryAfterMs)) {
       return Math.min(MAX_RETRY_DELAY_MS, Math.max(0, Math.round(retryAfterMs)));
@@ -665,9 +748,7 @@ export class SfSessionTransport implements SfTransport {
 
   private async refreshSessionOrFallback(orgKey: string, alreadyRefreshed: boolean): Promise<CachedSession | null> {
     if (alreadyRefreshed) {
-      throw new Error(
-        `Session for "${orgKey}" is unauthorized (401). Re-authenticate with "Connect Org" (sf org login web).`
-      );
+      throw new SalesforceAuthError(orgKey);
     }
     const refreshed = await this.acquireSession(orgKey, true);
     if (!refreshed) {
@@ -892,6 +973,9 @@ export class SfSessionTransport implements SfTransport {
       const latencyMs = Math.max(0, this.now() - start);
       if (res.exitCode !== 0) {
         const apiErr = parseCliRestApiError(res.stdout, res.stderr, cleanPath);
+        if (apiErr.status === 401 || isAuthFailureText(apiErr.bodyText) || isAuthFailureText(apiErr.message)) {
+          throw new SalesforceAuthError(orgKey, apiErr.bodyText);
+        }
         if (isRetryableHttpStatus(req.method, apiErr.status)) {
           if (await this.waitRetryBackoff(attempt, apiErr.retryAfterMs, deadlineMs)) {
             attempt += 1;

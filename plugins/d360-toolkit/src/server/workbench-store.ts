@@ -11,6 +11,7 @@ import {
   type DataGraphLookupKey,
   type DataGraphPresetRecord,
   type DataGraphType,
+  type OrgIdentity,
   type OrgPrefs,
   type ProjectOrgBinding,
   type QueryHistoryRecord,
@@ -22,6 +23,18 @@ import {
   type SqlQueryStatusState,
   type SqlTabRecord
 } from '../shared/types.ts';
+
+/** See the `credential_holds` table: a username whose live sf CLI credentials changed org unconfirmed. */
+export interface CredentialHold {
+  /** Lower-cased Salesforce username. */
+  username: string;
+  /** Every alias / username key known to resolve to `username` when the hold was placed. */
+  orgKeys: string[];
+  /** Identity before the login (kept from the first hold so retries compare against it). */
+  expected: OrgIdentity | null;
+  actual: OrgIdentity;
+  createdAt: number;
+}
 
 const MIGRATIONS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS org_prefs (
@@ -167,6 +180,23 @@ const MIGRATIONS: readonly string[] = [
     positions_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (project_id, org_key, dataspace)
+  )`,
+  // Explicit org binding: records projects already evaluated for the one-time promotion of an
+  // implicit `.sf/config.json` target-org into an explicit binding (never re-run once recorded).
+  `CREATE TABLE IF NOT EXISTS project_binding_migrations (
+    project_id TEXT PRIMARY KEY,
+    migrated_at INTEGER NOT NULL
+  )`,
+  // A browser login that replaced the live sf CLI credentials of a username with a different org
+  // (same username, new org id) before the user confirmed it. Every org key on the hold is refused
+  // until "Keep new login", a login back to the previous org, or Remove. Persisted so a restart
+  // can't bypass it.
+  `CREATE TABLE IF NOT EXISTS credential_holds (
+    username TEXT PRIMARY KEY,
+    org_keys_json TEXT NOT NULL,
+    expected_json TEXT,
+    actual_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
   )`
 ];
 
@@ -487,6 +517,111 @@ export class WorkbenchStore {
       dataspaceSelected: Boolean(cleanOrg && cleanDs),
       dataspaceByOrg: this.listProjectOrgDataspaces(binding.projectId)
     };
+  }
+
+  /** All explicit project → org bindings (used to report org sharing across projects). */
+  listAllProjectBindings(): Array<{ projectId: string; orgKey: string }> {
+    const rows = this.db
+      .prepare(`SELECT project_id, org_key FROM project_bindings WHERE org_key IS NOT NULL AND TRIM(org_key) <> ''`)
+      .all() as Array<{ project_id: string; org_key: string }>;
+    return rows.map((r) => ({ projectId: r.project_id, orgKey: r.org_key.trim() }));
+  }
+
+  /**
+   * True when SQL or Data Graph history was recorded for the project — the only artifacts that prove an
+   * org was actually used (SQL tabs are auto-created when the workbench opens). With `orgKeys`, only
+   * history recorded against one of those keys counts.
+   */
+  hasOrgUsageHistory(projectId: string, orgKeys?: readonly string[]): boolean {
+    const keys = orgKeys ? Array.from(new Set(orgKeys.filter(Boolean))) : null;
+    if (keys && keys.length === 0) return false;
+    const orgFilter = keys ? ` AND org_key IN (${keys.map(() => '?').join(', ')})` : '';
+    const params = keys ? [projectId, ...keys] : [projectId];
+    const row = this.db
+      .prepare(
+        `SELECT
+           EXISTS(SELECT 1 FROM query_history WHERE project_id = ?${orgFilter})
+           OR EXISTS(SELECT 1 FROM graph_history WHERE project_id = ?${orgFilter}) AS has_any`
+      )
+      .get(...params, ...params) as { has_any: number } | undefined;
+    return Boolean(row?.has_any);
+  }
+
+  isBindingMigrated(projectId: string): boolean {
+    return Boolean(
+      this.db.prepare('SELECT 1 AS present FROM project_binding_migrations WHERE project_id = ?').get(projectId)
+    );
+  }
+
+  markBindingMigrated(projectId: string): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO project_binding_migrations (project_id, migrated_at) VALUES (?, ?)')
+      .run(projectId, this.now());
+  }
+
+  listCredentialHolds(): CredentialHold[] {
+    const rows = this.db
+      .prepare('SELECT username, org_keys_json, expected_json, actual_json, created_at FROM credential_holds')
+      .all() as Array<{
+      username: string;
+      org_keys_json: string;
+      expected_json: string | null;
+      actual_json: string;
+      created_at: number;
+    }>;
+    const holds: CredentialHold[] = [];
+    for (const r of rows) {
+      try {
+        const orgKeys = JSON.parse(r.org_keys_json) as unknown;
+        holds.push({
+          username: r.username,
+          orgKeys: Array.isArray(orgKeys) ? orgKeys.filter((k): k is string => typeof k === 'string') : [],
+          expected: r.expected_json ? (JSON.parse(r.expected_json) as OrgIdentity) : null,
+          actual: JSON.parse(r.actual_json) as OrgIdentity,
+          createdAt: r.created_at
+        });
+      } catch {
+        // A corrupt row must still block the username; fall back to the bare username key.
+        holds.push({
+          username: r.username,
+          orgKeys: [r.username],
+          expected: null,
+          actual: { orgKey: r.username, username: r.username },
+          createdAt: r.created_at
+        });
+      }
+    }
+    return holds;
+  }
+
+  saveCredentialHold(hold: Omit<CredentialHold, 'createdAt'>): void {
+    this.db
+      .prepare(
+        `INSERT INTO credential_holds (username, org_keys_json, expected_json, actual_json, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(username) DO UPDATE SET
+           org_keys_json = excluded.org_keys_json,
+           actual_json = excluded.actual_json`
+      )
+      .run(
+        hold.username.toLowerCase(),
+        JSON.stringify(Array.from(new Set(hold.orgKeys))),
+        hold.expected ? JSON.stringify(hold.expected) : null,
+        JSON.stringify(hold.actual),
+        this.now()
+      );
+  }
+
+  clearCredentialHold(username: string): void {
+    this.db.prepare('DELETE FROM credential_holds WHERE username = ?').run(username.toLowerCase());
+  }
+
+  /** Drops cached schema catalogs for an org (e.g. after its alias was re-pointed to another org). */
+  clearOrgMetadataCache(orgKeys: readonly string[]): void {
+    const keys = Array.from(new Set(orgKeys.map((k) => k.trim()).filter(Boolean)));
+    if (keys.length === 0) return;
+    const placeholders = keys.map(() => '?').join(', ');
+    this.db.prepare(`DELETE FROM schema_cache WHERE org_key IN (${placeholders})`).run(...keys);
   }
 
   clearOrgConnectionData(orgKeys: readonly string[]): void {
