@@ -162,7 +162,7 @@ async function buildServerArtifact() {
     platform: 'node',
     target: 'es2022',
     minify: true,
-    sourcemap: true,
+    sourcemap: 'external',
     banner: { js: NODE_ESM_REQUIRE_BANNER },
     plugins: [normalizeLocalEolPlugin()],
     external: ['@zana-ai/zcc-plugin-sdk', '@zana-ai/zcc-plugin-sdk/server']
@@ -183,7 +183,7 @@ async function buildAppArtifact() {
     target: 'es2022',
     jsx: 'automatic',
     minify: true,
-    sourcemap: true,
+    sourcemap: 'external',
     plugins: [hostReactPlugin(), normalizeLocalEolPlugin()],
     external: ['@zana-ai/zcc-plugin-sdk/server']
   });

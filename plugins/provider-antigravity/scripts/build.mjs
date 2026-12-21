@@ -197,7 +197,7 @@ async function buildHostArtifact() {
     format: 'esm',
     platform: 'node',
     target: 'node22',
-    sourcemap: true,
+    sourcemap: 'external',
     banner: { js: NODE_ESM_REQUIRE_BANNER },
     external: []
   });
