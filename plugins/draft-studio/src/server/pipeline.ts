@@ -124,7 +124,7 @@ async function refineText(
   deps: PipelineDeps,
   projectId?: string
 ): Promise<RefineResult> {
-  if (settings.llmProvider === 'none') return { text: rawText, model: null };
+  if (!settings.cleanupEnabled || settings.llmProvider === 'none') return { text: rawText, model: null };
 
   const model = resolveLlmModel(settings);
   try {
@@ -151,7 +151,7 @@ async function refineText(
 }
 
 /**
- * Transcribes recorded audio, then cleans and refines it.
+ * Transcribes recorded audio, then cleans and refines it when cleanup is enabled.
  * Uses Zana host voice transcription and existing AI models without needing API keys.
  */
 export async function runDictation(
@@ -168,6 +168,7 @@ export async function runDictation(
     return { ok: true, status: 'no-speech' };
   }
 
+  const cleanupActive = settings.cleanupEnabled && settings.llmProvider !== 'none';
   const refined = await refineText(rawText, settings, deps, options.projectId);
   return {
     ok: true,
@@ -175,8 +176,8 @@ export async function runDictation(
     rawText,
     text: refined.text,
     sttProvider: settings.sttProvider,
-    llmProvider: settings.llmProvider,
-    llmModel: refined.model,
+    llmProvider: cleanupActive ? settings.llmProvider : 'none',
+    llmModel: cleanupActive ? refined.model : null,
     ...(refined.notice ? { refineNotice: refined.notice } : {})
   };
 }

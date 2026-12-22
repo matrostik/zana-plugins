@@ -32,6 +32,16 @@ export const IMPROVE_TONES: ImproveToneOption[] = [
   { id: 'technical', label: 'Technical', desc: 'Precise, unambiguous engineering phrasing without fluff.' }
 ];
 
+export const CLEANUP_TONE_LABELS: Readonly<Record<string, string>> = {
+  standard: 'Standard (Fix & clarify)',
+  grammar: 'Grammar only',
+  casual: 'Casual',
+  conversational: 'Conversational',
+  formal: 'Professional',
+  technical: 'Technical',
+  custom: 'Custom'
+};
+
 export interface PromptStyleOption {
   id: PromptStyleId;
   label: string;

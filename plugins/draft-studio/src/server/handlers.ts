@@ -92,6 +92,7 @@ async function fallbackStaleHostProvider(
   contextLabel = 'Saved cleanup'
 ): Promise<boolean> {
   if (
+    !settings.cleanupEnabled ||
     settings.llmProvider === 'none' ||
     (LLM_PROVIDER_IDS as readonly string[]).includes(settings.llmProvider) ||
     !deps.resolveKnownHostProvider
@@ -138,7 +139,10 @@ export async function transcribeHandler(request: unknown, deps: HandlerDeps): Pr
   try {
     const startedAt = Date.now();
     const settings = settingsForRequest(await deps.readSettings(), requestRecord);
-    if (requestRecord.transcriptionOnly === true) settings.llmProvider = 'none';
+    if (requestRecord.transcriptionOnly === true) {
+      settings.cleanupEnabled = false;
+      settings.llmProvider = 'none';
+    }
     await fallbackStaleHostProvider(settings, deps);
     const projectId = typeof requestRecord.projectId === 'string' && requestRecord.projectId.trim()
       ? requestRecord.projectId.trim()
@@ -177,6 +181,7 @@ export async function rephraseHandler(request: unknown, deps: HandlerDeps): Prom
       : undefined;
     const providerCheck: DraftStudioSettings = {
       ...settings,
+      cleanupEnabled: true,
       llmProvider: (requestedProvider ?? settings.llmProvider) as DraftStudioSettings['llmProvider'],
       ...(requestedProvider ? { llmModel: typeof req.llmModel === 'string' ? req.llmModel : '' } : {})
     };
@@ -253,6 +258,7 @@ export function statusFromSettings(
   return {
     sttProvider: settings.sttProvider,
     sttKeyConfigured: hasRequiredKey(settings.sttProvider, STT_PROVIDER_KEYS, settings.keys),
+    cleanupEnabled: settings.cleanupEnabled && settings.llmProvider !== 'none',
     llmProvider: settings.llmProvider,
     llmKeyConfigured: hasRequiredKey(settings.llmProvider, LLM_PROVIDER_KEYS, settings.keys),
     audioFormat: settings.sttProvider === 'local-whisper' ? 'wav' : 'recorded',
