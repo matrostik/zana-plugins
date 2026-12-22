@@ -133,6 +133,24 @@ function heldAfterDismissMessage(heldOrgKeys: readonly string[]): string | null 
 }
 
 /**
+ * Discards the staged login on the server. The hold warning is only shown while the project and
+ * attempt that issued the dismissal are still current; a late result must not leak into another project.
+ */
+async function runDismiss(ctx: RefreshContext, mismatch: IdentityMismatch): Promise<void> {
+  const { projectId, isOpCurrent, getGeneration, rpcCall } = ctx.depsRef.current;
+  const gen = getGeneration();
+  const isCurrent = () => isOpCurrent(projectId, gen) && ctx.isLatestAttempt(ctx.attempt);
+  try {
+    const { orgKey, confirmationId } = mismatch;
+    const res = await rpcCall<DismissCredentialIdentityResult>('orgs.dismissCredentialIdentity', { orgKey, confirmationId });
+    const message = heldAfterDismissMessage(res?.heldOrgKeys ?? []);
+    if (message && isCurrent()) ctx.depsRef.current.onError(message);
+  } catch (err) {
+    if (isCurrent()) ctx.depsRef.current.onError(toErrorMessage(err));
+  }
+}
+
+/**
  * "Refresh credentials" state machine: silent token refresh → browser login → optional identity
  * mismatch prompt. "Keep new login" confirms the exact staged login (one-time `confirmationId`);
  * "Dismiss" discards it on the server so the alias stays on the previous login. Only the newest
@@ -171,18 +189,16 @@ export function useCredentialRefresh(deps: UseCredentialRefreshDeps) {
   );
   const dismissCredentialRefresh = useCallback(() => {
     const mismatch = stateRef.current?.mismatch;
-    attemptRef.current += 1;
+    if (!mismatch) {
+      attemptRef.current += 1;
+      setCredentialRefresh(null);
+      return;
+    }
+    // Capture the project generation before bumping the attempt, so a late RPC result can be dropped.
+    const ctx = startAttempt();
     setCredentialRefresh(null);
-    if (!mismatch) return;
-    const { orgKey, confirmationId } = mismatch;
-    depsRef.current
-      .rpcCall<DismissCredentialIdentityResult>('orgs.dismissCredentialIdentity', { orgKey, confirmationId })
-      .then((res) => {
-        const message = heldAfterDismissMessage(res?.heldOrgKeys ?? []);
-        if (message) depsRef.current.onError(message);
-      })
-      .catch((err: unknown) => depsRef.current.onError(toErrorMessage(err)));
-  }, []);
+    void runDismiss(ctx, mismatch);
+  }, [startAttempt]);
 
   return {
     credentialRefresh,

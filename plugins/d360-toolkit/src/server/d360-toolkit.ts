@@ -1106,6 +1106,8 @@ export class D360Toolkit {
   private cliAliasCache: { pairs: Array<{ alias: string; username: string }>; fetchedAt: number } | null = null;
   /** Tail of the credential-operation queue per lower-cased org key (see `withCredentialLock`). */
   private readonly credentialLocks = new Map<string, Promise<void>>();
+  /** Bumped by Remove per lower-cased org key, so a browser login started earlier can tell the org was logged out meanwhile. */
+  private readonly removalGenerations = new Map<string, number>();
   /** In-memory copy of the persisted credential holds; null means reload from the store. */
   private credentialHolds: CredentialHold[] | null = null;
   private readonly dataSpacesCache = new Map<string, CachedDataSpaces>();
@@ -1632,6 +1634,7 @@ export class D360Toolkit {
     await this.withCredentialLock(orgKey, async () => {
       const project = input.projectId ? await this.resolveProject(input.projectId) : null;
       const relatedKeys = this.knownOrgKeys.get(orgKey) ?? [orgKey];
+      for (const k of [orgKey, ...relatedKeys]) this.bumpRemovalGeneration(k);
       await this.transport.logoutOrg({
         orgKey,
         cwd: project?.path ?? undefined
@@ -1834,6 +1837,15 @@ export class D360Toolkit {
     return this.toProjectRefs(ids, await this.resolveProjectNames(Array.from(ids)));
   }
 
+  private removalGeneration(orgKey: string): number {
+    return this.removalGenerations.get(orgKey.trim().toLowerCase()) ?? 0;
+  }
+
+  private bumpRemovalGeneration(orgKey: string): void {
+    const key = orgKey.trim().toLowerCase();
+    this.removalGenerations.set(key, this.removalGeneration(key) + 1);
+  }
+
   /** Drops alias/username bookkeeping and any staged login for keys that no longer resolve as before. */
   private forgetOrgKeys(keys: readonly string[], options: { keepPendingLogins?: boolean } = {}): void {
     for (const k of keys) {
@@ -1935,6 +1947,7 @@ export class D360Toolkit {
     if (!orgKey) throw new Error('Target Salesforce org is required.');
     const project = input.projectId ? await this.resolveProject(input.projectId) : null;
     const cwd = project?.path ?? undefined;
+    const removalGenerationAtStart = this.removalGeneration(orgKey);
     const before = await this.snapshotBeforeRefresh(orgKey, cwd);
 
     this.resetOrgSessionState(orgKey);
@@ -1951,7 +1964,13 @@ export class D360Toolkit {
     if (!interactive) throw new Error(buildCredentialHoldMessage(orgKey));
 
     const login = await this.loginAndIdentify(orgKey, { instanceUrl: before.instanceUrl, cwd });
-    return this.withCredentialLock(orgKey, () => this.settleLogin(orgKey, input.projectId, cwd, before, login));
+    return this.withCredentialLock(orgKey, () => {
+      // Remove ran while the browser login was pending: `before` is stale, so stage nothing and hold nothing.
+      if (this.removalGeneration(orgKey) !== removalGenerationAtStart) {
+        throw new Error(`Salesforce org "${orgKey}" was removed while signing in. Connect it again to sign in.`);
+      }
+      return this.settleLogin(orgKey, input.projectId, cwd, before, login);
+    });
   }
 
   /** Identity and org listing before the login, so the result can be compared against them. */
@@ -2188,11 +2207,11 @@ export class D360Toolkit {
     return { orgKey: nextOrgKey, previousOrgKey: orgKey, reboundProjectIds };
   }
 
-  /** Moves every project bound to exactly `fromKey` to `toKey`; returns the rebound project ids. */
+  /** Moves every project bound to `fromKey` (case-insensitive, like `projectsAffectedByLogin`) to `toKey`; returns the rebound project ids. */
   private rebindProjects(fromKey: string, toKey: string): string[] {
     const rebound: string[] = [];
     for (const b of this.store.listAllProjectBindings()) {
-      if (b.orgKey !== fromKey) continue;
+      if (b.orgKey.toLowerCase() !== fromKey.toLowerCase()) continue;
       this.bindProjectOrg({ projectId: b.projectId, orgKey: toKey });
       rebound.push(b.projectId);
     }
