@@ -36,6 +36,7 @@ import {
   HISTORY_PROJECTS_METHOD,
   HISTORY_STAR_METHOD,
   MODELS_UPDATED_EVENT,
+  PREFERENCES_CHANGED_EVENT,
   DRAFT_STUDIO_PROJECT_TAB_ID,
   REPHRASE_METHOD,
   SETTINGS_CHANGED_EVENT,
@@ -200,6 +201,7 @@ export default async function createDraftStudioPlugin(zcc: ZccPluginApi, deps: D
   if (store) {
     zcc.rpc.method(SETTINGS_UPDATE_METHOD, async (patch) => {
       const updated = await store.update(patch);
+      zcc.realtime?.publish?.(PREFERENCES_CHANGED_EVENT, updated);
       if (patchTouchesFields(patch, API_KEY_SETTING_FIELDS)) {
         lastApiKeySignature = apiKeyPresenceSignature(updated);
         void modelsLoader.refreshDirectEntries();

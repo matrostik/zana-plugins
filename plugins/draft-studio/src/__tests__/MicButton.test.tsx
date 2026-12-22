@@ -59,9 +59,9 @@ describe('MicButton', () => {
     expect(screen.getByText(/recording/i)).toBeTruthy();
     expect(screen.getByText(/audio meter unavailable/i)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: BUTTON_NAME }));
-    expect(await screen.findByText(/transcribing and refining/i)).toBeTruthy();
+    expect(await screen.findByText(/transcribing & improving/i)).toBeTruthy();
     await act(async () => resolveRpc({ ok: true, status: 'ok', text: 'hello' }));
-    expect(await screen.findByText(/added to draft/i)).toBeTruthy();
+    expect(await screen.findByText(/improved with assistant/i)).toBeTruthy();
   });
 
   it('dismisses notice on click and automatically after delay', async () => {
@@ -75,12 +75,12 @@ describe('MicButton', () => {
       await act(async () => undefined);
       fireEvent.click(button);
       await act(async () => undefined);
-      const noticeEl = screen.getByText(/added to draft/i);
+      const noticeEl = screen.getByText(/improved with assistant/i);
       expect(noticeEl).toBeTruthy();
 
       // Click to dismiss immediately
       fireEvent.click(noticeEl);
-      expect(screen.queryByText(/added to draft/i)).toBeNull();
+      expect(screen.queryByText(/improved with assistant/i)).toBeNull();
     } finally {
       vi.useRealTimers();
     }
@@ -477,7 +477,7 @@ describe('MicButton', () => {
       expect(startOsc.mock.calls.length).toBeGreaterThan(callsDuringStart);
 
       // Dismiss completion notice, then start second dictation (falls back to serverPrefsRef)
-      fireEvent.click(screen.getByText(/added to draft/i));
+      fireEvent.click(screen.getByText(/improved with assistant/i));
       const callsBeforeSecond = startOsc.mock.calls.length;
       fireEvent.click(screen.getByRole('button', { name: BUTTON_NAME }));
       await waitFor(() => expect(startSession).toHaveBeenLastCalledWith({ deviceId: 'studio-usb' }));

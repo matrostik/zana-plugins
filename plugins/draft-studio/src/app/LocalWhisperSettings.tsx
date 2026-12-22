@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { isCleanupActive } from '../shared/cleanupPreferences.ts';
 import {
   LOCAL_WHISPER_METHODS,
   type LocalWhisperAccelerator,
@@ -199,9 +200,13 @@ function ModelRow({ model, state, pending, onRun }: { model: LocalWhisperModelVi
 }
 
 /** Whether audio and text stay on this device with the current speech and cleanup choices. */
-export function describePrivacy(sttProvider: string | undefined, llmProvider: string | undefined): { offline: boolean; text: string } {
+export function describePrivacy(
+  sttProvider: string | undefined,
+  llmProvider: string | undefined,
+  cleanupEnabled?: boolean | string
+): { offline: boolean; text: string } {
   const local = sttProvider === 'local-whisper';
-  const cleanupOff = llmProvider === 'none';
+  const cleanupOff = !isCleanupActive({ llmProvider, cleanupEnabled });
   if (local && cleanupOff) return { offline: true, text: 'Audio and text stay on this device.' };
   if (local) return { offline: false, text: 'Audio stays on this device. Cleanup sends the transcript to your selected cleanup model.' };
   return { offline: false, text: 'Audio leaves this device for transcription.' };
@@ -211,6 +216,7 @@ export interface LocalWhisperSettingsProps {
   rpc: Rpc;
   sttProvider?: string;
   llmProvider?: string;
+  cleanupEnabled?: boolean | string;
   /** Saves a settings patch through the page's settings store. */
   onApplyPreset: (patch: Record<string, string>) => void;
   /** Fires when Local Whisper transitions between ready and not ready. */
@@ -218,7 +224,7 @@ export interface LocalWhisperSettingsProps {
 }
 
 /** Settings → Local Whisper: runtime status, model catalog, and the offline preset. */
-export function LocalWhisperSettings({ rpc, sttProvider, llmProvider, onApplyPreset, onReadyChange }: LocalWhisperSettingsProps) {
+export function LocalWhisperSettings({ rpc, sttProvider, llmProvider, cleanupEnabled, onApplyPreset, onReadyChange }: LocalWhisperSettingsProps) {
   const { state, error, pending, run } = useLocalWhisper(rpc);
   const ready = Boolean(state?.platform.supported && state.runtime.status === 'installed' && state.activeModelId !== null);
   const lastReadyRef = useRef<boolean | null>(null);
@@ -251,7 +257,7 @@ export function LocalWhisperSettings({ rpc, sttProvider, llmProvider, onApplyPre
           />
         )}
         {state?.platform.supported && <ModelsSection state={state} pending={pending} onRun={run} />}
-        <PrivacyRow sttProvider={sttProvider} llmProvider={llmProvider} onApplyPreset={onApplyPreset} />
+        <PrivacyRow sttProvider={sttProvider} llmProvider={llmProvider} cleanupEnabled={cleanupEnabled} onApplyPreset={onApplyPreset} />
       </div>
     </section>
   );
@@ -321,13 +327,31 @@ function ModelsSection({ state, pending, onRun }: { state: LocalWhisperStateView
   );
 }
 
-function PrivacyRow({ sttProvider, llmProvider, onApplyPreset }: { sttProvider?: string; llmProvider?: string; onApplyPreset: (patch: Record<string, string>) => void }) {
-  const privacy = describePrivacy(sttProvider, llmProvider);
+function PrivacyRow({
+  sttProvider,
+  llmProvider,
+  cleanupEnabled,
+  onApplyPreset
+}: {
+  sttProvider?: string;
+  llmProvider?: string;
+  cleanupEnabled?: boolean | string;
+  onApplyPreset: (patch: Record<string, string>) => void;
+}) {
+  const privacy = describePrivacy(sttProvider, llmProvider, cleanupEnabled);
   return (
     <div style={rowStyle}>
       <StatusDot tone={privacy.offline ? 'ok' : 'warn'} />
       <div style={{ flex: 1 }}><strong>{privacy.offline ? 'Fully offline' : 'Not fully offline'}</strong><div style={mutedSmall}>{privacy.text}</div></div>
-      {!privacy.offline && <button type="button" className="ds-btn" onClick={() => onApplyPreset({ sttProvider: 'local-whisper', llmProvider: 'none' })}>Use offline preset</button>}
+      {!privacy.offline && (
+        <button
+          type="button"
+          className="ds-btn"
+          onClick={() => onApplyPreset({ sttProvider: 'local-whisper', cleanupEnabled: 'false' })}
+        >
+          Use offline preset
+        </button>
+      )}
     </div>
   );
 }

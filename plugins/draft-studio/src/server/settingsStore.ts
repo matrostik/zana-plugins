@@ -2,6 +2,7 @@ const KEY = 'draft-studio-preferences-v1';
 const FIELDS = [
   'sttProvider',
   'sttModel',
+  'cleanupEnabled',
   'llmProvider',
   'llmModel',
   'tone',
@@ -27,7 +28,8 @@ function preferences(value: unknown): Values {
     if (typeof raw === 'string') {
       entries.push([field, raw]);
     } else if (
-      ((field === 'soundCuesEnabled' || field === 'historyEnabled') && typeof raw === 'boolean') ||
+      ((field === 'cleanupEnabled' || field === 'soundCuesEnabled' || field === 'historyEnabled') &&
+        typeof raw === 'boolean') ||
       ((field === 'soundCuesVolume' || field === 'historyMaxEntries' || field === 'historyMaxDays') &&
         typeof raw === 'number' &&
         Number.isFinite(raw))

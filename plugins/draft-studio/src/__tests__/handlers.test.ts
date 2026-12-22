@@ -199,6 +199,7 @@ describe('statusFromSettings', () => {
     expect(status).toEqual({
       sttProvider: 'system',
       sttKeyConfigured: true,
+      cleanupEnabled: true,
       llmProvider: 'assistant',
       llmKeyConfigured: true,
       audioFormat: 'recorded',

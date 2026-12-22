@@ -1,7 +1,22 @@
 import { useComposer, useRpc } from '@zana-ai/zcc-plugin-sdk/app';
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { DEFAULT_MIC_DEVICE_ID, parseAudioPreferences, type AudioPreferences } from '../shared/audioPreferences.ts';
-import { SETTINGS_GET_METHOD, TRANSCRIBE_METHOD, type TranscribeResponse } from '../shared/protocol.ts';
+import {
+  DEFAULT_CLEANUP_ENABLED,
+  formatShortModelLabel,
+  isCleanupActive,
+  resolveRememberedLlmProvider
+} from '../shared/cleanupPreferences.ts';
+import {
+  PREFERENCES_CHANGED_EVENT,
+  SETTINGS_GET_METHOD,
+  SETTINGS_UPDATE_METHOD,
+  TONE_IDS,
+  TRANSCRIBE_METHOD,
+  type ToneId,
+  type TranscribeResponse,
+  type TranscribeSuccess
+} from '../shared/protocol.ts';
 import { appendTranscript } from './appendText.ts';
 import {
   readCachedAudioPreferences,
@@ -10,13 +25,84 @@ import {
 } from './audioPreferencesStorage.ts';
 import { dictationReducer, initialDictationState, type DictationEvent } from './dictationMachine.ts';
 import { defaultStartSession, type RecordedAudio, type RecordingSession, type StartRecordingOptions } from './recorder.ts';
-import { useSafeComposerView, useSafeZccContext } from './safeSdk.ts';
+import { useSafeComposerView, useSafeRealtime, useSafeZccContext } from './safeSdk.ts';
 import { playSoundCue } from './soundCues.ts';
 import { prepareAudioForUpload } from './wav.ts';
 
 export const UNEXPECTED_RESPONSE_MESSAGE = 'Draft Studio returned an unexpected response. Try again.';
 export const GENERIC_FAILURE_MESSAGE = 'Dictation failed. Try again.';
 export const NOTICE_DISMISS_DELAY_MS = 4000;
+
+export interface DictationPreferences {
+  cleanupEnabled: boolean;
+  llmProvider: string;
+  llmModel: string;
+  tone: ToneId;
+  sttProvider: string;
+}
+
+export const DEFAULT_DICTATION_PREFERENCES: DictationPreferences = {
+  cleanupEnabled: DEFAULT_CLEANUP_ENABLED,
+  llmProvider: 'assistant',
+  llmModel: 'assistant',
+  tone: 'standard',
+  sttProvider: 'system'
+};
+
+export interface DictationNoticeContext {
+  cleanupEnabled?: boolean;
+  llmProvider?: string;
+  llmModel?: string;
+  resolveModelLabel?: (providerId: string | null | undefined, modelId: string | null | undefined) => string | undefined;
+}
+
+export function parseDictationPreferences(
+  raw: Record<string, unknown> | null | undefined,
+  prev: DictationPreferences = DEFAULT_DICTATION_PREFERENCES
+): DictationPreferences {
+  if (!raw || typeof raw !== 'object') return prev;
+  const cleanupEnabled =
+    'cleanupEnabled' in raw
+      ? isCleanupActive({
+          cleanupEnabled: raw.cleanupEnabled,
+          llmProvider: 'llmProvider' in raw ? raw.llmProvider : prev.llmProvider
+        })
+      : raw.llmProvider === 'none'
+        ? false
+        : prev.cleanupEnabled;
+
+  let llmProvider = prev.llmProvider;
+  if (typeof raw.llmProvider === 'string' && raw.llmProvider.trim()) {
+    const trimmed = raw.llmProvider.trim();
+    if (trimmed !== 'none') {
+      llmProvider = resolveRememberedLlmProvider(trimmed);
+    }
+  }
+
+  let llmModel = prev.llmModel;
+  if (typeof raw.llmModel === 'string' && raw.llmModel.trim()) {
+    llmModel = raw.llmModel.trim();
+  } else if (
+    typeof raw.llmProvider === 'string' &&
+    raw.llmProvider.trim() &&
+    raw.llmProvider.trim() !== 'none' &&
+    raw.llmProvider.trim() !== prev.llmProvider
+  ) {
+    llmModel = llmProvider === 'assistant' ? 'assistant' : '';
+  }
+
+  const tone: ToneId =
+    typeof raw.tone === 'string' && (TONE_IDS as readonly string[]).includes(raw.tone)
+      ? (raw.tone as ToneId)
+      : prev.tone;
+
+  const sttProvider =
+    typeof raw.sttProvider === 'string' && raw.sttProvider.trim()
+      ? raw.sttProvider.trim()
+      : prev.sttProvider;
+
+  return { cleanupEnabled, llmProvider, llmModel, tone, sttProvider };
+}
 
 function isTranscribeResponse(value: unknown): value is TranscribeResponse {
   return typeof value === 'object' && value !== null && typeof (value as { ok?: unknown }).ok === 'boolean';
@@ -103,11 +189,32 @@ function cueOptions(prefs: AudioPreferences) {
   return { enabled: prefs.soundCuesEnabled, volume: prefs.soundCuesVolume };
 }
 
+export function formatCompletionNotice(
+  response: TranscribeSuccess,
+  context?: DictationNoticeContext
+): string {
+  if (response.refineNotice) {
+    return `Inserted the raw transcript. ${response.refineNotice.message}`;
+  }
+  const isRaw =
+    response.llmProvider === 'none' ||
+    (response.llmProvider === undefined && context?.cleanupEnabled === false);
+  if (isRaw) {
+    return 'Added raw transcript.';
+  }
+  const providerId = response.llmProvider ?? context?.llmProvider ?? 'assistant';
+  const modelId = response.llmModel ?? context?.llmModel ?? (providerId === 'assistant' ? 'assistant' : '');
+  const resolvedLabel = context?.resolveModelLabel?.(providerId, modelId);
+  const shortModel = formatShortModelLabel(providerId, modelId, resolvedLabel);
+  return `Improved with ${shortModel}.`;
+}
+
 export function applyDictationResult(
   response: TranscribeResponse,
   composer: ComposerClient,
   dispatch: React.Dispatch<DictationEvent>,
-  prefs: AudioPreferences = readCachedAudioPreferences()
+  prefs: AudioPreferences = readCachedAudioPreferences(),
+  noticeContext?: DictationNoticeContext
 ): void {
   if (!response.ok) {
     playSoundCue('error', cueOptions(prefs));
@@ -121,9 +228,7 @@ export function applyDictationResult(
   playSoundCue('complete', cueOptions(prefs));
   composer.updateText((draft) => appendTranscript(draft, response.text));
   composer.focus();
-  const notice = response.refineNotice
-    ? `Inserted the raw transcript. ${response.refineNotice.message}`
-    : 'Added to draft.';
+  const notice = formatCompletionNotice(response, noticeContext);
   dispatch({ type: 'SUCCESS', notice });
 }
 
@@ -153,6 +258,8 @@ export interface UseDictationOptions {
   startSession?: (options?: StartRecordingOptions) => Promise<RecordingSession>;
   /** Duration in milliseconds before completion notice automatically disappears. Defaults to 4000ms. */
   noticeDurationMs?: number;
+  /** Optional model label lookup used to format completion notices cleanly. */
+  resolveModelLabel?: (providerId: string | null | undefined, modelId: string | null | undefined) => string | undefined;
 }
 
 /**
@@ -257,7 +364,8 @@ function useRecordingLifecycle(
 
 export function useDictation({
   startSession = defaultStartSession,
-  noticeDurationMs = NOTICE_DISMISS_DELAY_MS
+  noticeDurationMs = NOTICE_DISMISS_DELAY_MS,
+  resolveModelLabel
 }: UseDictationOptions = {}) {
   const composer = useComposer();
   const composerView = useSafeComposerView();
@@ -265,6 +373,9 @@ export function useDictation({
   const rpc = useRpc();
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
+  const resolveModelLabelRef = useRef(resolveModelLabel);
+  resolveModelLabelRef.current = resolveModelLabel;
+
   const [state, dispatch] = useReducer(dictationReducer, initialDictationState);
   const phaseRef = useRef(state.phase);
   phaseRef.current = state.phase;
@@ -277,27 +388,81 @@ export function useDictation({
   const [seconds, setSeconds] = useState(0);
   const [autoStopped, setAutoStopped] = useState(false);
 
+  const [preferences, setPreferences] = useState<DictationPreferences>(DEFAULT_DICTATION_PREFERENCES);
+  const [preferenceError, setPreferenceError] = useState<string | null>(null);
+  const preferencesRef = useRef<DictationPreferences>(DEFAULT_DICTATION_PREFERENCES);
+  const prefSaveVersionRef = useRef(0);
+  const pendingPrefUpdatesRef = useRef(0);
+
   const contextRef = useRef<{ projectId?: string; threadId?: string }>({});
   contextRef.current = resolveDictationScope(composerView?.scope, zccContext);
 
-  // Sync saved audio preferences from server once on mount so cold webviews honor saved mic/cues.
+  const syncFromSettingsPayload = useCallback((payload: Record<string, unknown>) => {
+    const synced = writeCachedAudioPreferences(payload);
+    serverPrefsRef.current = synced;
+    // Never overwrite an active dictation session's mid-session preferences snapshot.
+    if (phaseRef.current === 'idle' || phaseRef.current === 'error') {
+      activePrefsRef.current = synced;
+    }
+    const nextPrefs = parseDictationPreferences(payload, preferencesRef.current);
+    preferencesRef.current = nextPrefs;
+    setPreferences(nextPrefs);
+  }, []);
+
+  // Sync saved audio & cleanup preferences from server once on mount so cold webviews honor saved settings.
   useEffect(() => {
     let active = true;
     rpcRef.current
       .call(SETTINGS_GET_METHOD)
       .then((res) => {
         if (!active || !isSettingsPayload(res)) return;
-        const synced = writeCachedAudioPreferences(res);
-        serverPrefsRef.current = synced;
-        // Never overwrite an active dictation session's mid-session preferences snapshot.
-        if (phaseRef.current === 'idle' || phaseRef.current === 'error') {
-          activePrefsRef.current = synced;
-        }
+        syncFromSettingsPayload(res);
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        console.warn(`[DraftStudio] ${SETTINGS_GET_METHOD} failed:`, err);
+      });
     return () => {
       active = false;
     };
+  }, [syncFromSettingsPayload]);
+
+  useSafeRealtime(PREFERENCES_CHANGED_EVENT, (payload) => {
+    if (!isSettingsPayload(payload) || pendingPrefUpdatesRef.current > 0) return;
+    syncFromSettingsPayload(payload);
+  });
+
+  const updatePreferences = useCallback((patch: Record<string, string>) => {
+    const version = ++prefSaveVersionRef.current;
+    pendingPrefUpdatesRef.current++;
+    const previous = preferencesRef.current;
+    const optimistic = parseDictationPreferences(patch, previous);
+    preferencesRef.current = optimistic;
+    setPreferences(optimistic);
+    setPreferenceError(null);
+    return rpcRef.current
+      .call(SETTINGS_UPDATE_METHOD, patch)
+      .then((res) => {
+        if (prefSaveVersionRef.current === version && isSettingsPayload(res)) {
+          const synced = parseDictationPreferences(res, preferencesRef.current);
+          preferencesRef.current = synced;
+          setPreferences(synced);
+        }
+      })
+      .catch((err: unknown) => {
+        console.warn(`[DraftStudio] ${SETTINGS_UPDATE_METHOD} failed:`, err);
+        if (prefSaveVersionRef.current === version) {
+          preferencesRef.current = previous;
+          setPreferences(previous);
+          setPreferenceError('Could not update dictation setting.');
+        }
+      })
+      .finally(() => {
+        pendingPrefUpdatesRef.current = Math.max(0, pendingPrefUpdatesRef.current - 1);
+      });
+  }, []);
+
+  const clearPreferenceError = useCallback(() => {
+    setPreferenceError(null);
   }, []);
 
   useEffect(() => {
@@ -332,6 +497,7 @@ export function useDictation({
 
   const finishDictation = useCallback(async () => {
     const prefs = activePrefsRef.current;
+    const cleanupSnapshot = preferencesRef.current;
     const startedAt = recordingStartedAtRef.current;
     recordingStartedAtRef.current = null;
     const audioDurationMs = startedAt !== null ? Math.max(0, Date.now() - startedAt) : undefined;
@@ -351,7 +517,12 @@ export function useDictation({
       });
       if (!isMounted()) return;
 
-      applyDictationResult(response, composer, dispatch, prefs);
+      applyDictationResult(response, composer, dispatch, prefs, {
+        cleanupEnabled: cleanupSnapshot.cleanupEnabled,
+        llmProvider: cleanupSnapshot.llmProvider,
+        llmModel: cleanupSnapshot.llmModel,
+        resolveModelLabel: (providerId, modelId) => resolveModelLabelRef.current?.(providerId, modelId)
+      });
     } catch (err) {
       if (!isMounted()) return;
       playSoundCue('error', cueOptions(prefs));
@@ -382,6 +553,10 @@ export function useDictation({
     level,
     seconds,
     autoStopped,
+    preferences,
+    preferenceError,
+    updatePreferences,
+    clearPreferenceError,
     onClick,
     cancel,
     clearNotice,

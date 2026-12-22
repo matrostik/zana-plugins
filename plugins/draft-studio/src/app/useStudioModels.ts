@@ -37,7 +37,7 @@ function resolveAutoSyncSelection(
   return null;
 }
 
-function resolveGroupedModelSelection(
+export function resolveGroupedModelSelection(
   rawValue: string,
   providerOptions: ProviderOption[],
   fallbackProviderId: string
@@ -142,6 +142,7 @@ function useAutoCleanupAndSelectionHandlers({
   setSelectedModelId,
   userManuallySelectedModel,
   onManualModelSelect,
+  pendingPreferenceSavesRef,
   onErrorNotice
 }: {
   rpcRef: React.RefObject<RpcClient>;
@@ -153,6 +154,7 @@ function useAutoCleanupAndSelectionHandlers({
   setSelectedModelId: (id: string) => void;
   userManuallySelectedModel: React.RefObject<boolean>;
   onManualModelSelect?: () => void;
+  pendingPreferenceSavesRef?: React.MutableRefObject<number>;
   onErrorNotice: (msg: string) => void;
 }) {
   const [autoCleanupEnabled, setAutoCleanupEnabledState] = useState(true);
@@ -168,13 +170,26 @@ function useAutoCleanupAndSelectionHandlers({
     const requestId = ++cleanupRequestIdRef.current;
     const previous = autoCleanupEnabledRef.current;
     setAutoCleanupEnabled(enabled);
-    const llmProvider = enabled ? (activeProvider?.id ?? 'assistant') : 'none';
-    const llmModel = enabled ? (activeModel?.id ?? 'assistant') : '';
-    rpcRef.current.call(SETTINGS_UPDATE_METHOD, { llmProvider, llmModel }).catch(() => {
-      if (cleanupRequestIdRef.current === requestId) setAutoCleanupEnabled(previous);
-      onErrorNotice('Could not update cleanup setting.');
-    });
-  }, [activeModel?.id, activeProvider?.id, onErrorNotice, rpcRef, setAutoCleanupEnabled]);
+    const patch = enabled
+      ? {
+          cleanupEnabled: 'true',
+          llmProvider: activeProvider?.id ?? 'assistant',
+          llmModel: activeModel?.id ?? 'assistant'
+        }
+      : { cleanupEnabled: 'false' };
+    if (pendingPreferenceSavesRef) pendingPreferenceSavesRef.current++;
+    rpcRef.current
+      .call(SETTINGS_UPDATE_METHOD, patch)
+      .catch(() => {
+        if (cleanupRequestIdRef.current === requestId) setAutoCleanupEnabled(previous);
+        onErrorNotice('Could not update cleanup setting.');
+      })
+      .finally(() => {
+        if (pendingPreferenceSavesRef) {
+          pendingPreferenceSavesRef.current = Math.max(0, pendingPreferenceSavesRef.current - 1);
+        }
+      });
+  }, [activeModel?.id, activeProvider?.id, onErrorNotice, pendingPreferenceSavesRef, rpcRef, setAutoCleanupEnabled]);
 
   const handleGroupedModelChange = useCallback((rawValue: string) => {
     const target = resolveGroupedModelSelection(rawValue, providerOptions, selectedProviderId);
@@ -183,15 +198,32 @@ function useAutoCleanupAndSelectionHandlers({
     onManualModelSelect?.();
     setSelectedProviderId(target.providerId);
     setSelectedModelId(target.selectedModelKey);
-    if (autoCleanupEnabledRef.current) {
-      rpcRef.current.call(SETTINGS_UPDATE_METHOD, {
+    if (pendingPreferenceSavesRef) pendingPreferenceSavesRef.current++;
+    rpcRef.current
+      .call(SETTINGS_UPDATE_METHOD, {
+        cleanupEnabled: String(autoCleanupEnabledRef.current),
         llmProvider: target.providerId,
         llmModel: target.actualModelId
-      }).catch(() => {
+      })
+      .catch(() => {
         onErrorNotice('Could not update refinement model setting.');
+      })
+      .finally(() => {
+        if (pendingPreferenceSavesRef) {
+          pendingPreferenceSavesRef.current = Math.max(0, pendingPreferenceSavesRef.current - 1);
+        }
       });
-    }
-  }, [onErrorNotice, onManualModelSelect, providerOptions, rpcRef, selectedProviderId, setSelectedModelId, setSelectedProviderId, userManuallySelectedModel]);
+  }, [
+    onErrorNotice,
+    onManualModelSelect,
+    pendingPreferenceSavesRef,
+    providerOptions,
+    rpcRef,
+    selectedProviderId,
+    setSelectedModelId,
+    setSelectedProviderId,
+    userManuallySelectedModel
+  ]);
 
   return { autoCleanupEnabled, setAutoCleanupEnabled, handleToggleAutoCleanup, handleGroupedModelChange };
 }
@@ -208,6 +240,7 @@ export interface UseStudioModelsOptions {
   userManuallySelectedModel: React.RefObject<boolean>;
   onManualModelSelect?: () => void;
   savedLlmSettings: { providerId: string; modelId?: string } | null;
+  pendingPreferenceSavesRef?: React.MutableRefObject<number>;
   onModelsRealtimeRefresh: () => void;
   onErrorNotice: (msg: string) => void;
 }
@@ -217,7 +250,7 @@ export function useStudioModels(options: UseStudioModelsOptions) {
     rpc, mountedRef, composerProviderId, composerFamilyId,
     selectedProviderId, setSelectedProviderId, selectedModelId, setSelectedModelId,
     userManuallySelectedModel, onManualModelSelect, savedLlmSettings,
-    onModelsRealtimeRefresh, onErrorNotice
+    pendingPreferenceSavesRef, onModelsRealtimeRefresh, onErrorNotice
   } = options;
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
@@ -248,7 +281,7 @@ export function useStudioModels(options: UseStudioModelsOptions) {
   const handlers = useAutoCleanupAndSelectionHandlers({
     rpcRef, providerOptions, activeProvider, activeModel,
     selectedProviderId, setSelectedProviderId, setSelectedModelId,
-    userManuallySelectedModel, onManualModelSelect, onErrorNotice
+    userManuallySelectedModel, onManualModelSelect, pendingPreferenceSavesRef, onErrorNotice
   });
 
   return {

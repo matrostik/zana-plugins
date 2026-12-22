@@ -12,6 +12,7 @@ import {
   parseDictionary
 } from '../shared/dictionary.ts';
 import { parseAudioPreferences } from '../shared/audioPreferences.ts';
+import { parseCleanupEnabled } from '../shared/cleanupPreferences.ts';
 import { parseHistoryPreferences } from '../shared/historyPreferences.ts';
 import {
   DEFAULT_COMPOSER_MIC_ENABLED,
@@ -29,6 +30,8 @@ export interface DraftStudioSettings {
   sttProvider: SttProviderId;
   /** Empty string means "use the provider default". */
   sttModel: string;
+  /** Whether automatic AI text improvement runs on mic dictations. */
+  cleanupEnabled: boolean;
   llmProvider: LlmProviderId;
   /** Empty string means "use the provider default". */
   llmModel: string;
@@ -181,10 +184,16 @@ export function normalizeSettings(raw: Record<string, unknown>): DraftStudioSett
   const audio = parseAudioPreferences(raw);
   const history = parseHistoryPreferences(raw);
   const visibility = normalizeVisibilitySettings(raw);
+  const llmProvider = normalizeLlmProvider(raw.llmProvider);
+  const cleanupEnabled = parseCleanupEnabled({
+    cleanupEnabled: raw.cleanupEnabled,
+    llmProvider
+  });
   return {
     sttProvider: pickOption(raw.sttProvider, STT_PROVIDER_IDS, 'system'),
     sttModel: asTrimmedString(raw.sttModel, 120),
-    llmProvider: normalizeLlmProvider(raw.llmProvider),
+    cleanupEnabled,
+    llmProvider,
     llmModel: asTrimmedString(raw.llmModel, 120),
     tone: pickOption(raw.tone, TONE_IDS, 'standard'),
     customPrompt: asTrimmedString(raw.customPrompt, CUSTOM_PROMPT_MAX_CHARS),
