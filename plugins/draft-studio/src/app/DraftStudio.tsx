@@ -6,7 +6,9 @@ import {
 } from '../shared/protocol.ts';
 import { readCachedAudioPreferences } from './audioPreferencesStorage.ts';
 import {
+  consumePendingStudioSettings,
   consumePendingStudioTab,
+  subscribeStudioSettingsRequests,
   subscribeStudioTabRequests,
   type StudioTabId
 } from './historyNavigation.ts';
@@ -117,7 +119,7 @@ function resolveInitialTab(subPath?: string): StudioTabId {
 
 function useDraftStudioNavigation(subPath?: string) {
   const [activeTab, setActiveTab] = useState<StudioTabId>(() => resolveInitialTab(subPath));
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() => consumePendingStudioSettings());
   const [pendingLoadEntry, setPendingLoadEntry] = useState<HistoryEntry | null>(null);
 
   useEffect(() => {
@@ -130,6 +132,10 @@ function useDraftStudioNavigation(subPath?: string) {
   useEffect(() => subscribeStudioTabRequests((tab) => {
     setSettingsOpen(false);
     setActiveTab(tab);
+  }), []);
+
+  useEffect(() => subscribeStudioSettingsRequests(() => {
+    setSettingsOpen(true);
   }), []);
 
   return { activeTab, setActiveTab, settingsOpen, setSettingsOpen, pendingLoadEntry, setPendingLoadEntry };
@@ -150,6 +156,7 @@ function useDraftStudioController(props: DraftStudioProps) {
   const draft = useStudioDraftPersistence(props.projectId, activityBusy);
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const customPromptInputRef = useRef<HTMLTextAreaElement>(null);
+  const pendingPreferenceSavesRef = useRef(0);
   const onPasteUnavailable = useCallback(() => {
     draftInputRef.current?.focus();
   }, []);
@@ -170,6 +177,7 @@ function useDraftStudioController(props: DraftStudioProps) {
     setSttKeyConfigured: (v) => syncSettersRef.current.setSttKeyConfigured(v),
     setAvailableSttProviders: (v) => syncSettersRef.current.setAvailableSttProviders(v),
     updateAudioPrefsIfChanged: (p) => syncSettersRef.current.updateAudioPrefsIfChanged(p),
+    pendingPreferenceSavesRef,
     onErrorNotice: (msg) => notices.flashStatusNotice(msg)
   });
 
@@ -185,6 +193,7 @@ function useDraftStudioController(props: DraftStudioProps) {
     userManuallySelectedModel: draft.userManuallySelectedModel,
     onManualModelSelect: draft.markUserManuallySelected,
     savedLlmSettings: sync.savedLlmSettings,
+    pendingPreferenceSavesRef,
     onModelsRealtimeRefresh: sync.refreshStatus,
     onErrorNotice: (msg) => notices.flashStatusNotice(msg)
   });

@@ -1,6 +1,7 @@
 import React from 'react';
 import { TARGET_LANGUAGE_OPTIONS } from '../shared/languages.ts';
 import type { ImproveToneId, PromptStyleId } from '../shared/protocol.ts';
+import { GroupedModelSelect } from './GroupedModelSelect.tsx';
 import {
   IMPROVE_TONES,
   PRESET_IDS,
@@ -12,7 +13,7 @@ import {
   type ProviderOption,
   type SttProviderOption
 } from './studioConstants.ts';
-import { encodeModelValue, formatRecordingDuration } from './studioFormatters.ts';
+import { formatRecordingDuration } from './studioFormatters.ts';
 import { MicGlyph, StopGlyph } from './StudioHeader.tsx';
 
 function getVoiceHint(sttProvider: string, sttKeyConfigured: boolean): string {
@@ -372,42 +373,22 @@ function ModelSelectorSection({
   return (
     <div className="ds-ins-section">
       <label htmlFor="ds-model-select" className="ds-ins-label">Model</label>
-      <div className="ds-model-row" title={lastUsedModel ? `Last refined: ${lastUsedModel}` : undefined}>
-        <select
-          id="ds-model-select"
-          className="ds-select"
-          aria-label="Refinement model"
-          value={selectedGroupedModelValue}
-          onChange={(e) => onModelChange(e.target.value)}
-          disabled={isRefining || !hasAnyModels}
-        >
-          {!hasAnyModels ? (
-            <option value="">No models available</option>
-          ) : (
-            providerOptions
-              .filter((p) => p.models.length > 0)
-              .map((prov) => (
-                <optgroup key={prov.id} label={`${prov.displayName}${prov.isComposerMatch ? ' ★' : ''}`}>
-                  {prov.models.map((m) => (
-                    <option key={encodeModelValue(prov.id, m.key || m.id)} value={encodeModelValue(prov.id, m.key || m.id)}>
-                      {m.label}{m.isComposerMatch ? ' ★' : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              ))
-          )}
-        </select>
-        <button
-          type="button"
-          className="ds-refresh-btn"
-          onClick={onRefreshModels}
-          disabled={isLoadingModels || isRefining}
-          aria-label="Refresh models"
-          title={isLoadingModels ? 'Refreshing models...' : 'Refresh models'}
-        >
-          {isLoadingModels ? '…' : '↻'}
-        </button>
-      </div>
+      <GroupedModelSelect
+        id="ds-model-select"
+        ariaLabel="Refinement model"
+        value={selectedGroupedModelValue}
+        providerOptions={providerOptions}
+        emptyOptionLabel="No models available"
+        disabled={isRefining || !hasAnyModels}
+        isLoading={isLoadingModels}
+        refreshDisabled={isLoadingModels || isRefining}
+        refreshAriaLabel="Refresh models"
+        refreshTitleLoading="Refreshing models..."
+        refreshTitleIdle="Refresh models"
+        rowTitle={lastUsedModel ? `Last refined: ${lastUsedModel}` : undefined}
+        onChange={onModelChange}
+        onRefresh={onRefreshModels}
+      />
       <label className="ds-autoclean-toggle">
         <input
           type="checkbox"

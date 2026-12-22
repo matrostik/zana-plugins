@@ -7,6 +7,7 @@ The defaults use Zana's host services and require no external API key. On-device
 ## Features
 
 - **Voice Dictation Everywhere**: Record from thread composers (when enabled) or the Draft Studio canvas with live audio metering, selectable microphone input, optional sound cues, and a personal spelling dictionary.
+- **Composer Dictation Split Pill & Quick Popover**: One-click mic dictation paired with an inline mode indicator (`✨ <model>` when AI text improvement is enabled, or `Raw` for dictation-only). Click the indicator to open a compact popover directly above the composer to toggle **Improve dictated text** on/off, switch cleanup models or tones, view the active speech provider, or jump straight to **Draft Studio → Settings**. Disabling improvement preserves your chosen model so re-enabling restores it immediately.
 - **On-Device Local Whisper**: Install a pinned `whisper.cpp` server runtime and download verified multilingual Whisper models directly from **Draft Studio → Settings** for offline transcription.
 - **AI Writing & Transformation Workbench**:
   - **Improve writing**: Choose **Standard** cleanup, strict **Grammar only** copy-editing (fixes grammar, spelling, and punctuation without rephrasing or changing tone), or **Casual**, **Conversational**, **Professional**, and **Technical** tones.
@@ -24,7 +25,7 @@ Draft Studio integrates into three host surfaces, configurable from **Plugin Set
 
 - **Project-Level Draft Studio** (`projectTab`): A per-project **Draft Studio** tab with isolated per-project drafts, pop-out window support (`detachedPlaceholder`), and new-thread compose fallback when no thread composer is active.
 - **Global Draft Studio** (`navPanel` & Command Palette): Accessible from the sidebar or via `Draft Studio: Open Canvas`, `Draft Studio: Open History`, and `Draft Studio: Open in This Project`.
-- **Composer Mic Pill** (`composer.customize`): Optional dictation button in thread composers, toggled via **Composer mic button** (`composerMicEnabled`).
+- **Composer Mic Pill** (`composer.customize`): Split dictation capsule in thread composers (mic trigger + AI text-improvement indicator/popover), toggled via **Composer mic button** (`composerMicEnabled`).
 
 ## Settings
 
@@ -36,8 +37,9 @@ Configure in Zana's **Draft Studio** plugin settings and inside **Draft Studio �
 | Composer mic button | `true` | Shows or hides the voice dictation mic button inside chat composers |
 | Speech-to-text provider | `system` | `system` uses Zana host voice transcription. `local-whisper` requires an installed runtime and model. `openai` and `google-gemini` require an API key. |
 | Speech-to-text model | empty | OpenAI / Gemini only. System transcription always uses the host-configured model. |
-| Cleanup (LLM) provider | `assistant` | `assistant` (Zana assistant inference, no key), `none`, or `openai` / `anthropic` / `google` (require an API key) |
-| Cleanup model | empty | OpenAI / Anthropic / Google / discovered Zana host model |
+| Improve dictated text (`cleanupEnabled`) | `true` | Automatically improves dictated transcripts with AI. Turn off to insert raw transcripts while remembering your selected cleanup model. |
+| Cleanup (LLM) provider | `assistant` | `assistant` (Zana assistant inference, no key), discovered host provider, or `openai` / `anthropic` / `google` (require an API key). Legacy `none` is treated as disabled. |
+| Cleanup model | `assistant` | Grouped model picker in Composer popover, Draft Studio inspector, and **Draft Studio → Settings** (Zana assistant, discovered host models, or direct-API models) |
 | Tone | `standard` | `standard`, `grammar`, `casual`, `conversational`, `formal` (Professional), `technical`, `custom` |
 | Custom instructions | empty | Used when Tone is `custom` |
 | Personal dictionary | empty | Names, acronyms, and jargon; one per line or comma-separated |
@@ -55,9 +57,10 @@ Configure in Zana's **Draft Studio** plugin settings and inside **Draft Studio �
 - Recording captures browser microphone audio capped at roughly two minutes (10 MB decoded). Draft Studio stops and transcribes the captured audio when the limit is reached.
 - Speech-to-text routes to Zana's host transcription endpoint (`/api/v1/system/voice-transcription`), a managed Local Whisper server (`whisper.cpp`), or direct OpenAI / Google Gemini APIs.
 - Refinement and cleanup use Zana's built-in assistant inference (`zcc.sdk.assistant.complete`), dynamically discovered Zana host models, or a direct API provider.
+- Processing and completion notices reflect the active dictation mode (`Transcribing & improving…` / `Improved with <model>.` when improvement is ON vs `Transcribing…` / `Added raw transcript.` when OFF).
 - If automatic cleanup fails during dictation, the raw transcript is returned along with a notice explaining the failure.
 - Silence or non-speech audio shows `"No speech detected."` and inserts nothing.
-- Visibility setting changes broadcast immediately via `zcc.realtime` (`draftStudio:settingsChanged`) and update active surfaces live.
+- Visibility setting changes (`draftStudio:settingsChanged`) and dictation/cleanup preference updates (`draftStudio:preferencesChanged`) broadcast immediately via `zcc.realtime` so Composer pills, Draft Studio, and Settings stay in sync live.
 
 ## Activity History
 

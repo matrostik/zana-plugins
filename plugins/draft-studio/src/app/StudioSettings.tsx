@@ -8,6 +8,7 @@ import {
   parseAudioPreferences,
   type AudioPreferences
 } from '../shared/audioPreferences.ts';
+import { DEFAULT_CLEANUP_ENABLED, isCleanupActive } from '../shared/cleanupPreferences.ts';
 import {
   DICTIONARY_MAX_TERMS,
   addDictionaryTerms,
@@ -26,7 +27,7 @@ import {
 import { INPUT_LANGUAGE_OPTIONS } from '../shared/languages.ts';
 import {
   HISTORY_CLEAR_METHOD,
-  MODELS_UPDATED_EVENT,
+  PREFERENCES_CHANGED_EVENT,
   SETTINGS_CHANGED_EVENT,
   SETTINGS_GET_METHOD,
   SETTINGS_UPDATE_METHOD,
@@ -38,10 +39,15 @@ import {
 } from '../shared/protocol.ts';
 import type { AudioInputDevice } from './audioDevices.ts';
 import { writeCachedAudioPreferences } from './audioPreferencesStorage.ts';
+import { GroupedModelSelect } from './GroupedModelSelect.tsx';
 import { ensureStylesInjected } from './injectStyles.ts';
-import { useSafeRealtime } from './safeSdk.ts';
+import { resolveSelectedModelOption, type ResolvedModelSelection } from './providerOptions.ts';
+import { useSafeComposerView, useSafeRealtime } from './safeSdk.ts';
 import { playSoundCue } from './soundCues.ts';
+import { CLEANUP_TONE_LABELS, type ProviderOption } from './studioConstants.ts';
 import { useAudioDevices, type AudioDevicesState } from './useAudioDevices.ts';
+import { useModelCatalog } from './useModelCatalog.ts';
+import { resolveGroupedModelSelection } from './useStudioModels.ts';
 
 type Settings = Record<string, string>;
 type Rpc = { call(method: string, input?: unknown): Promise<unknown> };
@@ -79,16 +85,18 @@ const sections: Record<string, Field[]> = {
   'Connections': []
 };
 
-const defaults: Settings = { sttProvider: 'system', inputLanguage: 'auto', tone: 'standard' };
+const defaults: Settings = {
+  sttProvider: 'system',
+  inputLanguage: 'auto',
+  cleanupEnabled: String(DEFAULT_CLEANUP_ENABLED),
+  llmProvider: 'assistant',
+  llmModel: 'assistant',
+  tone: 'standard'
+};
+
 const names: Record<string, string> = {
   ...Object.fromEntries(INPUT_LANGUAGE_OPTIONS.map((lang) => [lang.code, lang.label])),
-  standard: 'Standard (Fix & clarify)',
-  grammar: 'Grammar only',
-  casual: 'Casual',
-  conversational: 'Conversational',
-  formal: 'Professional',
-  technical: 'Technical',
-  custom: 'Custom',
+  ...CLEANUP_TONE_LABELS,
   system: 'Zana voice',
   none: 'Off',
   assistant: 'Zana assistant',
@@ -98,6 +106,16 @@ const names: Record<string, string> = {
   'google-gemini': 'Google Gemini',
   'local-whisper': 'Local Whisper (on this device)'
 };
+
+function toSettingsRecord(raw: unknown): Settings {
+  if (!raw || typeof raw !== 'object') return {};
+  const result: Settings = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value === 'string') result[key] = value;
+    else if (typeof value === 'boolean' || typeof value === 'number') result[key] = String(value);
+  }
+  return result;
+}
 
 function describeMicrophoneStatus(
   audio: AudioDevicesState,
@@ -578,12 +596,14 @@ function SettingField({
   values,
   availableSttProviders,
   resetSignal,
+  disabled = false,
   onSave
 }: {
   field: Field;
   values: Settings;
   availableSttProviders: readonly string[];
   resetSignal: number;
+  disabled?: boolean;
   onSave: (patch: Settings) => void;
 }) {
   if (field.key === 'dictionary') {
@@ -598,19 +618,181 @@ function SettingField({
         <label htmlFor={inputId} className="ds-settings-row-label">{field.label}</label>
         {field.help && <small className="ds-settings-row-help">{field.help}</small>}
       </div>
-      <div className="ds-settings-row-control">
+      <div className={`ds-settings-row-control ${disabled ? 'disabled' : ''}`}>
         {optionValues ? (
-          <select id={inputId} className="ds-select" value={isUnconfiguredSelection ? '' : currentValue} onChange={(e) => onSave({ [field.key]: e.target.value })}>
+          <select id={inputId} className="ds-select" value={isUnconfiguredSelection ? '' : currentValue} disabled={disabled} onChange={(e) => onSave({ [field.key]: e.target.value })}>
             {isUnconfiguredSelection && <option value="" disabled hidden>{`${names[currentValue] ?? currentValue} (Not configured)`}</option>}
             {optionValues.map((opt) => <option key={opt} value={opt}>{names[opt] ?? opt}</option>)}
           </select>
         ) : field.multiline ? (
-          <textarea id={inputId} className="ds-custom-prompt-input" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} />
+          <textarea id={inputId} className="ds-custom-prompt-input" value={values[field.key] ?? ''} disabled={disabled} onChange={(e) => onSave({ [field.key]: e.target.value })} />
         ) : (
-          <input id={inputId} type={field.secret ? 'password' : 'text'} className="ds-select" value={values[field.key] ?? ''} onChange={(e) => onSave({ [field.key]: e.target.value })} placeholder={field.secret ? 'Enter API key…' : undefined} />
+          <input id={inputId} type={field.secret ? 'password' : 'text'} className="ds-select" value={values[field.key] ?? ''} disabled={disabled} onChange={(e) => onSave({ [field.key]: e.target.value })} placeholder={field.secret ? 'Enter API key…' : undefined} />
         )}
       </div>
     </div>
+  );
+}
+
+function CleanupToggleRow({
+  cleanupEnabled,
+  onToggle
+}: {
+  cleanupEnabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="ds-settings-row">
+      <div className="ds-settings-row-info">
+        <span id="ds-cleanup-enabled-label" className="ds-settings-row-label">Improve dictated text</span>
+        <small className="ds-settings-row-help">
+          Automatically clean up grammar and clarity after voice dictation. Turn off to insert raw transcripts directly.
+        </small>
+      </div>
+      <div className="ds-settings-row-control end">
+        <button
+          type="button"
+          className="ds-switch"
+          role="switch"
+          aria-checked={cleanupEnabled}
+          aria-labelledby="ds-cleanup-enabled-label"
+          onClick={onToggle}
+        />
+      </div>
+    </div>
+  );
+}
+
+function CleanupModelSettingRow({
+  cleanupEnabled,
+  providerOptions,
+  selectedModel,
+  isLoadingModels,
+  modelsError,
+  onSelectModel,
+  onRefreshModels
+}: {
+  cleanupEnabled: boolean;
+  providerOptions: ProviderOption[];
+  selectedModel: ResolvedModelSelection;
+  isLoadingModels: boolean;
+  modelsError: string | null;
+  onSelectModel: (rawValue: string) => void;
+  onRefreshModels: () => void;
+}) {
+  const customOption = selectedModel.isCustomOption
+    ? { value: selectedModel.encodedValue, label: `${selectedModel.providerDisplayName} · ${selectedModel.modelLabel}` }
+    : null;
+
+  return (
+    <div className="ds-settings-row">
+      <div className="ds-settings-row-info">
+        <label htmlFor="ds-setting-llmModel" className="ds-settings-row-label">Cleanup model</label>
+        <small className="ds-settings-row-help">
+          Model used to polish Composer dictations. Your choice is remembered even when improvement is turned off.
+        </small>
+        {modelsError ? (
+          <small role="alert" className="ds-settings-inline-error">{modelsError}</small>
+        ) : null}
+      </div>
+      <div className={`ds-settings-row-control ${cleanupEnabled ? '' : 'disabled'}`}>
+        <GroupedModelSelect
+          id="ds-setting-llmModel"
+          ariaLabel="Cleanup model"
+          value={selectedModel.encodedValue}
+          providerOptions={providerOptions}
+          customOption={customOption}
+          disabled={!cleanupEnabled}
+          isLoading={isLoadingModels}
+          refreshDisabled={!cleanupEnabled || isLoadingModels}
+          refreshAriaLabel="Refresh cleanup models"
+          onChange={onSelectModel}
+          onRefresh={onRefreshModels}
+        />
+      </div>
+    </div>
+  );
+}
+
+function DraftStudioCleanupSection({
+  values,
+  providerOptions,
+  isLoadingModels,
+  modelsError,
+  availableSttProviders,
+  resetSignal,
+  onRefreshModels,
+  onSave
+}: {
+  values: Settings;
+  providerOptions: ProviderOption[];
+  isLoadingModels: boolean;
+  modelsError: string | null;
+  availableSttProviders: readonly string[];
+  resetSignal: number;
+  onRefreshModels: () => void;
+  onSave: (patch: Settings) => void;
+}) {
+  const cleanupEnabled = isCleanupActive(values);
+  const selectedModel = useMemo(
+    () => resolveSelectedModelOption(providerOptions, values.llmProvider, values.llmModel),
+    [providerOptions, values.llmModel, values.llmProvider]
+  );
+  const fields = sections['Draft Studio'] ?? [];
+
+  const handleToggleCleanup = () => {
+    const patch: Settings = cleanupEnabled
+      ? { cleanupEnabled: 'false' }
+      : { cleanupEnabled: 'true', llmProvider: selectedModel.providerId, llmModel: selectedModel.modelId };
+    onSave(patch);
+  };
+
+  const handleModelChange = (rawValue: string) => {
+    const target = resolveGroupedModelSelection(rawValue, providerOptions, selectedModel.providerId);
+    if (!target.selectedModelKey) return;
+    onSave({ llmProvider: target.providerId, llmModel: target.actualModelId });
+  };
+
+  const handleReset = () => {
+    onSave({
+      cleanupEnabled: String(DEFAULT_CLEANUP_ENABLED),
+      llmProvider: defaults.llmProvider!,
+      llmModel: defaults.llmModel!,
+      tone: defaults.tone!,
+      customPrompt: ''
+    });
+  };
+
+  return (
+    <section id="ds-sec-studio" className="ds-settings-section" aria-labelledby="ds-studio-title">
+      <div className="ds-settings-section-head">
+        <h2 id="ds-studio-title" className="ds-settings-section-title">Draft Studio</h2>
+        <button type="button" className="ds-btn ds-btn-ghost" onClick={handleReset}>Reset</button>
+      </div>
+      <CleanupToggleRow cleanupEnabled={cleanupEnabled} onToggle={handleToggleCleanup} />
+      <CleanupModelSettingRow
+        cleanupEnabled={cleanupEnabled}
+        providerOptions={providerOptions}
+        selectedModel={selectedModel}
+        isLoadingModels={isLoadingModels}
+        modelsError={modelsError}
+        onSelectModel={handleModelChange}
+        onRefreshModels={onRefreshModels}
+      />
+      {fields
+        .filter((f) => !(f.key === 'customPrompt' && values.tone !== 'custom'))
+        .map((field) => (
+          <SettingField
+            key={field.key}
+            field={field}
+            values={values}
+            availableSttProviders={availableSttProviders}
+            resetSignal={resetSignal}
+            disabled={!cleanupEnabled}
+            onSave={onSave}
+          />
+        ))}
+    </section>
   );
 }
 
@@ -695,12 +877,14 @@ export function SettingsCategorySection({
 }
 
 function useStudioSettingsState(rpc: Rpc) {
+  const composerView = useSafeComposerView();
   const [values, setValues] = useState<Settings>({});
   const [availableSttProviders, setAvailableSttProviders] = useState<string[]>(['system']);
   const [status, setStatus] = useState('Loading…');
   const [failedPatch, setFailedPatch] = useState<Settings | null>(null);
   const [resetSignal, setResetSignal] = useState(0);
   const saveVersion = useRef(0);
+  const inFlightSaves = useRef(0);
   const latestValues = useRef<Settings>({});
   const mountedRef = useRef(true);
   const rpcRef = useRef(rpc);
@@ -712,15 +896,29 @@ function useStudioSettingsState(rpc: Rpc) {
     }).catch(() => undefined);
   }, []);
 
+  const catalog = useModelCatalog({
+    rpc,
+    composerProviderId: composerView?.providerId,
+    composerFamilyId: composerView?.familyId,
+    lazy: false,
+    onRealtimeUpdate: refreshStatus
+  });
+
   useSafeRealtime(SETTINGS_CHANGED_EVENT, refreshStatus);
-  useSafeRealtime(MODELS_UPDATED_EVENT, refreshStatus);
+  useSafeRealtime(PREFERENCES_CHANGED_EVENT, (payload) => {
+    if (!mountedRef.current || inFlightSaves.current > 0 || !payload || typeof payload !== 'object') return;
+    const synced = toSettingsRecord(payload);
+    latestValues.current = { ...latestValues.current, ...synced };
+    setValues(latestValues.current);
+    writeCachedAudioPreferences(latestValues.current);
+  });
 
   useEffect(() => {
     mountedRef.current = true;
     let active = true;
     rpcRef.current.call(SETTINGS_GET_METHOD).then((v) => {
       if (!active) return;
-      const loaded = (v || {}) as Settings;
+      const loaded = toSettingsRecord(v);
       latestValues.current = loaded;
       setValues(loaded);
       writeCachedAudioPreferences(loaded);
@@ -732,17 +930,35 @@ function useStudioSettingsState(rpc: Rpc) {
 
   const save = useCallback((patch: Settings) => {
     const version = ++saveVersion.current;
+    inFlightSaves.current++;
     const pending = (latestValues.current = { ...latestValues.current, ...patch });
     setValues(pending);
     writeCachedAudioPreferences(pending);
     setStatus('Saving…');
     rpcRef.current.call(SETTINGS_UPDATE_METHOD, pending).then(() => {
       if (version === saveVersion.current) { setFailedPatch(null); setStatus('Saved'); }
-    }).catch(() => { if (version === saveVersion.current) { setFailedPatch(pending); setStatus('Could not save settings.'); } });
+    }).catch(() => {
+      if (version === saveVersion.current) { setFailedPatch(pending); setStatus('Could not save settings.'); }
+    }).finally(() => {
+      inFlightSaves.current = Math.max(0, inFlightSaves.current - 1);
+    });
   }, []);
 
   const triggerVoiceReset = useCallback(() => setResetSignal((n) => n + 1), []);
-  return { values, availableSttProviders, status, failedPatch, resetSignal, refreshStatus, save, triggerVoiceReset };
+  return {
+    values,
+    availableSttProviders,
+    providerOptions: catalog.providerOptions,
+    isLoadingModels: catalog.isLoadingModels,
+    modelsError: catalog.modelsError,
+    status,
+    failedPatch,
+    resetSignal,
+    refreshStatus,
+    refreshModels: () => catalog.loadModels(true),
+    save,
+    triggerVoiceReset
+  };
 }
 
 export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: () => void; pluginId?: string }) {
@@ -791,10 +1007,19 @@ export function StudioSettings({ rpc, onBack, pluginId }: { rpc: Rpc; onBack: ()
           <div className="ds-settings-content">
             <SettingsCategorySection category="Voice & transcription" id="ds-sec-voice" titleId="ds-voice-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
             <div id="ds-sec-whisper" className="ds-settings-section">
-              <LocalWhisperSettings rpc={rpc} sttProvider={state.values.sttProvider ?? defaults.sttProvider} llmProvider={state.values.llmProvider} onApplyPreset={state.save} onReadyChange={state.refreshStatus} />
+              <LocalWhisperSettings rpc={rpc} sttProvider={state.values.sttProvider ?? defaults.sttProvider} llmProvider={state.values.llmProvider} cleanupEnabled={state.values.cleanupEnabled} onApplyPreset={state.save} onReadyChange={state.refreshStatus} />
             </div>
             <AudioFeedbackSection values={state.values} onSave={state.save} />
-            <SettingsCategorySection category="Draft Studio" id="ds-sec-studio" titleId="ds-studio-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
+            <DraftStudioCleanupSection
+              values={state.values}
+              providerOptions={state.providerOptions}
+              isLoadingModels={state.isLoadingModels}
+              modelsError={state.modelsError}
+              availableSttProviders={state.availableSttProviders}
+              resetSignal={state.resetSignal}
+              onRefreshModels={state.refreshModels}
+              onSave={state.save}
+            />
             <HistoryPrivacySection rpc={rpc} values={state.values} onSave={state.save} />
             <SettingsCategorySection category="Connections" id="ds-sec-connections" titleId="ds-connections-title" values={state.values} availableSttProviders={state.availableSttProviders} resetSignal={state.resetSignal} onSave={state.save} onResetVoice={state.triggerVoiceReset} />
             {pluginId ? (

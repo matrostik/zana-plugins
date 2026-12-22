@@ -1090,19 +1090,20 @@ describe('DraftStudio Component', () => {
     expect(cleanupToggle.checked).toBe(true);
     await screen.findByRole('option', { name: 'Gemini 2.5 Pro' });
 
-    // Toggle off
+    // Toggle off preserves the chosen model and disables cleanup
     fireEvent.click(cleanupToggle);
     expect(cleanupToggle.checked).toBe(false);
     expect(fakes.call).toHaveBeenCalledWith('draftStudio.settings.update', {
-      llmProvider: 'none',
-      llmModel: ''
+      cleanupEnabled: 'false'
     });
 
-    // Toggle back on
+    // Toggle back on re-enables cleanup with the remembered model
     fireEvent.click(cleanupToggle);
     expect(cleanupToggle.checked).toBe(true);
     expect(fakes.call).toHaveBeenCalledWith('draftStudio.settings.update', expect.objectContaining({
-      llmProvider: expect.any(String)
+      cleanupEnabled: 'true',
+      llmProvider: expect.any(String),
+      llmModel: expect.any(String)
     }));
 
     // Changing model while auto-cleanup is enabled updates settings

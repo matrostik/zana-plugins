@@ -18,6 +18,8 @@ export const HISTORY_PROJECTS_METHOD = 'draftStudio.history.projects';
 
 /** Realtime channel published when host-owned plugin settings change. */
 export const SETTINGS_CHANGED_EVENT = 'draftStudio:settingsChanged';
+/** Realtime channel published when Draft Studio preferences (cleanup, model, tone, STT, audio) change. */
+export const PREFERENCES_CHANGED_EVENT = 'draftStudio:preferencesChanged';
 /** Realtime channel published when background provider model discovery updates the catalog. */
 export const MODELS_UPDATED_EVENT = 'draftStudio:modelsUpdated';
 /** Realtime channel published when activity history or its recording settings change. */
@@ -191,6 +193,8 @@ export type TranscribeResponse = TranscribeSuccess | TranscribeNoSpeech | Transc
 export interface StatusResponse {
   sttProvider: SttProviderId;
   sttKeyConfigured: boolean;
+  /** Whether automatic AI text improvement is enabled for mic dictations. */
+  cleanupEnabled?: boolean;
   llmProvider: LlmProviderId;
   llmKeyConfigured: boolean;
   /**

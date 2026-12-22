@@ -33,7 +33,10 @@ function makeState(overrides: Partial<LocalWhisperStateView> = {}): LocalWhisper
   };
 }
 
-function setup(state: LocalWhisperStateView, props: { sttProvider?: string; llmProvider?: string } = {}) {
+function setup(
+  state: LocalWhisperStateView,
+  props: { sttProvider?: string; llmProvider?: string; cleanupEnabled?: boolean | string } = {}
+) {
   const call = vi.fn(async (_method: string, _input?: unknown) => ({ ok: true, state }));
   const onApplyPreset = vi.fn();
   render(<LocalWhisperSettings rpc={{ call }} onApplyPreset={onApplyPreset} {...props} />);
@@ -73,6 +76,8 @@ describe('describeRuntime', () => {
 describe('describePrivacy', () => {
   it('is fully offline only with Local Whisper and cleanup off', () => {
     expect(describePrivacy('local-whisper', 'none').offline).toBe(true);
+    expect(describePrivacy('local-whisper', 'assistant', 'false').offline).toBe(true);
+    expect(describePrivacy('local-whisper', 'assistant', false).offline).toBe(true);
     expect(describePrivacy('local-whisper', 'assistant')).toMatchObject({ offline: false, text: expect.stringContaining('Audio stays on this device') });
     expect(describePrivacy('system', 'none')).toMatchObject({ offline: false, text: expect.stringContaining('leaves this device') });
     expect(describePrivacy(undefined, undefined).offline).toBe(false);
@@ -183,13 +188,13 @@ describe('LocalWhisperSettings', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Not enough disk space.');
   });
 
-  it('applies the offline preset, and hides it once offline', async () => {
+  it('applies the offline preset without clearing the saved cleanup model, and hides it once offline', async () => {
     const { onApplyPreset } = setup(makeState(), { sttProvider: 'system', llmProvider: 'assistant' });
     expect(await screen.findByText('Not fully offline')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Use offline preset' }));
-    expect(onApplyPreset).toHaveBeenCalledWith({ sttProvider: 'local-whisper', llmProvider: 'none' });
+    expect(onApplyPreset).toHaveBeenCalledWith({ sttProvider: 'local-whisper', cleanupEnabled: 'false' });
     cleanup();
-    setup(makeState(), { sttProvider: 'local-whisper', llmProvider: 'none' });
+    setup(makeState(), { sttProvider: 'local-whisper', llmProvider: 'assistant', cleanupEnabled: 'false' });
     expect(await screen.findByText('Fully offline')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Use offline preset' })).toBeNull();
   });

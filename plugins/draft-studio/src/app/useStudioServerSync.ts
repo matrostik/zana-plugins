@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioPreferences } from '../shared/audioPreferences.ts';
+import { isCleanupActive, resolveRememberedLlmProvider } from '../shared/cleanupPreferences.ts';
 import {
+  PREFERENCES_CHANGED_EVENT,
   SETTINGS_GET_METHOD,
   STATUS_METHOD,
   resolveAvailableSttProviders,
   type StatusResponse
 } from '../shared/protocol.ts';
 import { writeCachedAudioPreferences } from './audioPreferencesStorage.ts';
+import { useSafeRealtime } from './safeSdk.ts';
 
 type RpcClient = { call<T = unknown>(method: string, input?: unknown): Promise<T> };
 
@@ -17,6 +20,7 @@ interface ServerSyncCallbacks {
   setSttKeyConfigured: (v: boolean) => void;
   setAvailableSttProviders: (v: string[]) => void;
   updateAudioPrefsIfChanged: (prefs: AudioPreferences) => void;
+  pendingPreferenceSavesRef?: React.RefObject<number>;
   onErrorNotice?: (message: string) => void;
 }
 
@@ -30,9 +34,12 @@ function applySettingsPayload(
   const s = (res || {}) as Record<string, unknown>;
   if (typeof s.sttProvider === 'string' && s.sttProvider) callbacks.setSttProvider(s.sttProvider);
   if (typeof s.sttModel === 'string') callbacks.setSttModel(s.sttModel);
+  if ('cleanupEnabled' in s || 'llmProvider' in s) {
+    callbacks.setAutoCleanupEnabled(isCleanupActive(s));
+  }
   if (typeof s.llmProvider === 'string' && s.llmProvider && s.llmProvider !== 'none') {
     setSavedLlmSettings({
-      providerId: s.llmProvider,
+      providerId: resolveRememberedLlmProvider(s.llmProvider),
       modelId: typeof s.llmModel === 'string' && s.llmModel ? s.llmModel : undefined
     });
   } else if (s.llmProvider === 'none') {
@@ -55,7 +62,9 @@ export function useStudioServerSync(callbacks: { rpc: RpcClient } & ServerSyncCa
 
   const applyStatus = useCallback((status: StatusResponse | null | undefined) => {
     if (!status) return;
-    if (status.llmProvider) cbRef.current.setAutoCleanupEnabled(status.llmProvider !== 'none');
+    if (typeof status.cleanupEnabled === 'boolean' || status.llmProvider) {
+      cbRef.current.setAutoCleanupEnabled(isCleanupActive(status));
+    }
     if (status.sttProvider) cbRef.current.setSttProvider(status.sttProvider);
     if (typeof status.sttKeyConfigured === 'boolean') cbRef.current.setSttKeyConfigured(status.sttKeyConfigured);
     cbRef.current.setAvailableSttProviders(resolveAvailableSttProviders(status));
@@ -85,6 +94,12 @@ export function useStudioServerSync(callbacks: { rpc: RpcClient } & ServerSyncCa
       cbRef.current.onErrorNotice?.('Could not load Draft Studio settings.');
     });
   }, []);
+
+  useSafeRealtime(PREFERENCES_CHANGED_EVENT, (payload) => {
+    if (!mountedRef.current || !payload || typeof payload !== 'object') return;
+    if ((cbRef.current.pendingPreferenceSavesRef?.current ?? 0) > 0) return;
+    applySettingsPayload(payload, cbRef.current, setSavedLlmSettings);
+  });
 
   useEffect(() => {
     mountedRef.current = true;
