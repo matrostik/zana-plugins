@@ -4,8 +4,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   defaultCommandRunner,
+  isSalesforceAuthError,
+  parseAliasListResult,
   probeSfCli,
   SalesforceApiError,
+  SalesforceAuthError,
   SfSessionTransport,
   type CommandRunner,
   type FetchLike
@@ -689,5 +692,158 @@ describe('SfSessionTransport', () => {
     ).rejects.toThrow(/Rate limited|429/);
     expect(fetchAttempt).toBe(2);
     expect(sleepCalls).toEqual([400]);
+  });
+
+  describe('credential failures', () => {
+    function displayOk(): { exitCode: number; stdout: string; stderr: string } {
+      return {
+        exitCode: 0,
+        stderr: '',
+        stdout: JSON.stringify({ result: { instanceUrl: 'https://acme.my.salesforce.com', accessToken: 'tok' } })
+      };
+    }
+
+    it('throws SalesforceAuthError pointing to "Refresh credentials" when a refreshed token is still rejected', async () => {
+      const runner: CommandRunner = vi.fn(async (_cmd, args) =>
+        args[0] === 'org' && args[1] === 'display' ? displayOk() : { exitCode: 1, stdout: '', stderr: 'unexpected' }
+      );
+      const fetchImpl: FetchLike = vi.fn(async () => ({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        text: async () => '[{"errorCode":"INVALID_SESSION_ID"}]'
+      }));
+      const transport = new SfSessionTransport({ runner, fetchImpl });
+
+      const err = await transport.request('d360-uat', { method: 'GET', path: '/services/data' }).catch((e) => e);
+      expect(isSalesforceAuthError(err)).toBe(true);
+      expect((err as SalesforceAuthError).orgKey).toBe('d360-uat');
+      expect((err as Error).message).toMatch(/Salesforce session for "d360-uat" has expired.*Refresh credentials/);
+      // Initial token + exactly one forced refresh.
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    });
+
+    it('classifies sf CLI REST fallback auth failures (expired refresh token) as SalesforceAuthError', async () => {
+      const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+        if (args[0] === 'org' && args[1] === 'display') {
+          return { exitCode: 1, stdout: '', stderr: 'Error authenticating with the refresh token due to: expired access/refresh token' };
+        }
+        if (args[0] === 'api') {
+          return {
+            exitCode: 1,
+            stdout: JSON.stringify({ name: 'RefreshTokenAuthError', message: 'Error authenticating with the refresh token' }),
+            stderr: ''
+          };
+        }
+        return { exitCode: 1, stdout: '', stderr: 'unexpected' };
+      });
+      const transport = new SfSessionTransport({ runner, fetchImpl: vi.fn() as unknown as FetchLike });
+
+      await expect(transport.request('d360-uat', { method: 'GET', path: '/services/data' })).rejects.toBeInstanceOf(
+        SalesforceAuthError
+      );
+    });
+
+    it('keeps non-auth CLI REST failures as plain SalesforceApiError', async () => {
+      const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+        if (args[0] === 'org' && args[1] === 'display') return { exitCode: 1, stdout: '', stderr: 'boom' };
+        return { exitCode: 1, stdout: JSON.stringify({ status: 403, message: 'Insufficient privileges' }), stderr: '' };
+      });
+      const transport = new SfSessionTransport({ runner, fetchImpl: vi.fn() as unknown as FetchLike });
+
+      const err = await transport.request('d360-uat', { method: 'GET', path: '/services/data' }).catch((e) => e);
+      expect(err).toBeInstanceOf(SalesforceApiError);
+      expect(isSalesforceAuthError(err)).toBe(false);
+    });
+
+    it('loginOrgWeb reports the authenticated identity and omits --alias when none is given', async () => {
+      const calls: string[][] = [];
+      const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+        calls.push([...args]);
+        if (args[0] === 'org' && args[1] === 'login') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify({ result: { username: 'dev@uat.example.com', orgId: '00D000000000001AAA' } })
+          };
+        }
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ result: { nonScratchOrgs: [] } }) };
+      });
+      const transport = new SfSessionTransport({ runner });
+
+      const res = await transport.loginOrgWeb({ instanceUrl: 'https://acme--uat.sandbox.my.salesforce.com' });
+      expect(res.identity).toEqual({ username: 'dev@uat.example.com', orgId: '00D000000000001AAA' });
+      expect(calls[0]).toEqual([
+        'org',
+        'login',
+        'web',
+        '--json',
+        '--instance-url',
+        'https://acme--uat.sandbox.my.salesforce.com'
+      ]);
+    });
+
+    it('setOrgAlias repoints an alias with sf alias set', async () => {
+      const calls: string[][] = [];
+      const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+        calls.push([...args]);
+        return { exitCode: 0, stderr: '', stdout: JSON.stringify({ status: 0, result: [] }) };
+      });
+      const transport = new SfSessionTransport({ runner });
+
+      await transport.setOrgAlias({ alias: 'd360-uat', username: 'other@uat.example.com' });
+      expect(calls).toEqual([['alias', 'set', 'd360-uat=other@uat.example.com', '--json']]);
+    });
+
+    it('setOrgAlias rejects unsafe values and surfaces CLI failures', async () => {
+      const runner: CommandRunner = vi.fn(async () => ({
+        exitCode: 1,
+        stderr: '',
+        stdout: JSON.stringify({ status: 1, message: 'Alias set failed' })
+      }));
+      const transport = new SfSessionTransport({ runner });
+
+      await expect(transport.setOrgAlias({ alias: 'a=b', username: 'u@x.com' })).rejects.toThrow(/alias/i);
+      await expect(transport.setOrgAlias({ alias: 'uat', username: '--target-org' })).rejects.toThrow(/username/);
+      await expect(transport.setOrgAlias({ alias: 'uat', username: 'u@x.com other=1' })).rejects.toThrow(/username/);
+      expect(runner).not.toHaveBeenCalled();
+      await expect(transport.setOrgAlias({ alias: 'uat', username: 'u@x.com' })).rejects.toThrow(/Alias set failed/);
+    });
+
+    it('parseAliasListResult accepts both alias and key shapes and skips junk', () => {
+      expect(
+        parseAliasListResult({
+          result: [
+            { alias: 'uat', value: 'dev@uat.example.com' },
+            { key: ' old-uat ', value: 'dev@uat.example.com' },
+            { alias: 'no-user' },
+            null,
+            'junk'
+          ]
+        })
+      ).toEqual([
+        { alias: 'uat', username: 'dev@uat.example.com' },
+        { alias: 'old-uat', username: 'dev@uat.example.com' }
+      ]);
+      expect(parseAliasListResult({ result: 'nope' })).toEqual([]);
+      expect(parseAliasListResult(null)).toEqual([]);
+    });
+
+    it('listAliases runs sf alias list and surfaces CLI failures', async () => {
+      let exitCode = 0;
+      const calls: string[][] = [];
+      const runner: CommandRunner = vi.fn(async (_cmd, args) => {
+        calls.push([...args]);
+        return exitCode === 0
+          ? { exitCode, stderr: '', stdout: JSON.stringify({ status: 0, result: [{ alias: 'uat', value: 'u@x.com' }] }) }
+          : { exitCode, stderr: '', stdout: JSON.stringify({ status: 1, message: 'No aliases file' }) };
+      });
+      const transport = new SfSessionTransport({ runner });
+
+      await expect(transport.listAliases()).resolves.toEqual([{ alias: 'uat', username: 'u@x.com' }]);
+      expect(calls).toEqual([['alias', 'list', '--json']]);
+      exitCode = 1;
+      await expect(transport.listAliases()).rejects.toThrow(/No aliases file/);
+    });
   });
 });

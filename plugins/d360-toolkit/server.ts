@@ -83,6 +83,11 @@ function createProjectResolver(zcc: ZccPluginApi): (projectId: string) => Promis
   };
 }
 
+function createProjectLister(zcc: ZccPluginApi): () => Promise<ProjectInfo[]> {
+  return async () =>
+    (await zcc.sdk.projects.list()).map((p) => ({ id: p.id, name: p.name, path: p.path ?? null }));
+}
+
 export default async function createPlugin(
   zcc: ZccPluginApi,
   deps: CreateD360PluginDeps = {}
@@ -112,6 +117,7 @@ export default async function createPlugin(
     defaultApiVersion: getDefaultApiVersion,
     retainGraphHistoryValues: deps.retainGraphHistoryValues ?? getRetainGraphHistoryValues,
     resolveProject: createProjectResolver(zcc),
+    listProjects: createProjectLister(zcc),
     sleep: deps.sleep,
     now: deps.now
   });

@@ -156,6 +156,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
       });
     });
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    // Org selection is explicit: the detected .sf target-org is only a suggestion.
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-sql', orgKey: 'd360-uat' });
     const tool = host.agentTools.get('d360_query_sql')!;
     const res = (await tool.execute({ sql: 'SELECT 1 LIMIT 1' }, { projectId: 'proj-sql' })) as SqlExecutionResult;
     expect(res.status).toBe('FAILED');
@@ -256,10 +258,10 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
 
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
 
-    // Workbench auto-detects .sf/config.json target-org and initializes default tab
+    // Workbench suggests (but never auto-binds) the .sf/config.json target-org and initializes default tab
     const wb = await host.callRpc<ProjectWorkbenchState>('workbench.load', { projectId: 'proj-1' });
     expect(wb.projectName).toBe('Retail D360');
-    expect(wb.binding.orgKey).toBe('d360-uat');
+    expect(wb.binding.orgKey).toBeNull();
     expect(wb.binding.detectedSfDefaultOrg).toBe('d360-uat');
     expect(wb.tabs).toHaveLength(1);
     expect(wb.tabs[0].dataspace).toBe('default');
@@ -614,6 +616,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
 
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    // Org selection is explicit: the detected .sf target-org is only a suggestion.
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-multi', orgKey: 'd360-uat' });
 
     // Unbound multi-space org rejects d360_query_sql with actionable list of Data Spaces
     await expect(
@@ -912,6 +916,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
 
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    // Org selection is explicit: the detected .sf target-org is only a suggestion.
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-dg', orgKey: 'd360-uat' });
 
     const graphs = await host.callRpc<DataGraphSummary[]>('graphs.list', { orgKey: 'd360-uat' });
     expect(graphs).toHaveLength(1);
@@ -1039,6 +1045,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     }, { detectedOrg: "dev@uat.example.com" });
 
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    // Org selection is explicit: the detected .sf target-org is only a suggestion.
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-alias', orgKey: 'dev@uat.example.com' });
     await host.callRpc("orgs.setPrefs", {
       orgKey: "d360-uat",
       apiVersion: "v66.0",
@@ -1073,6 +1081,8 @@ describe('D360Toolkit + WorkbenchStore + RPC + Agent Tools + CLI', () => {
     });
 
     await createPlugin(host.zcc, { transport, sleep: async () => {} });
+    // Org selection is explicit: the detected .sf target-org is only a suggestion.
+    await host.callRpc('orgs.bindProject', { projectId: 'proj-val', orgKey: 'd360-uat' });
 
     await expect(
       host.callRpc("graphs.query", {

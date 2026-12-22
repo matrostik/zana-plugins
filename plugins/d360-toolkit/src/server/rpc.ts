@@ -112,6 +112,34 @@ function registerOrgRpcHandlers(zcc: ZccPluginApi, toolkit: D360Toolkit): void {
     return toolkit.listApiVersions(requireString(p, 'orgKey'), { refresh: Boolean(p.refresh) });
   });
 
+  zcc.rpc.method('orgs.refreshCredentials', async (args) => {
+    const p = asRecord(args);
+    return toolkit.refreshOrgCredentials({
+      orgKey: requireString(p, 'orgKey'),
+      projectId: optionalString(p, 'projectId'),
+      // UI callers opt in to the browser fallback; default to silent-only.
+      allowInteractive: p.allowInteractive === true,
+      forceInteractive: p.forceInteractive === true
+    });
+  });
+
+  zcc.rpc.method('orgs.confirmCredentialIdentity', async (args) => {
+    const p = asRecord(args);
+    return toolkit.confirmCredentialIdentity({
+      orgKey: requireString(p, 'orgKey'),
+      confirmationId: requireString(p, 'confirmationId'),
+      projectId: optionalString(p, 'projectId')
+    });
+  });
+
+  zcc.rpc.method('orgs.dismissCredentialIdentity', (args) => {
+    const p = asRecord(args);
+    return toolkit.dismissCredentialIdentity({
+      orgKey: requireString(p, 'orgKey'),
+      confirmationId: requireString(p, 'confirmationId')
+    });
+  });
+
   zcc.rpc.method('orgs.bindProject', (args) => {
     const p = asRecord(args);
     const hasExplicitDataspaceKey = Object.prototype.hasOwnProperty.call(p, 'dataspace');

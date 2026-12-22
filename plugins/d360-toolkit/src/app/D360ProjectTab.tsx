@@ -9,6 +9,8 @@ import {
   type SchemaMapSqlHandoffEdge,
   type SfOrgSummary
 } from '../shared/types.ts';
+import { isAuthExpiredMessage } from '../shared/d360-utils.ts';
+import { CredentialStatusBanners } from './CredentialStatusBanners.tsx';
 import { DataGraphView } from './DataGraphView.tsx';
 import { ErrorAlert } from './ErrorAlert.tsx';
 import { ensureStylesInjected } from './injectStyles.ts';
@@ -37,6 +39,9 @@ import { useD360ThemeMode, type ThemeModePreference } from './themeMode.ts';
 import { useD360ProjectData } from './useD360ProjectData.ts';
 
 type ActiveView = ActiveProjectView;
+
+/** Tooltip on Query Studio / Schema Map / Data Graphs while the project has no bound org. */
+const NAV_LOCKED_TITLE = 'Choose an org for this project first';
 
 const THEME_MODE_OPTIONS: ReadonlyArray<{ value: ThemeModePreference; label: string; title: string }> = [
   { value: 'auto', label: 'Auto', title: 'Follow Zana host light or dark theme' },
@@ -153,8 +158,22 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
     );
   }
 
+  // A project without an explicitly bound org always lands on Org & Tools. The requested view stays in
+  // `activeView`, so binding an org returns the user to where they were heading.
+  const displayedView: ActiveView = state.needsOrg ? 'orgs' : activeView;
+  const navigateTo = (view: ActiveView) => {
+    if (state.needsOrg) return;
+    setActiveView(view);
+  };
+  const refreshFromError = () => {
+    if (!state.authErrorOrgKey) return;
+    const rerunHint = displayedView === 'sql' || displayedView === 'graphs';
+    void state.refreshCredentials(state.authErrorOrgKey, { rerunHint });
+  };
+  const { refreshingOrgKey } = state;
+
   const gateShowsDiscoveryError =
-    activeView !== 'orgs' &&
+    displayedView !== 'orgs' &&
     Boolean(state.activeOrgKey) &&
     state.cliStatus?.available !== false &&
     state.dataspacePhase === 'error' &&
@@ -163,8 +182,13 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
   return (
     <div className="d360-root" data-d360-theme="swiss" data-d360-mode={resolvedMode}>
       <ProjectToolbar
-        activeView={activeView}
-        setActiveView={setActiveView}
+        activeView={displayedView}
+        setActiveView={navigateTo}
+        navLocked={state.needsOrg}
+        refreshingCredentials={Boolean(refreshingOrgKey)}
+        onRefreshCredentials={
+          state.activeOrgKey ? () => void state.refreshCredentials(state.activeOrgKey as string) : undefined
+        }
         activeOrgKey={state.activeOrgKey}
         activeOrgInfo={state.activeOrgInfo}
         activeDataspace={state.activeDataspace}
@@ -188,7 +212,7 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
             <code>@salesforce/cli</code> or set <strong>Salesforce CLI Executable</strong> in D360 Toolkit settings.
           </span>
           <div style={{ display: 'flex', gap: 6 }}>
-            {activeView !== 'orgs' && (
+            {displayedView !== 'orgs' && (
               <button className="d360-btn d360-btn-sm" onClick={() => setActiveView('orgs')}>
                 Org &amp; Tools
               </button>
@@ -203,6 +227,15 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
           </div>
         </div>
       )}
+
+      <CredentialStatusBanners
+        needsOrg={state.needsOrg}
+        detectedSfDefaultOrg={state.workbench?.binding.detectedSfDefaultOrg}
+        credentialRefresh={state.credentialRefresh}
+        onKeepNewLogin={(mismatch) => void state.confirmCredentialIdentity(mismatch)}
+        onRetryLogin={(orgKey) => void state.refreshCredentials(orgKey, { forceInteractive: true })}
+        onDismissMismatch={state.dismissCredentialRefresh}
+      />
 
       {state.activeOrgInfo?.isProd && (
         <div className="d360-prod-strip">
@@ -236,12 +269,26 @@ export function D360ProjectTab({ projectId: propProjectId }: { projectId?: strin
       )}
 
       {state.error && !gateShowsDiscoveryError && (
-        <ErrorAlert variant="banner" message={state.error} onDismiss={() => state.setError(null)} />
+        <ErrorAlert
+          variant="banner"
+          message={state.error}
+          onDismiss={() => state.setError(null)}
+          action={
+            state.authErrorOrgKey
+              ? {
+                  label: refreshingOrgKey ? 'Refreshing…' : 'Refresh credentials',
+                  title: `Get a fresh session for ${state.authErrorOrgKey}`,
+                  disabled: Boolean(refreshingOrgKey),
+                  onClick: refreshFromError
+                }
+              : undefined
+          }
+        />
       )}
 
       <ProjectWorkspaceBody
         projectId={projectId}
-        activeView={activeView}
+        activeView={displayedView}
         resolvedThemeMode={resolvedMode}
         pendingSqlHandoff={pendingSqlHandoff}
         onConsumePendingSqlHandoff={() => setPendingSqlHandoff(null)}
@@ -272,7 +319,9 @@ function DataSpaceGate({
   error,
   onSelectDataspace,
   onRetry,
-  onContinueUnverified
+  onContinueUnverified,
+  onRefreshCredentials,
+  refreshingCredentials
 }: {
   orgKey: string;
   phase: DataspacePhase;
@@ -281,6 +330,9 @@ function DataSpaceGate({
   onSelectDataspace: (ds: string) => void;
   onRetry: () => void;
   onContinueUnverified: (ds: string) => void;
+  /** Offered when discovery failed because the org session expired. */
+  onRefreshCredentials?: () => void;
+  refreshingCredentials?: boolean;
 }) {
   const [manualSpace, setManualSpace] = useState('');
 
@@ -316,7 +368,21 @@ function DataSpaceGate({
             </div>
             <span className="d360-badge d360-badge-danger">Discovery Error</span>
           </div>
-          {error && <ErrorAlert variant="box" message={error} />}
+          {error && (
+            <ErrorAlert
+              variant="box"
+              message={error}
+              action={
+                onRefreshCredentials
+                  ? {
+                      label: refreshingCredentials ? 'Refreshing…' : 'Refresh credentials',
+                      disabled: refreshingCredentials,
+                      onClick: onRefreshCredentials
+                    }
+                  : undefined
+              }
+            />
+          )}
           <div className="d360-meta-muted">
             D360 Toolkit does not silently fall back to <code>default</code> when discovery fails. Retry after
             updating permissions, or explicitly continue with an unverified Data Space API name:
@@ -462,6 +528,9 @@ function ProjectWorkspaceBody({
         onToggleUnmappedDmos={state.setShowUnmappedDmos}
         onRescanOrgs={() => void state.rescanOrgs()}
         onBindOrg={(orgKey, ds) => void state.bindProject(orgKey, ds)}
+        onUnbindOrg={() => void state.unbindProject('Org unbound from this project. Choose another org to continue.')}
+        onRefreshCredentials={(orgKey) => void state.refreshCredentials(orgKey)}
+        refreshingOrgKey={state.refreshingOrgKey}
         rpcCall={rpcCall}
         onError={state.setError}
       />
@@ -493,6 +562,12 @@ function ProjectWorkspaceBody({
         onSelectDataspace={(ds) => void state.switchDataspace(ds)}
         onRetry={state.refreshDataspaces}
         onContinueUnverified={(ds) => void state.continueWithUnverifiedDataspace(ds)}
+        onRefreshCredentials={
+          state.dataspaceError && isAuthExpiredMessage(state.dataspaceError)
+            ? () => void state.refreshCredentials(state.activeOrgKey as string)
+            : undefined
+        }
+        refreshingCredentials={Boolean(state.refreshingOrgKey)}
       />
     );
   }
@@ -631,6 +706,9 @@ function ThemeModeSwitcher({
 function ProjectToolbar(props: {
   activeView: ActiveView;
   setActiveView: (view: ActiveView) => void;
+  navLocked: boolean;
+  refreshingCredentials: boolean;
+  onRefreshCredentials?: () => void;
   activeOrgKey: string | null;
   activeOrgInfo: SfOrgSummary | null;
   activeDataspace: string | null;
@@ -655,18 +733,24 @@ function ProjectToolbar(props: {
         <nav className="d360-nav" aria-label="D360 Toolkit Views">
           <button
             className={`d360-nav-btn ${props.activeView === 'sql' ? 'active' : ''}`}
+            disabled={props.navLocked}
+            title={props.navLocked ? NAV_LOCKED_TITLE : undefined}
             onClick={() => props.setActiveView('sql')}
           >
             Query Studio
           </button>
           <button
             className={`d360-nav-btn ${props.activeView === 'schema' ? 'active' : ''}`}
+            disabled={props.navLocked}
+            title={props.navLocked ? NAV_LOCKED_TITLE : undefined}
             onClick={() => props.setActiveView('schema')}
           >
             Schema Map
           </button>
           <button
             className={`d360-nav-btn ${props.activeView === 'graphs' ? 'active' : ''}`}
+            disabled={props.navLocked}
+            title={props.navLocked ? NAV_LOCKED_TITLE : undefined}
             onClick={() => props.setActiveView('graphs')}
           >
             Data Graphs
@@ -701,6 +785,8 @@ function ProjectToolbar(props: {
         onSelectThemePreference={props.onSelectThemePreference}
         onBindProject={props.onBindProject}
         onRefreshDataspaces={props.onRefreshDataspaces}
+        onRefreshCredentials={props.onRefreshCredentials}
+        refreshingCredentials={props.refreshingCredentials}
       />
     </header>
   );
@@ -719,7 +805,9 @@ function ProjectContextControls({
   themePreference,
   onSelectThemePreference,
   onBindProject,
-  onRefreshDataspaces
+  onRefreshDataspaces,
+  onRefreshCredentials,
+  refreshingCredentials
 }: {
   activeOrgKey: string | null;
   activeOrgInfo: SfOrgSummary | null;
@@ -734,6 +822,8 @@ function ProjectContextControls({
   onSelectThemePreference: (next: ThemeModePreference) => void;
   onBindProject: (orgKey: string | null, dataspace?: string | null) => Promise<boolean | void>;
   onRefreshDataspaces: () => void;
+  onRefreshCredentials?: () => void;
+  refreshingCredentials: boolean;
 }) {
   const spacePillClass =
     dataspacePhase === 'ready' && !dataspaceUnverified
@@ -765,6 +855,19 @@ function ProjectContextControls({
           <span className={`d360-badge ${activeOrgInfo.isProd ? 'd360-badge-prod' : 'd360-badge-std'}`}>
             {activeOrgInfo.isProd ? 'PROD' : activeOrgInfo.environment.toUpperCase()}
           </span>
+        )}
+        {onRefreshCredentials && (
+          <button
+            type="button"
+            className="d360-btn d360-btn-sm"
+            style={{ padding: '1px 5px' }}
+            title="Refresh credentials (silent first, browser login if needed)"
+            aria-label="Refresh credentials"
+            disabled={refreshingCredentials}
+            onClick={onRefreshCredentials}
+          >
+            {refreshingCredentials ? <span className="d360-spinner" aria-hidden="true" /> : '⟳'}
+          </button>
         )}
       </div>
 

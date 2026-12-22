@@ -8,12 +8,14 @@ export interface ErrorAlertProps {
   variant?: 'banner' | 'box';
   prefix?: string;
   onDismiss?: () => void;
+  /** Optional primary recovery action rendered before Copy (e.g. "Refresh credentials"). */
+  action?: { label: string; onClick: () => void; disabled?: boolean; title?: string };
 }
 
 /**
  * Red error display with explicitly selectable text (`user-select: text`) and a Copy button.
  */
-export function ErrorAlert({ message, variant = 'banner', prefix, onDismiss }: ErrorAlertProps) {
+export function ErrorAlert({ message, variant = 'banner', prefix, onDismiss, action }: ErrorAlertProps) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -40,6 +42,17 @@ export function ErrorAlert({ message, variant = 'banner', prefix, onDismiss }: E
     <div className={containerClass} role="alert">
       <span className="d360-error-text">{fullText}</span>
       <div className="d360-error-actions">
+        {action && (
+          <button
+            type="button"
+            className="d360-btn d360-btn-sm d360-btn-primary"
+            title={action.title}
+            disabled={action.disabled}
+            onClick={action.onClick}
+          >
+            {action.label}
+          </button>
+        )}
         <button
           type="button"
           className="d360-btn d360-btn-sm"

@@ -18,6 +18,12 @@ export interface ProjectOrgViewProps {
   onToggleUnmappedDmos?: (next: boolean) => void;
   onRescanOrgs: () => void;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
+  /** Detach the org from this project only (sf CLI auth is untouched). */
+  onUnbindOrg?: () => void;
+  /** Smart re-auth: silent token refresh first, then `sf org login web` for the same alias. */
+  onRefreshCredentials?: (orgKey: string) => void;
+  /** Org currently being refreshed (shows "Waiting for browser login…"). */
+  refreshingOrgKey?: string | null;
   rpcCall: <T = unknown>(method: string, args?: Record<string, unknown>) => Promise<T>;
   onError: (msg: string | null) => void;
 }
@@ -107,6 +113,9 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
     onToggleUnmappedDmos,
     onRescanOrgs,
     onBindOrg,
+    onUnbindOrg,
+    onRefreshCredentials,
+    refreshingOrgKey = null,
     rpcCall,
     onError
   } = props;
@@ -183,6 +192,10 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
         activeDataspace={activeDataspace}
       />
 
+      {!activeOrgKey && !cliUnavailable && (
+        <ChooseOrgCard detectedOrg={binding?.detectedSfDefaultOrg ?? null} orgs={orgs} onBindOrg={onBindOrg} />
+      )}
+
       <div className="d360-card">
         <div className="d360-row-between" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
           <div>
@@ -232,7 +245,11 @@ export function ProjectOrgView(props: ProjectOrgViewProps) {
             spacesByOrg={spacesByOrg}
             loadingSpacesOrg={loadingSpacesOrg}
             removingOrgKey={removingOrgKey}
+            refreshingOrgKey={refreshingOrgKey}
+            projectName={projectName}
             onBindOrg={onBindOrg}
+            onUnbindOrg={onUnbindOrg}
+            onRefreshCredentials={onRefreshCredentials}
             onToggleProd={(org) => updateOrgPref(org, { isProdOverride: !org.isProd })}
             onApiVersionChange={(org, apiVersion) => updateOrgPref(org, { apiVersion })}
             loadApiVersions={loadApiVersionsForOrg}
@@ -336,6 +353,60 @@ function ProjectScopeSummaryCard({
         </div>
         <span className="d360-badge d360-badge-std">Project-Level Plugin</span>
       </div>
+    </div>
+  );
+}
+
+function findOrg(orgs: readonly SfOrgSummary[], key: string | null): SfOrgSummary | null {
+  if (!key) return null;
+  return orgs.find((o) => o.alias === key || o.username === key) ?? null;
+}
+
+/**
+ * Shown while the project has no bound org. The `.sf/config.json` target-org is only a suggestion:
+ * the user must explicitly pick it (or any other org) for this project.
+ */
+function ChooseOrgCard({
+  detectedOrg,
+  orgs,
+  onBindOrg
+}: {
+  detectedOrg: string | null;
+  orgs: readonly SfOrgSummary[];
+  onBindOrg: (orgKey: string) => void;
+}) {
+  const detected = findOrg(orgs, detectedOrg);
+  return (
+    <div className="d360-card d360-choose-org-card" data-testid="d360-choose-org">
+      <strong>Choose a Salesforce org for this project</strong>
+      <div className="d360-meta-muted" style={{ marginTop: 2 }}>
+        Query Studio, Schema Map and Data Graphs unlock once an org is selected. Until then agent tools have no
+        default org (an explicit org argument still works). One org can be used by several projects.
+      </div>
+      {detectedOrg && (
+        <div className="d360-suggest-row">
+          <span>
+            Detected sf target-org <code>{detectedOrg}</code> in this project
+            {!detected && ' — it is not authenticated in the Salesforce CLI yet; connect it below.'}
+          </span>
+          {detected && (
+            <button
+              type="button"
+              className="d360-btn d360-btn-sm d360-btn-primary"
+              onClick={() => onBindOrg(detectedOrg)}
+            >
+              Use {detectedOrg} for this project
+            </button>
+          )}
+        </div>
+      )}
+      {!detectedOrg && (
+        <div className="d360-meta-muted" style={{ marginTop: 8 }}>
+          {orgs.length > 0
+            ? 'Click "Use for Project" on an org below, or connect a new one.'
+            : 'Connect an org below with sf org login web.'}
+        </div>
+      )}
     </div>
   );
 }
@@ -560,7 +631,11 @@ function ProjectOrgRow({
   loadedSpaces,
   loadingSpaces,
   removing,
+  refreshing,
+  projectName,
   onBindOrg,
+  onUnbindOrg,
+  onRefreshCredentials,
   onToggleProd,
   onApiVersionChange,
   loadApiVersions,
@@ -575,7 +650,11 @@ function ProjectOrgRow({
   loadedSpaces: DataSpaceInfo[] | undefined;
   loadingSpaces: boolean;
   removing: boolean;
+  refreshing: boolean;
+  projectName: string;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
+  onUnbindOrg?: () => void;
+  onRefreshCredentials?: (orgKey: string) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
@@ -583,7 +662,6 @@ function ProjectOrgRow({
   onLoadSpaces: (org: SfOrgSummary) => Promise<void>;
   onRemoveOrg: (org: SfOrgSummary) => Promise<void>;
 }) {
-  const [confirmingRemove, setConfirmingRemove] = useState(false);
   const key = org.alias ?? org.username;
   const isActive =
     activeOrgKey === key ||
@@ -592,12 +670,24 @@ function ProjectOrgRow({
     binding?.orgKey === org.username;
   const availableSpaces = loadedSpaces ?? (isActive && activeOrgDataspaces.length > 0 ? activeOrgDataspaces : null);
   const rememberedSpace = binding?.dataspaceByOrg?.[key] ?? binding?.dataspaceByOrg?.[org.username];
+  const otherProjects = org.usedByProjects ?? [];
+  const affectedProjects = [...(isActive ? [projectName] : []), ...otherProjects.map((p) => p.name)];
+  // Refresh the active row by the key the project is actually bound with (alias *or* username), so an
+  // identity change rebinds a username-bound project instead of repointing the shared alias.
+  const refreshKey = isActive && binding?.orgKey && (binding.orgKey === key || binding.orgKey === org.username)
+    ? binding.orgKey
+    : key;
 
   return (
     <tr>
       <td>
         <strong>{org.alias ?? org.username}</strong>
         {org.alias && <div className="d360-meta-muted" style={{ fontSize: 11 }}>{org.username}</div>}
+        {otherProjects.length > 0 && (
+          <div className="d360-meta-muted d360-used-by" style={{ fontSize: 11 }}>
+            Also used by: {otherProjects.map((p) => p.name).join(', ')}
+          </div>
+        )}
       </td>
       <OrgPrefsControls
         org={org}
@@ -616,52 +706,207 @@ function ProjectOrgRow({
         onLoadSpaces={onLoadSpaces}
       />
       <td>
-        {isActive ? (
-          <span className="d360-badge d360-badge-rt">Active for Project</span>
-        ) : (
-          <button className="d360-btn d360-btn-sm" disabled={removing} onClick={() => onBindOrg(key)}>
-            Use for Project
-          </button>
-        )}
+        <ProjectBindingActions
+          orgKey={key}
+          isActive={isActive}
+          disabled={removing}
+          onBind={() => onBindOrg(key)}
+          onUnbind={onUnbindOrg}
+        />
       </td>
       <td>
-        {confirmingRemove ? (
-          <div style={{ display: 'inline-flex', gap: 4, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="d360-btn d360-btn-sm d360-btn-danger"
-              aria-label={`Confirm remove ${key}`}
-              disabled={removing}
-              onClick={() => {
-                setConfirmingRemove(false);
-                void onRemoveOrg(org);
-              }}
-            >
-              {removing ? 'Removing…' : 'Confirm'}
-            </button>
-            <button
-              type="button"
-              className="d360-btn d360-btn-sm"
-              disabled={removing}
-              onClick={() => setConfirmingRemove(false)}
-            >
-              Cancel
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="d360-btn d360-btn-sm d360-btn-danger"
-            aria-label={`Remove ${key}`}
-            title={`Disconnect ${key} from Salesforce CLI (sf org logout)`}
-            disabled={removing}
-            onClick={() => setConfirmingRemove(true)}
-          >
-            {removing ? 'Removing…' : 'Remove'}
-          </button>
-        )}
+        <OrgConnectionActions
+          orgKey={key}
+          removing={removing}
+          refreshing={refreshing}
+          affectedProjects={affectedProjects}
+          onRefreshCredentials={onRefreshCredentials ? () => onRefreshCredentials(refreshKey) : undefined}
+          onRemove={() => void onRemoveOrg(org)}
+          onUnbindInstead={isActive ? onUnbindOrg : undefined}
+        />
       </td>
     </tr>
+  );
+}
+
+const INLINE_ACTIONS_STYLE = { display: 'inline-flex', gap: 4, alignItems: 'center', flexWrap: 'wrap' } as const;
+
+/** "Active for Project" + Unbind for the bound org, "Use for Project" for every other org. */
+function ProjectBindingActions({
+  orgKey,
+  isActive,
+  disabled,
+  onBind,
+  onUnbind
+}: {
+  orgKey: string;
+  isActive: boolean;
+  disabled: boolean;
+  onBind: () => void;
+  onUnbind?: () => void;
+}) {
+  if (!isActive) {
+    return (
+      <button className="d360-btn d360-btn-sm" disabled={disabled} onClick={onBind}>
+        Use for Project
+      </button>
+    );
+  }
+  return (
+    <div style={INLINE_ACTIONS_STYLE}>
+      <span className="d360-badge d360-badge-rt">Active for Project</span>
+      {onUnbind && (
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm"
+          aria-label={`Unbind ${orgKey} from project`}
+          title="Stop using this org in this project. The Salesforce CLI login stays available to other projects."
+          disabled={disabled}
+          onClick={onUnbind}
+        >
+          Unbind
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** Refresh credentials + Remove (sf org logout), with a confirm step that lists every affected project. */
+function OrgConnectionActions({
+  orgKey,
+  removing,
+  refreshing,
+  affectedProjects,
+  onRefreshCredentials,
+  onRemove,
+  onUnbindInstead
+}: {
+  orgKey: string;
+  removing: boolean;
+  refreshing: boolean;
+  affectedProjects: readonly string[];
+  onRefreshCredentials?: () => void;
+  onRemove: () => void;
+  onUnbindInstead?: () => void;
+}) {
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  if (confirmingRemove) {
+    return (
+      <RemoveOrgConfirm
+        orgKey={orgKey}
+        removing={removing}
+        affectedProjects={affectedProjects}
+        onConfirm={() => {
+          setConfirmingRemove(false);
+          onRemove();
+        }}
+        onUnbindInstead={
+          onUnbindInstead
+            ? () => {
+                setConfirmingRemove(false);
+                onUnbindInstead();
+              }
+            : undefined
+        }
+        onCancel={() => setConfirmingRemove(false)}
+      />
+    );
+  }
+  return (
+    <OrgConnectionButtons
+      orgKey={orgKey}
+      removing={removing}
+      refreshing={refreshing}
+      onRefreshCredentials={onRefreshCredentials}
+      onStartRemove={() => setConfirmingRemove(true)}
+    />
+  );
+}
+
+/** Default (non-confirming) row actions: Refresh credentials and the first Remove click. */
+function OrgConnectionButtons({
+  orgKey,
+  removing,
+  refreshing,
+  onRefreshCredentials,
+  onStartRemove
+}: {
+  orgKey: string;
+  removing: boolean;
+  refreshing: boolean;
+  onRefreshCredentials?: () => void;
+  onStartRemove: () => void;
+}) {
+  return (
+    <div style={INLINE_ACTIONS_STYLE}>
+      {onRefreshCredentials && (
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm"
+          aria-label={`Refresh credentials for ${orgKey}`}
+          title="Get a fresh session. Opens a browser login only if the saved login no longer works."
+          disabled={removing || refreshing}
+          onClick={onRefreshCredentials}
+        >
+          {refreshing ? 'Waiting for browser login…' : '↻ Refresh credentials'}
+        </button>
+      )}
+      <button
+        type="button"
+        className="d360-btn d360-btn-sm d360-btn-danger"
+        aria-label={`Remove ${orgKey}`}
+        title={`Disconnect ${orgKey} from Salesforce CLI (sf org logout)`}
+        disabled={removing}
+        onClick={onStartRemove}
+      >
+        {removing ? 'Removing…' : 'Remove'}
+      </button>
+    </div>
+  );
+}
+
+function RemoveOrgConfirm({
+  orgKey,
+  removing,
+  affectedProjects,
+  onConfirm,
+  onUnbindInstead,
+  onCancel
+}: {
+  orgKey: string;
+  removing: boolean;
+  affectedProjects: readonly string[];
+  onConfirm: () => void;
+  onUnbindInstead?: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="d360-remove-confirm">
+      <span className="d360-meta-muted" style={{ fontSize: 11 }}>
+        {affectedProjects.length > 0
+          ? `Logs out of sf CLI and breaks: ${affectedProjects.join(', ')}.`
+          : 'Logs out of sf CLI.'}
+      </span>
+      <div style={INLINE_ACTIONS_STYLE}>
+        <button
+          type="button"
+          className="d360-btn d360-btn-sm d360-btn-danger"
+          aria-label={`Confirm remove ${orgKey}`}
+          disabled={removing}
+          onClick={onConfirm}
+        >
+          {removing ? 'Removing…' : 'Confirm'}
+        </button>
+        {onUnbindInstead && (
+          <button type="button" className="d360-btn d360-btn-sm" disabled={removing} onClick={onUnbindInstead}>
+            Just unbind this project
+          </button>
+        )}
+        <button type="button" className="d360-btn d360-btn-sm" disabled={removing} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -673,7 +918,11 @@ function ProjectOrgsTable({
   spacesByOrg,
   loadingSpacesOrg,
   removingOrgKey,
+  refreshingOrgKey,
+  projectName,
   onBindOrg,
+  onUnbindOrg,
+  onRefreshCredentials,
   onToggleProd,
   onApiVersionChange,
   loadApiVersions,
@@ -688,7 +937,11 @@ function ProjectOrgsTable({
   spacesByOrg: Record<string, DataSpaceInfo[]>;
   loadingSpacesOrg: string | null;
   removingOrgKey: string | null;
+  refreshingOrgKey: string | null;
+  projectName: string;
   onBindOrg: (orgKey: string, dataspace?: string | null) => void;
+  onUnbindOrg?: () => void;
+  onRefreshCredentials?: (orgKey: string) => void;
   onToggleProd: (org: SfOrgSummary) => Promise<void>;
   onApiVersionChange: (org: SfOrgSummary, version: string | null) => Promise<void>;
   loadApiVersions: (org: SfOrgSummary) => Promise<string[]>;
@@ -730,7 +983,11 @@ function ProjectOrgsTable({
               loadedSpaces={spacesByOrg[key]}
               loadingSpaces={loadingSpacesOrg === key}
               removing={removingOrgKey === key}
+              refreshing={refreshingOrgKey === key || refreshingOrgKey === org.username}
+              projectName={projectName}
               onBindOrg={onBindOrg}
+              onUnbindOrg={onUnbindOrg}
+              onRefreshCredentials={onRefreshCredentials}
               onToggleProd={onToggleProd}
               onApiVersionChange={onApiVersionChange}
               loadApiVersions={loadApiVersions}
