@@ -5,6 +5,7 @@ import { remoteOfSameBranch } from './graph-layout.js';
 import { copyText } from './clipboard.js';
 import { CommitBox } from './components/CommitBox.js';
 import { CommitDetailsPane } from './components/CommitDetailsPane.js';
+import { CommitListPanel } from './components/CommitListPanel.js';
 import { CommitTable } from './components/CommitTable.js';
 import { ContextMenuOverlay, type ContextMenuTarget } from './components/ContextMenu.js';
 import { ControlBar } from './components/ControlBar.js';
@@ -20,6 +21,7 @@ import { useAutoRefresh } from './hooks/useAutoRefresh.js';
 import { useColumnWidths } from './hooks/useColumnWidths.js';
 import { useCommitDraft } from './hooks/useCommitDraft.js';
 import { useCommitFind } from './hooks/useCommitFind.js';
+import { useCommitList } from './hooks/useCommitList.js';
 import { useCommitSelection } from './hooks/useCommitSelection.js';
 import { useGitActions } from './hooks/useGitActions.js';
 import { useNotifier } from './hooks/useNotifier.js';
@@ -94,6 +96,7 @@ export function GitTreeProjectTab({
   useAutoRefresh(repoGraph);
   const { graph, commits, globalSettings, repoSettings, callRepo } = repoGraph;
   const selection = useCommitSelection(callRepo, notifier, commits);
+  const commitList = useCommitList(callRepo);
   const actions = useGitActions(repoGraph, notifier);
   const commitDraft = useCommitDraft(callRepo, actions.run, notifier);
   const askAgent = useAskAgent(projectId, callRepo, notifier);
@@ -132,6 +135,28 @@ export function GitTreeProjectTab({
     scrollToRow(row);
   };
 
+  /** Shows a commit, and scrolls to it if the graph has loaded it. */
+  const openCommit = (hash: string, filePath?: string) => {
+    if (filePath) selection.openFile(hash, filePath);
+    else selection.select(hash);
+    const row = commits.findIndex((c) => c.hash === hash);
+    if (row >= 0) scrollToRow(row);
+  };
+
+  const showFileHistory = (filePath: string) => {
+    const commitHash = selection.toHash ?? UNCOMMITTED_COMMIT_HASH;
+    const files = (selection.comparison ?? selection.details)?.fileChanges ?? [];
+    // A rename that is not committed yet has its history under the old name.
+    const renamed =
+      commitHash === UNCOMMITTED_COMMIT_HASH &&
+      files.find((f) => f.newPath === filePath && f.oldPath !== filePath);
+    commitList.open({
+      kind: 'history',
+      commitHash,
+      filePath: renamed ? renamed.oldPath : filePath
+    });
+  };
+
   const copyToClipboard = async (text: string, label: string) => {
     if (!text) notifier.info(`Nothing to copy: ${label} is empty.`);
     else if (await copyText(text)) notifier.info(`${label} copied to clipboard.`);
@@ -155,6 +180,7 @@ export function GitTreeProjectTab({
     else if (dialog) setDialog(null);
     else if (find.open) find.setOpen(false);
     else if (selection.selectedHash) selection.select(null);
+    else if (commitList.request) commitList.close();
   };
 
   const moveSelection = (offset: 1 | -1) => {
@@ -192,7 +218,10 @@ export function GitTreeProjectTab({
       action: { kind: 'discard-files', filePaths: [newPath] }
     });
 
-  const isInline = globalSettings.commitDetailsLocation === 'inline';
+  // A commit the graph has not loaded has no row to show its details under.
+  const isInline =
+    globalSettings.commitDetailsLocation === 'inline' &&
+    (commits.length === 0 || commits.some((c) => c.hash === selection.toHash));
   const detailsPane = selection.selectedHash ? (
     <CommitDetailsPane
       mode={selection.compareWithHash ? 'comparison' : 'single'}
@@ -239,11 +268,12 @@ export function GitTreeProjectTab({
         void selection.toggleReviewedFile(filePath, reviewed)
       }
       onEndCodeReview={() => void selection.endReview()}
-      onSelectParentHash={(hash) => {
-        selection.select(hash);
-        const row = commits.findIndex((c) => c.hash === hash);
-        if (row >= 0) scrollToRow(row);
+      history={{
+        loadBlame: selection.loadBlame,
+        onOpenCommit: openCommit,
+        onShowHistory: showFileHistory
       }}
+      onSelectParentHash={(hash) => openCommit(hash)}
       onAskAgent={(filePath) =>
         void askAgent({
           commitHash: selection.toHash ?? UNCOMMITTED_COMMIT_HASH,
@@ -337,9 +367,19 @@ export function GitTreeProjectTab({
             onChangeQuery={find.changeQuery}
             onNext={find.next}
             onPrev={find.previous}
+            onSearchAll={(query) => {
+              find.setOpen(false);
+              commitList.open({ kind: 'search', query, field: 'message' });
+            }}
             onClose={() => find.setOpen(false)}
           />
         )}
+        <CommitListPanel
+          list={commitList}
+          selectedHash={selection.selectedHash}
+          dateFormat={globalSettings.dateFormat}
+          onOpen={(item) => openCommit(item.commit.hash, item.filePath)}
+        />
         <CommitTable
           commits={commits}
           headHash={headHash}

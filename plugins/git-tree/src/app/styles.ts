@@ -1023,6 +1023,117 @@ export const GIT_GRAPH_STYLES = `
   user-select: none;
 }
 
+.gg-commit-list {
+  flex: 0 0 280px;
+  max-width: 40%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-right: 1px solid var(--gg-border-subtle);
+  font-size: 12px;
+}
+
+.gg-commit-list-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+}
+
+.gg-commit-list-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 10px 8px;
+}
+
+.gg-commit-list-items {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.gg-commit-list-items > .gg-btn {
+  align-self: center;
+  margin: 8px;
+}
+
+.gg-commit-list-row {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--gg-border-subtle);
+  background: none;
+  color: var(--gg-text-normal);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gg-commit-list-row > span {
+  max-width: 100%;
+}
+
+.gg-commit-list-row:hover,
+.gg-commit-list-row:focus-visible {
+  background: var(--gg-bg-hover);
+}
+
+.gg-commit-list-row.selected {
+  background: rgba(0, 122, 204, 0.25);
+}
+
+.gg-commit-list-meta,
+.gg-commit-list-note {
+  font-size: 11px;
+  color: var(--gg-text-muted);
+}
+
+.gg-commit-list-note {
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+
+.gg-commit-list-error {
+  color: #fca5a5;
+}
+
+.gg-blame-commit {
+  width: 220px;
+  max-width: 220px;
+  padding: 1px 8px;
+  vertical-align: top;
+  font-size: 11px;
+  color: var(--gg-text-muted);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.gg-blame-start > td {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.gg-blame-link {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gg-accent);
+  font: inherit;
+  cursor: pointer;
+}
+
+.gg-blame-link:hover {
+  text-decoration: underline;
+}
+
 .gg-file-section-header {
   display: flex;
   align-items: center;

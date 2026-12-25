@@ -7,6 +7,8 @@ export interface FindWidgetProps {
   activeMatchIndex: number;
   onPrev: () => void;
   onNext: () => void;
+  /** Searches commits that are not loaded, too. */
+  onSearchAll?: (query: string) => void;
   onClose: () => void;
 }
 
@@ -18,6 +20,7 @@ export function FindWidget(props: FindWidgetProps) {
     activeMatchIndex,
     onPrev,
     onNext,
+    onSearchAll,
     onClose
   } = props;
 
@@ -70,6 +73,17 @@ export function FindWidget(props: FindWidgetProps) {
       >
         ↓
       </button>
+      {onSearchAll && (
+        <button
+          type="button"
+          className="git-graph-btn"
+          onClick={() => onSearchAll(query)}
+          title="Search every branch and tag, including commits the graph has not loaded"
+          data-testid="gg-search-all-btn"
+        >
+          All commits…
+        </button>
+      )}
       <button
         type="button"
         className="git-graph-btn"
