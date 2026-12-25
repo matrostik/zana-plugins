@@ -29,6 +29,8 @@ export const COLUMN_WIDTH_LIMITS: Record<ColumnName, { min: number; max: number 
 export const SETTING_LIMITS = {
   initialLoadCommits: { min: 25, max: MAX_GRAPH_COMMITS },
   loadMoreCommits: { min: 25, max: 1000 },
+  /** Commits in one page of a file's history or of search results. */
+  listedCommits: { min: 1, max: 1000 },
   maxDepthOfRepoSearch: { min: 0, max: 5 }
 };
 
@@ -114,7 +116,7 @@ export function normalizeGlobalSettings(raw: Record<string, unknown>): GitGraphG
   const defaults = DEFAULT_GLOBAL_SETTINGS;
   const flag = <K extends keyof GitGraphGlobalSettings>(key: K): boolean =>
     typeof raw[key] === 'boolean' ? (raw[key] as boolean) : (defaults[key] as boolean);
-  const count = (key: keyof typeof SETTING_LIMITS): number => {
+  const count = (key: Exclude<keyof typeof SETTING_LIMITS, 'listedCommits'>): number => {
     const value = raw[key];
     return typeof value === 'number' && Number.isFinite(value)
       ? clamp(value, SETTING_LIMITS[key])

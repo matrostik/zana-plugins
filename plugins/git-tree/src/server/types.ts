@@ -124,6 +124,48 @@ export interface GitFileContent {
   isBinary: boolean;
 }
 
+/** A commit in a file's history, with the name the file had then. */
+export interface FileHistoryEntry {
+  commit: GitCommitNode;
+  filePath: string;
+  /** Differs from `filePath` when this commit renamed the file. */
+  oldPath: string;
+  status: FileChangeStatus;
+}
+
+export interface FileHistory {
+  entries: FileHistoryEntry[];
+  hasMore: boolean;
+}
+
+/** Neighbouring lines that were last changed by the same commit. */
+export interface BlameRange {
+  /** Null for lines that are not committed yet. */
+  commit: {
+    hash: string;
+    abbreviatedHash: string;
+    authorName: string;
+    authorDate: number;
+    subject: string;
+  } | null;
+  /** The name the file had in that commit. */
+  filePath: string;
+  startLine: number;
+  lines: string[];
+}
+
+export interface FileBlame {
+  isBinary: boolean;
+  ranges: BlameRange[];
+}
+
+export type CommitSearchField = 'message' | 'code';
+
+export interface CommitSearchResult {
+  commits: GitCommitNode[];
+  hasMore: boolean;
+}
+
 export interface DiscoveredRepo {
   /** Relative path from project root ('' for project root itself) */
   relPath: string;

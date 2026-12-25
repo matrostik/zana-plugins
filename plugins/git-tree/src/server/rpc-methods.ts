@@ -6,7 +6,7 @@ import { clamp, SETTING_LIMITS } from '../shared/settings.js';
 import { buildCommitPrompt, buildConflictPrompt } from './commit-prompt.js';
 import type { GlobalSettingsStore } from './global-settings.js';
 import type { GraphOptions, OpenRepoSession, RepoSession } from './repo-session.js';
-import { asBoolean, asRecord, asString } from './rpc-args.js';
+import { asBoolean, asRecord, asString, readPageSize } from './rpc-args.js';
 import type { GitGraphStorage } from './storage.js';
 import type {
   CommitOrder,
@@ -176,6 +176,29 @@ function registerReadMethods({ zcc, storage, method, repoMethod }: RpcRegistry):
       asString(args, 'filePath'),
       asBoolean(args, 'staged')
     )
+  );
+
+  repoMethod('getFileHistory', (session, args) =>
+    session.fileHistory({
+      commitHash: asString(args, 'commitHash'),
+      filePath: asString(args, 'filePath'),
+      maxCommits: readPageSize(args.maxCommits)
+    })
+  );
+
+  repoMethod('getBlame', (session, args) =>
+    session.blame({
+      commitHash: asString(args, 'commitHash'),
+      filePath: asString(args, 'filePath')
+    })
+  );
+
+  repoMethod('searchCommits', (session, args) =>
+    session.search({
+      query: asString(args, 'query'),
+      field: args.field === 'code' ? 'code' : 'message',
+      maxCommits: readPageSize(args.maxCommits)
+    })
   );
 
   repoMethod('getTagDetails', (session, args) => session.tag(asString(args, 'tagName')));
