@@ -12,7 +12,8 @@ import {
   resolveConfinedRepoPath,
   type ProjectFsDeps
 } from './src/server/project-repos.js';
-import { DEFAULT_GLOBAL_SETTINGS, GitGraphStorage } from './src/server/storage.js';
+import { DEFAULT_GLOBAL_SETTINGS, GitGraphStorage, normalizeColumnWidths } from './src/server/storage.js';
+import { MAX_GRAPH_COMMITS } from './src/server/types.js';
 import type {
   CommitDetailsLocation,
   DiffViewMode,
@@ -65,7 +66,7 @@ export default async function createGitTreePlugin(
       description: 'Number of commits loaded initially when opening Git Graph.',
       default: DEFAULT_GLOBAL_SETTINGS.initialLoadCommits,
       min: 25,
-      max: 2000
+      max: MAX_GRAPH_COMMITS
     },
     loadMoreCommits: {
       type: 'number',
@@ -176,7 +177,7 @@ export default async function createGitTreePlugin(
       graphStyle: merged.graphStyle === 'angular' ? 'angular' : ('rounded' as GraphStyle),
       initialLoadCommits:
         typeof merged.initialLoadCommits === 'number'
-          ? Math.max(25, Math.min(2000, merged.initialLoadCommits))
+          ? Math.max(25, Math.min(MAX_GRAPH_COMMITS, merged.initialLoadCommits))
           : DEFAULT_GLOBAL_SETTINGS.initialLoadCommits,
       loadMoreCommits:
         typeof merged.loadMoreCommits === 'number'
@@ -227,7 +228,8 @@ export default async function createGitTreePlugin(
           : DEFAULT_GLOBAL_SETTINGS.useMailmap,
       graphColors: Array.isArray(merged.graphColors) && merged.graphColors.length > 0
         ? merged.graphColors
-        : DEFAULT_GLOBAL_SETTINGS.graphColors
+        : DEFAULT_GLOBAL_SETTINGS.graphColors,
+      columnWidths: normalizeColumnWidths(merged.columnWidths)
     };
   }
 
@@ -294,10 +296,10 @@ export default async function createGitTreePlugin(
     const repoSettings = await storage.getRepoSettings(projectId, confined.subRepoRelPath);
     const maxCommits =
       typeof rec.maxCommits === 'number' && Number.isFinite(rec.maxCommits)
-        ? Math.max(25, Math.min(2000, Math.floor(rec.maxCommits)))
+        ? Math.max(25, Math.min(MAX_GRAPH_COMMITS, Math.floor(rec.maxCommits)))
         : globalSettings.initialLoadCommits;
 
-    const graph = await loadRepositoryGraph({
+    const { missingBranches, ...graph } = await loadRepositoryGraph({
       cwd: confined.canonicalRepoRoot,
       git,
       maxCommits,
@@ -341,7 +343,11 @@ export default async function createGitTreePlugin(
         isWorktree: false
       },
       ...graph,
-      repoSettings,
+      // Drop filters for deleted branches so the UI does not show a selection that has no effect.
+      repoSettings: {
+        ...repoSettings,
+        selectedBranches: repoSettings.selectedBranches.filter((b) => !missingBranches.includes(b))
+      },
       globalSettings
     };
   });
@@ -463,7 +469,10 @@ export default async function createGitTreePlugin(
       action = kindMap[rawKind] ?? rawKind;
       params = {
         ...actionObj,
-        branch: actionObj.branch ?? actionObj.branchName,
+        branch:
+          actionObj.branch ??
+          actionObj.branchName ??
+          (rawKind === 'fetch-into-local-branch' ? actionObj.remoteBranch : undefined),
         remoteBranch: actionObj.remoteBranch ?? actionObj.createAndTrackFrom,
         target: actionObj.target ?? actionObj.startPoint,
         commit: actionObj.commit ?? actionObj.commitHash,
@@ -485,7 +494,8 @@ export default async function createGitTreePlugin(
       const payload = {
         projectId,
         subRepoRelPath: confined.subRepoRelPath,
-        action
+        action,
+        origin: asString(rec, 'origin') || undefined
       };
       zcc.realtime.publish(GIT_TREE_CHANGED_CHANNEL, payload);
       zcc.realtime.publish(GIT_GRAPH_CHANGED_CHANNEL, payload);
@@ -578,7 +588,8 @@ export default async function createGitTreePlugin(
     const repoPayload = {
       projectId,
       subRepoRelPath: confined.subRepoRelPath,
-      action: 'updateRepoSettings'
+      action: 'updateRepoSettings',
+      origin: asString(rec, 'origin') || undefined
     };
     zcc.realtime.publish(GIT_TREE_CHANGED_CHANNEL, repoPayload);
     zcc.realtime.publish(GIT_GRAPH_CHANGED_CHANNEL, repoPayload);

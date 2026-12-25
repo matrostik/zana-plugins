@@ -1,5 +1,8 @@
 export const UNCOMMITTED_COMMIT_HASH = '*';
 
+/** Upper bound on commits loaded into one graph, whatever the caller asks for. */
+export const MAX_GRAPH_COMMITS = 2000;
+
 export type GitRefType = 'head' | 'remote' | 'tag' | 'stash';
 
 export interface GitRefBadge {

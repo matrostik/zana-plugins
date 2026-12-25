@@ -296,6 +296,7 @@ describe('git-tree server unit & contract tests', () => {
       const calls: string[][] = [];
       const mockGit = async (req: GitExecRequest) => {
         calls.push(req.args);
+        if (req.args[0] === 'symbolic-ref') return { code: 0, stdout: 'main\n', stderr: '' };
         return { code: 0, stdout: 'ok', stderr: '' };
       };
 

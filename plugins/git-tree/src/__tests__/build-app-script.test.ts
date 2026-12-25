@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -13,7 +14,10 @@ vi.mock('node:fs', async (importOriginal) => {
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(here, '..', '..');
 
-describe('git-tree build entry point', () => {
+// The build script only runs inside the Zana monorepo, which provides `packages/plugin-build`.
+const inMonorepo = existsSync(join(pluginRoot, '../../packages/plugin-build'));
+
+describe.skipIf(!inMonorepo)('git-tree build entry point', () => {
   beforeEach(() => {
     buildPlugin.mockClear();
     readFileSync.mockReset();

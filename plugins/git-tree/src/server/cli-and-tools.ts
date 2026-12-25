@@ -14,8 +14,14 @@ function readFlag(argv: string[], flag: string): string | undefined {
   return undefined;
 }
 
-function hasNamedFlag(argv: string[], flag: string): boolean {
-  return argv.includes(flag);
+/** Arguments after the subcommand that are neither flags nor flag values (every flag takes a value). */
+function readPositionals(argv: string[]): string[] {
+  const positionals: string[] = [];
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i].startsWith('-')) i += 1;
+    else positionals.push(argv[i]);
+  }
+  return positionals;
 }
 
 export function registerGitTreeCliAndTools(args: {
@@ -71,6 +77,7 @@ export function registerGitTreeCliAndTools(args: {
             'Usage: zcc git-tree <repos|log|details|compare|diff|remotes> [--project <id>]\n'
         };
       }
+      const positionals = readPositionals(argv);
       let projectId = readFlag(argv, '--project') ?? ctx.projectId ?? '';
       const subRepoRelPath = readFlag(argv, '--repo') ?? '';
 
@@ -136,7 +143,7 @@ export function registerGitTreeCliAndTools(args: {
         if (sub === 'details') {
           const commitHash =
             readFlag(argv, '--commit') ??
-            (argv[1] && !argv[1].startsWith('-') ? argv[1] : 'HEAD');
+            (positionals.shift() ?? 'HEAD');
           const details = await loadCommitDetails({
             cwd: confined.canonicalRepoRoot,
             git,
@@ -151,10 +158,10 @@ export function registerGitTreeCliAndTools(args: {
         if (sub === 'compare') {
           const fromHash =
             readFlag(argv, '--from') ??
-            (argv[1] && !argv[1].startsWith('-') ? argv[1] : '');
+            (positionals.shift() ?? '');
           const toHash =
             readFlag(argv, '--to') ??
-            (argv[2] && !argv[2].startsWith('-') ? argv[2] : 'HEAD');
+            (positionals.shift() ?? 'HEAD');
           if (!fromHash) {
             return { exitCode: 1, stderr: 'Missing --from <commitHash> for compare.\n' };
           }
@@ -173,11 +180,11 @@ export function registerGitTreeCliAndTools(args: {
         if (sub === 'diff') {
           const commitHash =
             readFlag(argv, '--commit') ??
-            (argv[1] && !argv[1].startsWith('-') ? argv[1] : 'HEAD');
+            (positionals.shift() ?? 'HEAD');
           const fromHash = readFlag(argv, '--from');
           const filePath =
             readFlag(argv, '--file') ??
-            (argv[2] && !argv[2].startsWith('-') ? argv[2] : '');
+            (positionals.shift() ?? '');
           if (!filePath) {
             return { exitCode: 1, stderr: 'Missing --file <relativePath> for diff.\n' };
           }
@@ -214,6 +221,9 @@ export function registerGitTreeCliAndTools(args: {
             commitOrdering: repoSettings.commitOrdering,
             useMailmap: globalSettings.useMailmap
           });
+          if (branchesCsv && graph.missingBranches.length > 0) {
+            return { exitCode: 1, stderr: `Unknown branch: ${graph.missingBranches.join(', ')}\n` };
+          }
           return {
             exitCode: 0,
             stdout: `${JSON.stringify(graph, null, 2)}\n`

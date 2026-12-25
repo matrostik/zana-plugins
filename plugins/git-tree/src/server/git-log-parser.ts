@@ -1,5 +1,6 @@
 import { assertSafeGitToken, type GitRunner } from './git-exec.js';
 import {
+  MAX_GRAPH_COMMITS,
   UNCOMMITTED_COMMIT_HASH,
   type CommitOrder,
   type GitCommitNode,
@@ -34,9 +35,31 @@ export interface ParsedRefsResult {
 }
 
 /**
- * Parses `git show-ref --head --dereference` output alongside symbolic HEAD branch name.
+ * Splits `origin/feature/x` into its remote and branch. Remote names may themselves contain
+ * slashes, so the longest configured remote wins; otherwise the first segment is the remote.
  */
-export function parseShowRefOutput(stdout: string, currentBranch: string | null): ParsedRefsResult {
+function splitRemoteRef(
+  fullName: string,
+  remoteNames: readonly string[]
+): { remote?: string; name: string } {
+  const known = remoteNames
+    .filter((remote) => fullName.startsWith(`${remote}/`))
+    .sort((a, b) => b.length - a.length)[0];
+  const remote = known ?? (fullName.includes('/') ? fullName.slice(0, fullName.indexOf('/')) : undefined);
+  return remote ? { remote, name: fullName.slice(remote.length + 1) } : { name: fullName };
+}
+
+/**
+ * Parses `git show-ref --head --dereference` output alongside symbolic HEAD branch name.
+ *
+ * Remote badges carry the branch name *without* its remote (`{ remote: 'origin', name: 'main' }`),
+ * while `remoteBranches` lists full names (`origin/main`).
+ */
+export function parseShowRefOutput(
+  stdout: string,
+  currentBranch: string | null,
+  remoteNames: readonly string[] = []
+): ParsedRefsResult {
   let headHash: string | null = null;
   const branches: string[] = [];
   const remoteBranches: string[] = [];
@@ -78,13 +101,10 @@ export function parseShowRefOutput(stdout: string, currentBranch: string | null)
     if (refName.startsWith('refs/remotes/')) {
       const rest = refName.slice('refs/remotes/'.length);
       if (rest.endsWith('/HEAD')) continue;
-      const slashIdx = rest.indexOf('/');
-      const remote = slashIdx > 0 ? rest.slice(0, slashIdx) : undefined;
       remoteBranches.push(rest);
       pushBadge(hash, {
         type: 'remote',
-        name: rest,
-        remote
+        ...splitRemoteRef(rest, remoteNames)
       });
       continue;
     }
@@ -262,6 +282,39 @@ export function parseGitRemotesOutput(stdout: string): GitRemoteInfo[] {
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * Separates branch filters that still resolve from ones whose branch was deleted or renamed.
+ * Passing an unknown revision to `git log` would fail the whole graph.
+ */
+async function resolveBranchFilters(
+  cwd: string,
+  git: GitRunner,
+  selected: readonly string[],
+  refs: ParsedRefsResult
+): Promise<{ existing: string[]; missing: string[] }> {
+  const known = new Set([
+    ...refs.branches,
+    ...refs.remoteBranches,
+    ...refs.remoteBranches.map((name) => `remotes/${name}`),
+    ...refs.tags
+  ]);
+  const checks = await Promise.all(
+    selected.map(async (branch) => {
+      if (known.has(branch)) return true;
+      const res = await git({
+        cwd,
+        args: ['rev-parse', '--verify', '--quiet', `${assertSafeGitToken(branch, 'branch filter')}^{commit}`],
+        timeoutMs: 5_000
+      });
+      return res.code === 0;
+    })
+  );
+  return {
+    existing: selected.filter((_, idx) => checks[idx]),
+    missing: selected.filter((_, idx) => !checks[idx])
+  };
+}
+
 export async function loadRepositoryGraph(args: {
   cwd: string;
   git: GitRunner;
@@ -286,9 +339,11 @@ export async function loadRepositoryGraph(args: {
   currentBranch: string | null;
   uncommittedCount: number;
   remotes: GitRemoteInfo[];
+  /** Requested branch filters that no longer exist and were ignored. */
+  missingBranches: string[];
 }> {
   const { cwd, git } = args;
-  const maxCommits = Math.max(1, Math.min(2000, Math.floor(args.maxCommits)));
+  const maxCommits = Math.max(1, Math.min(MAX_GRAPH_COMMITS, Math.floor(args.maxCommits)));
 
   const [branchRes, showRefRes, remotesRes] = await Promise.all([
     git({ cwd, args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: 8_000 }),
@@ -297,8 +352,16 @@ export async function loadRepositoryGraph(args: {
   ]);
 
   const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
-  const parsedRefs = parseShowRefOutput(showRefRes.code === 0 ? showRefRes.stdout : '', currentBranch);
+  // `git show-ref` exits 1 when a repository simply has no refs yet; anything else is a real failure.
+  if (showRefRes.code > 1) {
+    throw new Error(showRefRes.stderr.trim() || 'Could not read repository refs.');
+  }
   const remotes = parseGitRemotesOutput(remotesRes.code === 0 ? remotesRes.stdout : '');
+  const parsedRefs = parseShowRefOutput(
+    showRefRes.code === 0 ? showRefRes.stdout : '',
+    currentBranch,
+    remotes.map((remote) => remote.name)
+  );
 
   // Filter refs on commit nodes according to visibility settings
   for (const [hash, badges] of parsedRefs.refsByHash.entries()) {
@@ -331,8 +394,10 @@ export async function loadRepositoryGraph(args: {
     .map((b) => b.trim())
     .filter((b) => b.length > 0 && !b.startsWith('-'));
 
-  if (validSelected.length > 0) {
-    for (const branch of validSelected) {
+  const { existing, missing: missingBranches } = await resolveBranchFilters(cwd, git, validSelected, parsedRefs);
+
+  if (existing.length > 0) {
+    for (const branch of existing) {
       logArgs.push(assertSafeGitToken(branch, 'branch filter'));
     }
   } else {
@@ -344,6 +409,10 @@ export async function loadRepositoryGraph(args: {
   logArgs.push('--');
 
   const logRes = await git({ cwd, args: logArgs, timeoutMs: 20_000 });
+  const isEmptyRepo = !parsedRefs.headHash && parsedRefs.refsByHash.size === 0;
+  if (logRes.code !== 0 && !isEmptyRepo) {
+    throw new Error(logRes.stderr.trim() || 'Could not read the commit log.');
+  }
   const rawNodes = logRes.code === 0 ? parseGitLogOutput(logRes.stdout, parsedRefs.refsByHash, parsedRefs.headHash) : [];
   const hasMore = rawNodes.length > maxCommits;
   const commits = hasMore ? rawNodes.slice(0, maxCommits) : rawNodes;
@@ -431,6 +500,7 @@ export async function loadRepositoryGraph(args: {
     headHash: parsedRefs.headHash,
     currentBranch,
     uncommittedCount,
-    remotes
+    remotes,
+    missingBranches
   };
 }

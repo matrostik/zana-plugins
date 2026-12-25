@@ -1,8 +1,10 @@
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { PluginSdkProject } from '@zana-ai/zcc-plugin-sdk/server';
+import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import type { DiscoveredRepo } from './types.js';
 import type { GitRunner } from './git-exec.js';
+
+type PluginSdkProject = Awaited<ReturnType<ZccPluginApi['sdk']['projects']['list']>>[number];
 
 export interface ProjectFsDeps {
   exists(path: string): boolean;

@@ -32,12 +32,17 @@ export default definePluginApp((app) => {
     detachedPlaceholder: GitTreeDetachedPlaceholder
   });
 
+  interface PaletteContext {
+    projectId?: string | null;
+    toProject(projectId: string, options?: { tabId?: string }): void;
+  }
+
   // Command Palette Quick Open Action (available when viewing a project)
   app.slots.commandPaletteAction({
     id: 'open-git-tree',
     title: 'Git Tree: View Git Tree',
-    isAvailable: (ctx) => Boolean(ctx.projectId),
-    run: (ctx) => {
+    isAvailable: (ctx: PaletteContext) => Boolean(ctx.projectId),
+    run: (ctx: PaletteContext) => {
       if (ctx.projectId) {
         ctx.toProject(ctx.projectId, { tabId: 'git-tree' });
       }

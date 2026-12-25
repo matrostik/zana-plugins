@@ -138,6 +138,84 @@ describe('GitTreeProjectTab failure paths', () => {
     await waitFor(() => expect(loads.length).toBeGreaterThan(before));
   });
 
+  it('reloads once after its own mutation, ignoring the event it caused', async () => {
+    const loads: number[] = [];
+    let origin: unknown;
+    const data = graph();
+    data.commits[1].refs = [{ type: 'head', name: 'dev' }];
+    const view = await mount({
+      loadGraph: () => {
+        loads.push(1);
+        return data;
+      },
+      runGitAction: (args: { origin?: unknown }) => {
+        origin = args.origin;
+        return { ok: true };
+      }
+    });
+    await waitFor(() => expect(view.getByText('dev')).toBeTruthy());
+    const before = loads.length;
+    fireEvent.doubleClick(view.getByText('dev'));
+    await waitFor(() => expect(loads.length).toBe(before + 1));
+    expect(origin).toBeTruthy();
+    await view.emitRealtime('git-tree:changed', { projectId: 'proj-1', origin });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(loads.length).toBe(before + 1);
+  });
+
+  it('lets the server choose the initial commit count and stops offering more at the cap', async () => {
+    const requested: unknown[] = [];
+    const data = graph();
+    data.hasMore = true;
+    data.globalSettings = { ...data.globalSettings, initialLoadCommits: 1950 };
+    const view = await mount({
+      loadGraph: (args: { maxCommits?: number }) => {
+        requested.push(args.maxCommits);
+        return data;
+      }
+    });
+    await waitFor(() => expect(view.getByTestId('gg-load-more-btn')).toBeTruthy());
+    expect(requested[0]).toBeUndefined();
+    fireEvent.click(view.getByTestId('gg-load-more-btn'));
+    await waitFor(() => expect(requested.at(-1)).toBe(2000));
+    await waitFor(() => expect(view.queryByTestId('gg-load-more-btn')).toBeNull());
+  });
+
+  it('ignores a diff that arrives after another commit was selected', async () => {
+    const change = (path: string) => ({ oldPath: path, newPath: path, status: 'M', additions: 1, deletions: 0 });
+    const diffOf = (path: string) => ({
+      filePath: path,
+      commitHash: HEAD,
+      isBinary: false,
+      rawDiff: '',
+      hunks: [{ header: '@@ -1 +1 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: [{ type: 'add', oldLineNumber: null, newLineNumber: 1, content: `content of ${path}` }] }]
+    });
+    let releaseSlow: () => void = () => undefined;
+    const slow = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const view = await mount({
+      getCommitDetails: (args: { commitHash: string }) => ({
+        details: { hash: args.commitHash, abbreviatedHash: args.commitHash.slice(0, 7), parents: [], authorName: 'A', authorEmail: 'a@x', authorDate: 1, committerName: 'A', committerEmail: 'a@x', commitDate: 1, subject: 'S', body: '', fileChanges: [change(args.commitHash === HEAD ? 'slow.ts' : 'fast.ts')] },
+        codeReview: null
+      }),
+      getFileContent: () => ({ filePath: 'x', commitHash: HEAD, content: '', isBinary: false }),
+      getFileDiff: async (args: { filePath: string }) => {
+        if (args.filePath === 'slow.ts') await slow;
+        return diffOf(args.filePath);
+      }
+    });
+    await waitFor(() => expect(view.getByTestId('gg-commit-row-aaaa111')).toBeTruthy());
+    fireEvent.click(view.getByTestId('gg-commit-row-aaaa111'));
+    await waitFor(() => expect(view.getAllByText(/slow\.ts/).length).toBeGreaterThan(0));
+    fireEvent.click(view.getByTestId('gg-commit-row-bbbb111'));
+    await waitFor(() => expect(view.container.textContent).toContain('content of fast.ts'));
+    releaseSlow();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.container.textContent).not.toContain('content of slow.ts');
+    expect(view.container.textContent).toContain('content of fast.ts');
+  });
+
   it('shows the empty-state message when discovery returns no repositories', async () => {
     const view = await mount({
       discoverRepos: () => ({ repos: [], globalSettings: graph().globalSettings })

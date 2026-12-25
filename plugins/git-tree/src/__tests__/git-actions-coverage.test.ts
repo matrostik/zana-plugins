@@ -65,13 +65,50 @@ describe('executeGitAction: repository lifecycle and fetch/pull/push', () => {
   });
 
   it('pull defaults to origin and honours no-ff and squash', async () => {
-    const git = recorder();
+    const git = recorder([['symbolic-ref', { code: 0, stdout: 'main\n' }]]);
     await run(git, 'pull', { noFastForward: true, squash: true, branch: 'main' });
-    expect(git.calls[0]).toEqual(['pull', '--no-ff', '--squash', 'origin', 'main']);
+    expect(git.calls.at(-1)).toEqual(['pull', '--no-ff', '--squash', 'origin', 'main']);
 
     const bare = recorder();
     await run(bare, 'pull', {});
     expect(bare.calls[0]).toEqual(['pull', 'origin']);
+  });
+
+  it('pull passes the requested merge or rebase strategy for the checked-out branch', async () => {
+    const onMain: Array<[string, Reply]> = [['symbolic-ref', { code: 0, stdout: 'main\n' }]];
+    const rebase = recorder(onMain);
+    await run(rebase, 'pull', { branch: 'main', rebase: true });
+    expect(rebase.calls.at(-1)).toEqual(['pull', '--rebase', 'origin', 'main']);
+
+    const merge = recorder(onMain);
+    await run(merge, 'pull', { branch: 'main', rebase: false });
+    expect(merge.calls.at(-1)).toEqual(['pull', '--no-rebase', 'origin', 'main']);
+  });
+
+  it('pull never merges another branch into the checked-out one', async () => {
+    const onMain: Array<[string, Reply]> = [['symbolic-ref', { code: 0, stdout: 'main\n' }]];
+    const git = recorder(onMain);
+    await run(git, 'pull', { branch: 'dev' });
+    expect(git.calls.at(-1)).toEqual(['fetch', 'origin', 'dev:dev']);
+
+    const refused = recorder(onMain);
+    const res = await run(refused, 'pull', { branch: 'dev', rebase: true });
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/not checked out/);
+    expect(refused.calls).toHaveLength(1);
+  });
+
+  it('rebase honours autostash', async () => {
+    const git = recorder();
+    await run(git, 'rebase', { onto: 'main', autostash: true });
+    expect(git.calls[0]).toEqual(['rebase', '--autostash', 'main']);
+  });
+
+  it('a forced push is not skipped when there are no new commits', async () => {
+    const git = recorder([['rev-list --count', { code: 0, stdout: '0\n' }]]);
+    const res = await run(git, 'push', { branch: 'main', forceMode: 'force-with-lease' });
+    expect(res.notice).toBeUndefined();
+    expect(git.calls).toEqual([['push', '--force-with-lease', 'origin', 'main']]);
   });
 
   it('push skips when the branch has no commits ahead of its remote', async () => {

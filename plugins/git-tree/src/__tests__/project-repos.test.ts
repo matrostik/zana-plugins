@@ -12,22 +12,26 @@ import type { GitRunner } from '../server/git-exec.js';
 const ROOT = '/work/app';
 
 function fakeFs(tree: Record<string, 'dir' | 'file'>, links: Record<string, string> = {}): ProjectFsDeps {
+  // The code under test joins paths with the host separator; the fake tree is always POSIX.
+  const posix = (p: string) => p.replace(/^[A-Za-z]:/, '').replace(/\\/g, '/');
   const real = (p: string) => links[p] ?? p;
   const children = (dir: string) =>
     Object.keys(tree)
       .filter((p) => p.startsWith(`${dir}/`) && !p.slice(dir.length + 1).includes('/'))
       .map((p) => ({ name: p.slice(dir.length + 1), isDirectory: tree[p] === 'dir' }));
   return {
-    exists: (p) => p in tree,
-    realpath: (p) => {
+    exists: (p) => posix(p) in tree,
+    realpath: (raw) => {
+      const p = posix(raw);
       if (!(p in tree) && !(p in links)) throw new Error('ENOENT');
       return real(p);
     },
-    readdir: (p) => {
+    readdir: (raw) => {
+      const p = posix(raw);
       if (tree[p] !== 'dir') throw new Error('ENOTDIR');
       return children(p);
     },
-    isFile: (p) => tree[p] === 'file'
+    isFile: (p) => tree[posix(p)] === 'file'
   };
 }
 

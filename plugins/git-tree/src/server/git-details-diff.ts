@@ -17,6 +17,8 @@ import {
 
 const FIELD_SEP = '\x1f';
 const HEADER_END = '\x1e';
+// Git for Windows only recognises `NUL` as the empty side of `diff --no-index`.
+const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 function normalizeStatusChar(raw: string): FileChangeStatus {
   const first = raw.trim().charAt(0).toUpperCase();
@@ -494,7 +496,7 @@ export async function loadFileDiff(args: {
       // May be an untracked file — generate diff against /dev/null via --no-index
       const untrackedRes = await git({
         cwd,
-        args: ['diff', '--no-index', '--unified=3', '--', '/dev/null', filePath],
+        args: ['diff', '--no-index', '--unified=3', '--', NULL_DEVICE, filePath],
         timeoutMs: 10_000
       });
       rawDiff = untrackedRes.stdout;
