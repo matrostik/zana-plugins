@@ -5,7 +5,7 @@ import type { GitRunner } from './git-exec.js';
 import type { OperationState } from './types.js';
 
 const LOOKUP_TIMEOUT_MS = 5_000;
-const DIFF_TIMEOUT_MS = 10_000;
+const LIST_TIMEOUT_MS = 10_000;
 /** Present while `git am` runs, which shares its state folder with the older rebase backend. */
 const APPLYING_PATCHES = 'rebase-apply/applying';
 
@@ -18,7 +18,8 @@ const STATE_FILES: ReadonlyArray<[file: string, operation: GitOperation]> = [
   ['REVERT_HEAD', 'revert']
 ];
 
-async function findOperation(
+/** Returns the operation that is stopped half-way, if any. */
+export async function findOperation(
   cwd: string,
   git: GitRunner,
   exists: (path: string) => boolean
@@ -38,16 +39,20 @@ async function findOperation(
   return STATE_FILES.find((_, index) => isPresent[index])?.[1] ?? null;
 }
 
+/** Uses `ls-files` because `git diff` rewrites the index, even with optional locks turned off. */
 export async function listConflictedFiles(args: {
   cwd: string;
   git: GitRunner;
 }): Promise<string[]> {
   const res = await args.git({
     cwd: args.cwd,
-    args: ['diff', '--name-only', '--diff-filter=U', '-z'],
-    timeoutMs: DIFF_TIMEOUT_MS
+    args: ['ls-files', '--unmerged', '-z'],
+    timeoutMs: LIST_TIMEOUT_MS
   });
-  return res.code === 0 ? [...new Set(res.stdout.split('\0').filter(Boolean))] : [];
+  if (res.code !== 0) return [];
+  // Each version of a conflicted file has its own entry: `<mode> <hash> <stage>\t<path>`.
+  const entries = res.stdout.split('\0').filter(Boolean);
+  return [...new Set(entries.map((entry) => entry.slice(entry.indexOf('\t') + 1)))];
 }
 
 /** Reports a stopped merge, rebase, cherry-pick or revert, and files with unresolved conflicts. */

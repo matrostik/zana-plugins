@@ -188,6 +188,8 @@ export function createTempFileGitRunner(): GitRunner {
               // Nobody can use an editor here; accept the prepared message instead of waiting.
               GIT_EDITOR: 'true',
               GCM_INTERACTIVE: 'never',
+              // Reading must not lock the index, or it could make the user's own git commands fail.
+              GIT_OPTIONAL_LOCKS: '0',
               LC_ALL: 'C'
             }
           });

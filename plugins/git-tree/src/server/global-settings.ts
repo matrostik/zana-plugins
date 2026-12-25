@@ -108,7 +108,7 @@ const SETTINGS_SCHEMA: SettingsSchema = {
   signCommits: {
     type: 'boolean',
     label: 'Sign commits (GPG / X.509)',
-    description: 'Pass -S when creating merge, cherry-pick, or revert commits.',
+    description: 'Pass -S when creating commits, including cherry-picks and reverts.',
     default: DEFAULT_GLOBAL_SETTINGS.signCommits
   },
   signTags: {
@@ -122,6 +122,12 @@ const SETTINGS_SCHEMA: SettingsSchema = {
     label: 'Respect .mailmap',
     description: 'Use .mailmap when resolving author and committer names and emails.',
     default: DEFAULT_GLOBAL_SETTINGS.useMailmap
+  },
+  autoRefresh: {
+    type: 'boolean',
+    label: 'Refresh automatically',
+    description: 'Check for changes made outside Git Tree every few seconds while it is visible.',
+    default: DEFAULT_GLOBAL_SETTINGS.autoRefresh
   }
 };
 

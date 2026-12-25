@@ -218,7 +218,8 @@ export async function loadCommitDetails(args: {
         timeoutMs: 10_000
       }),
       git({ cwd, args: ['diff', '--cached', '--numstat', '-z'], timeoutMs: 10_000 }),
-      git({ cwd, args: ['diff', '--numstat', '-z'], timeoutMs: 10_000 })
+      // Unlike `git diff`, this leaves the index alone; these details are also refreshed unasked.
+      git({ cwd, args: ['diff-files', '--numstat', '-z'], timeoutMs: 10_000 })
     ]);
 
     const headHash = headRes.code === 0 ? headRes.stdout.trim() : '';
@@ -508,13 +509,18 @@ export async function loadFileDiff(args: {
     }
   } else if (commitHash === UNCOMMITTED_COMMIT_HASH) {
     const { staged } = args;
-    const sideArgs =
+    const diffArgs =
       staged === undefined
-        ? ['HEAD', '--', ...pathSpecs]
-        : [...(staged ? ['--cached'] : []), '--', ...pathSpecs.map(literalPathspec)];
+        ? ['diff', '--unified=3', 'HEAD', '--', ...pathSpecs]
+        : [
+            ...(staged ? ['diff', '--cached'] : ['diff-files', '--patch']),
+            '--unified=3',
+            '--',
+            ...pathSpecs.map(literalPathspec)
+          ];
     const res = await git({
       cwd,
-      args: ['diff', '--unified=3', ...sideArgs],
+      args: diffArgs,
       timeoutMs: 15_000
     });
     rawDiff = res.stdout;

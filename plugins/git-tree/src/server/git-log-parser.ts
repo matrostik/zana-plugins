@@ -1,7 +1,9 @@
 import { assertSafeGitToken, type GitRunner } from './git-exec.js';
+import { loadUpstreams } from './upstreams.js';
 import {
   MAX_GRAPH_COMMITS,
   UNCOMMITTED_COMMIT_HASH,
+  type BranchUpstream,
   type CommitOrder,
   type GitCommitNode,
   type GitRefBadge,
@@ -337,6 +339,7 @@ export async function loadRepositoryGraph(args: {
   stashes: Array<{ selector: string; hash: string; subject: string; baseHash: string }>;
   headHash: string | null;
   currentBranch: string | null;
+  currentUpstream: BranchUpstream | null;
   uncommittedCount: number;
   remotes: GitRemoteInfo[];
   /** Requested branch filters that no longer exist and were ignored. */
@@ -345,10 +348,11 @@ export async function loadRepositoryGraph(args: {
   const { cwd, git } = args;
   const maxCommits = Math.max(1, Math.min(MAX_GRAPH_COMMITS, Math.floor(args.maxCommits)));
 
-  const [branchRes, showRefRes, remotesRes] = await Promise.all([
+  const [branchRes, showRefRes, remotesRes, upstreams] = await Promise.all([
     git({ cwd, args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: 8_000 }),
     git({ cwd, args: ['show-ref', '--head', '--dereference'], timeoutMs: 10_000 }),
-    git({ cwd, args: ['remote', '-v'], timeoutMs: 8_000 })
+    git({ cwd, args: ['remote', '-v'], timeoutMs: 8_000 }),
+    loadUpstreams({ cwd, git })
   ]);
 
   const currentBranch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null;
@@ -370,6 +374,9 @@ export async function loadRepositoryGraph(args: {
       if (badge.type === 'tag' && !args.showTags) return false;
       return true;
     });
+    for (const badge of filtered) {
+      if (badge.type === 'head') badge.upstream = upstreams.get(badge.name);
+    }
     parsedRefs.refsByHash.set(hash, filtered);
   }
 
@@ -499,6 +506,7 @@ export async function loadRepositoryGraph(args: {
     stashes,
     headHash: parsedRefs.headHash,
     currentBranch,
+    currentUpstream: (currentBranch && upstreams.get(currentBranch)) || null,
     uncommittedCount,
     remotes,
     missingBranches

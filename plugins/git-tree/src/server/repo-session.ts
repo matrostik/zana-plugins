@@ -12,6 +12,7 @@ import {
   loadFileContent,
   loadFileDiff
 } from './git-details-diff.js';
+import { loadFingerprint } from './fingerprint.js';
 import type { GitRunner } from './git-exec.js';
 import { loadRepositoryGraph, parseGitRemotesOutput } from './git-log-parser.js';
 import { loadOperationState } from './operation-state.js';
@@ -82,6 +83,8 @@ export interface RepoSession {
   remotes(): Promise<GitRemoteInfo[]>;
   pullRequestUrl(sourceBranch: string): Promise<string | null>;
   operationState(): Promise<OperationState | null>;
+  /** Changes when anything the graph shows does; null when it cannot be read. */
+  fingerprint(): Promise<string | null>;
   run(action: GitAction): Promise<GitActionOutcome>;
 }
 
@@ -157,6 +160,13 @@ export function createRepoSessionOpener(deps: RepoSessionDeps): OpenRepoSession 
           remotes: await remotes()
         }),
       operationState: () => loadOperationState({ ...repo, exists: (path) => fs.exists(path) }),
+      fingerprint: () =>
+        loadFingerprint({
+          ...repo,
+          exists: (path) => fs.exists(path),
+          showUncommittedChanges: repoSettings.showUncommittedChanges,
+          showUntrackedFiles: repoSettings.showUntrackedFiles
+        }),
       run: (action) => executeGitAction({ ...repo, action, signing: globalSettings })
     };
   };

@@ -303,7 +303,7 @@ describe('executeGitAction: stash and uncommitted', () => {
     const git = recorder();
     await run(git, { kind: 'commit-uncommitted', message: 'wip' });
     expect(git.calls).toEqual([
-      ['diff', '--name-only', '--diff-filter=U', '-z'],
+      ['ls-files', '--unmerged', '-z'],
       ['add', '-A'],
       ['commit', '-m', 'wip']
     ]);

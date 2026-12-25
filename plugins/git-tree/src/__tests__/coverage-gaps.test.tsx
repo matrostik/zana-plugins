@@ -147,7 +147,7 @@ describe('executeGitAction branches', () => {
     const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'commit-uncommitted', message: 'wip' }) });
     expect(res.ok).toBe(true);
     expect(git.mock.calls.map((c) => (c[0] as { args: string[] }).args)).toEqual([
-      ['diff', '--name-only', '--diff-filter=U', '-z'],
+      ['ls-files', '--unmerged', '-z'],
       ['add', '-A'],
       ['commit', '-m', 'wip']
     ]);
