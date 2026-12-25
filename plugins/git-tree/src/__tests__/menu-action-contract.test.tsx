@@ -6,13 +6,10 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { createFakePluginHost } from '@zana-ai/zcc-plugin-sdk/testing';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import gitTreePlugin from '../../server.js';
-import {
-  ContextMenuOverlay,
-  GitActionDialogModal,
-  type ActiveGitDialog,
-  type ContextMenuTarget
-} from '../app/components/ContextMenuAndDialogs.js';
-import type { GitMutationAction } from '../server/git-actions.js';
+import { ContextMenuOverlay, type ContextMenuTarget } from '../app/components/ContextMenu.js';
+import type { ActiveGitDialog } from '../app/components/dialogs/dialog-types.js';
+import { GitActionDialogModal } from '../app/components/dialogs/GitActionDialogModal.js';
+import type { GitAction } from '../shared/git-action.js';
 import { createTempFileGitRunner } from '../server/git-exec.js';
 import type { LoadGraphDataResult } from '../server/types.js';
 
@@ -82,8 +79,8 @@ describe('menu actions against a real repository', () => {
   }
 
   /** Clicks a menu item, accepting its confirmation dialog if it opens one. */
-  function clickMenuItem(target: ContextMenuTarget, label: string | RegExp): GitMutationAction {
-    const actions: GitMutationAction[] = [];
+  function clickMenuItem(target: ContextMenuTarget, label: string | RegExp): GitAction {
+    const actions: GitAction[] = [];
     const dialogs: ActiveGitDialog[] = [];
     const menu = render(
       <ContextMenuOverlay
@@ -116,7 +113,7 @@ describe('menu actions against a real repository', () => {
     return actions[0];
   }
 
-  const runAction = (action: GitMutationAction) => harness.callRpc('runGitAction', { projectId: 'p1', action });
+  const runAction = (action: GitAction) => harness.callRpc('runGitAction', { projectId: 'p1', action });
 
   it('checks out a remote branch as a tracking branch', async () => {
     await git(repo, 'branch', '-D', 'dev');

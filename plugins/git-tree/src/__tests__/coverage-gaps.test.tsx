@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render } from '@testing-library/react';
 import { copyText, copyViaTextarea } from '../app/clipboard.js';
 import { FindWidget, type FindWidgetProps } from '../app/components/FindWidget.js';
 import { executeGitAction } from '../server/git-actions.js';
+import { parseGitAction } from '../shared/git-action.js';
 import type { GitRunner } from '../server/git-exec.js';
 
 afterEach(() => {
@@ -113,7 +114,7 @@ describe('executeGitAction branches', () => {
     const git = vi.fn()
       .mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'unsupported' })
       .mockResolvedValueOnce({ code: 0, stdout: 'ok', stderr: '' });
-    const res = await executeGitAction({ cwd: '/r', git: git as unknown as GitRunner, action: 'init', params: { initialBranch: 'trunk' } });
+    const res = await executeGitAction({ cwd: '/r', git: git as unknown as GitRunner, action: parseGitAction({ kind: 'init', initialBranch: 'trunk' }) });
     expect(res.ok).toBe(true);
     expect(git.mock.calls[0][0].args).toEqual(['init', '-b', 'trunk']);
     expect(git.mock.calls[1][0].args).toEqual(['init']);
@@ -122,28 +123,28 @@ describe('executeGitAction branches', () => {
   it('rejects an unsafe initial branch name', async () => {
     const git = fakeGit();
     await expect(
-      executeGitAction({ cwd: '/r', git, action: 'init', params: { initialBranch: '--evil' } })
+      executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'init', initialBranch: '--evil' }) })
     ).rejects.toThrow(/cannot start with '-'/);
     expect(git).not.toHaveBeenCalled();
   });
 
   it('reports the exit code when git prints nothing on failure', async () => {
     const git = fakeGit(128, '', '');
-    const res = await executeGitAction({ cwd: '/r', git, action: 'init', params: {} });
+    const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'init' }) });
     expect(res.ok).toBe(false);
     expect(res.error).toBe('git init failed (exit 128)');
   });
 
   it('returns a clear error when the commit message is missing', async () => {
     const git = fakeGit();
-    const res = await executeGitAction({ cwd: '/r', git, action: 'commitUncommitted', params: {} });
+    const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'commit-uncommitted' }) });
     expect(res).toEqual({ ok: false, stdout: '', stderr: '', error: 'Commit message is required.' });
     expect(git).not.toHaveBeenCalled();
   });
 
   it('stages and commits uncommitted changes', async () => {
     const git = fakeGit();
-    const res = await executeGitAction({ cwd: '/r', git, action: 'commitUncommitted', params: { message: 'wip' } });
+    const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'commit-uncommitted', message: 'wip' }) });
     expect(res.ok).toBe(true);
     expect(git.mock.calls.map((c) => (c[0] as { args: string[] }).args)).toEqual([
       ['add', '-A'],
@@ -153,7 +154,7 @@ describe('executeGitAction branches', () => {
 
   it('explains the missing initial commit when stashing an empty repository', async () => {
     const git = fakeGit(1, '', 'You do not have the initial commit yet');
-    const res = await executeGitAction({ cwd: '/r', git, action: 'stashPush', params: { includeUntracked: true, message: 'm' } });
+    const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'stash-push', includeUntracked: true, message: 'm' }) });
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/Cannot stash: Git requires at least one commit/);
     expect(git.mock.calls[0][0].args).toEqual(['stash', 'push', '--include-untracked', '-m', 'm']);
@@ -161,7 +162,7 @@ describe('executeGitAction branches', () => {
 
   it('keeps an unrelated stash error unchanged', async () => {
     const git = fakeGit(1, '', 'some other failure');
-    const res = await executeGitAction({ cwd: '/r', git, action: 'stashPush', params: {} });
+    const res = await executeGitAction({ cwd: '/r', git, action: parseGitAction({ kind: 'stash-push' }) });
     expect(res.error).toBe('some other failure');
   });
 });

@@ -1,12 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  ContextMenuOverlay,
-  GitActionDialogModal,
-  type ActiveGitDialog,
-  type ContextMenuTarget
-} from '../app/components/ContextMenuAndDialogs.js';
+import { ContextMenuOverlay, type ContextMenuTarget } from '../app/components/ContextMenu.js';
+import type { ActiveGitDialog } from '../app/components/dialogs/dialog-types.js';
+import { GitActionDialogModal } from '../app/components/dialogs/GitActionDialogModal.js';
 import type { GitCommitNode } from '../server/types.js';
 
 afterEach(() => cleanup());

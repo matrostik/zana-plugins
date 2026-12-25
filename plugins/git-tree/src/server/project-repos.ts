@@ -134,6 +134,29 @@ export async function resolveConfinedRepoPath(args: {
   };
 }
 
+/** The id of the registered project whose folder contains `cwd`, if any. */
+export async function findProjectContaining(
+  cwd: string | undefined,
+  listProjects: () => Promise<PluginSdkProject[]>,
+  fs: ProjectFsDeps
+): Promise<string | undefined> {
+  if (!cwd) return undefined;
+  try {
+    const projects = await listProjects();
+    const canonicalCwd = fs.realpath(cwd);
+    return projects.find((project) => {
+      try {
+        if (!project.path) return false;
+        return isPathConfinedToRoot(fs.realpath(project.path), canonicalCwd);
+      } catch {
+        return false; // This project's folder is unavailable; another may still match.
+      }
+    })?.id;
+  } catch {
+    return undefined; // The caller then asks for an explicit project id.
+  }
+}
+
 /**
  * Confines a relative file path inside a repository root (rejects `..` or absolute paths).
  */

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerGitTreeCliAndTools } from '../server/cli-and-tools.js';
 import type { GitRunner } from '../server/git-exec.js';
+import { createRepoSessionOpener } from '../server/repo-session.js';
 import type { ProjectFsDeps } from '../server/project-repos.js';
 import { GIT_GRAPH_STYLES, GIT_TREE_STYLES } from '../app/styles.js';
 import { loadRepositoryGraph } from '../server/git-log-parser.js';
 import { copyText, copyViaTextarea } from '../app/clipboard.js';
-import { DEFAULT_GLOBAL_SETTINGS } from '../server/storage.js';
+import { DEFAULT_GLOBAL_SETTINGS } from '../shared/settings.js';
 
 type Reply = { code: number; stdout?: string; stderr?: string };
 
@@ -54,12 +55,17 @@ function buildCli(opts: { projects?: Array<{ id: string; name: string; path: str
       commitOrdering: 'date'
     })
   } as any;
+  const fs = opts.fs ?? fakeFs;
   registerGitTreeCliAndTools({
     zcc,
-    git,
-    fs: opts.fs ?? fakeFs,
-    storage,
-    readGlobalSettings: async () => ({ ...DEFAULT_GLOBAL_SETTINGS, maxDepthOfRepoSearch: 0, useMailmap: false })
+    fs,
+    openRepoSession: createRepoSessionOpener({
+      listProjects: () => zcc.sdk.projects.list(),
+      git,
+      fs,
+      storage,
+      readGlobalSettings: async () => ({ ...DEFAULT_GLOBAL_SETTINGS, maxDepthOfRepoSearch: 0, useMailmap: false })
+    })
   });
   return { run: (argv: string[], ctx: Record<string, unknown> = {}) => handlers.cli!.run(argv, { projectId: '', ...ctx }), git, tools };
 }
