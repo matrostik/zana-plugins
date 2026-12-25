@@ -464,10 +464,10 @@ describe('git-tree app UI tests', () => {
   it('exercises all GitActionDialogModal dialogs, ContextMenuOverlay actions, and RepoSettingsWidget controls', async () => {
     const React = await import('react');
     const { render } = await import('@testing-library/react');
-    const {
-      ContextMenuOverlay,
-      GitActionDialogModal
-    } = await import('../app/components/ContextMenuAndDialogs.js');
+    const { ContextMenuOverlay } = await import('../app/components/ContextMenu.js');
+    const { GitActionDialogModal } = await import(
+      '../app/components/dialogs/GitActionDialogModal.js'
+    );
     const { RepoSettingsWidget } = await import('../app/components/RepoSettingsWidget.js');
 
     const sampleCommit = makeSampleGraphData().commits[2];

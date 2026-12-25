@@ -7,7 +7,7 @@ import type {
   RepoSettings
 } from '../../server/types.js';
 import type { GitAction } from '../../shared/git-action.js';
-import type { ActiveGitDialog } from './ContextMenuAndDialogs.js';
+import type { ActiveGitDialog } from './dialogs/dialog-types.js';
 
 export interface RepoSettingsWidgetProps {
   open: boolean;

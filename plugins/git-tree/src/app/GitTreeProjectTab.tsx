@@ -46,12 +46,9 @@ import { ControlBar } from './components/ControlBar.js';
 import { FindWidget } from './components/FindWidget.js';
 import { CommitDetailsPane } from './components/CommitDetailsPane.js';
 import { copyText } from './clipboard.js';
-import {
-  ContextMenuOverlay,
-  GitActionDialogModal,
-  type ActiveGitDialog,
-  type ContextMenuTarget
-} from './components/ContextMenuAndDialogs.js';
+import { ContextMenuOverlay, type ContextMenuTarget } from './components/ContextMenu.js';
+import type { ActiveGitDialog } from './components/dialogs/dialog-types.js';
+import { GitActionDialogModal } from './components/dialogs/GitActionDialogModal.js';
 import { RepoSettingsWidget } from './components/RepoSettingsWidget.js';
 
 const ROW_HEIGHT = 28;
