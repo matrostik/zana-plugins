@@ -222,6 +222,15 @@ describe('CommitDetailsPane file list', () => {
 });
 
 describe('CommitDetailsPane diff and source panel', () => {
+  it('stays on the source view while another commit loads', () => {
+    const p = props({ selectedFilePath: 'src/a.ts' });
+    const { getByTestId, rerender } = render(<CommitDetailsPane {...p} />);
+    fireEvent.click(getByTestId('gg-view-source-btn'));
+    rerender(<CommitDetailsPane {...p} loading />);
+    rerender(<CommitDetailsPane {...p} />);
+    expect(getByTestId('gg-view-source-btn').className).toContain('gg-btn-active');
+  });
+
   const diffFile = {
     rawDiff: 'raw',
     isBinary: false,

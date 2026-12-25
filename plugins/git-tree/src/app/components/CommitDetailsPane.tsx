@@ -12,12 +12,12 @@ import type {
 } from '../../server/types.js';
 import { UNCOMMITTED_COMMIT_HASH } from '../../server/types.js';
 import {
-  buildSplitDiffRows,
   formatCommitTimestamp,
   tokenizeCommitMessage
 } from '../graph-layout.js';
 import { useDragResize } from '../hooks/useDragResize.js';
 import { ChangedFileList, type StagingHandlers } from './ChangedFileList.js';
+import { FileViewer, type FileHistoryHandlers, type FileViewMode } from './FileViewer.js';
 
 const STORAGE_FILES_WIDTH_KEY = 'zcc.gitTree.commitDetailsFilesWidth';
 const STORAGE_FILES_HEIGHT_KEY = 'zcc.gitTree.commitDetailsFilesHeight';
@@ -87,6 +87,7 @@ export interface CommitDetailsPaneProps {
   loadingContent?: boolean;
   onSelectFile: (file: GitFileChange) => void;
   onLoadFileContent?: (filePath: string) => void;
+  history?: FileHistoryHandlers;
   onMarkResolved?: (filePath: string) => void;
   /** Used only for the uncommitted changes, like `commitBox`. */
   staging?: StagingHandlers;
@@ -123,6 +124,7 @@ export function CommitDetailsPane({
   loadingContent,
   onSelectFile,
   onLoadFileContent,
+  history,
   onMarkResolved,
   staging,
   commitBox,
@@ -137,8 +139,8 @@ export function CommitDetailsPane({
   onCopyText,
   onClose
 }: CommitDetailsPaneProps) {
-  const [viewMode, setViewMode] = useState<'diff' | 'source'>('diff');
-  const diffViewerRef = useRef<HTMLDivElement | null>(null);
+  // Kept here because the viewer is removed while another commit loads.
+  const [viewMode, setViewMode] = useState<FileViewMode>('diff');
   const containerRef = useRef<HTMLDivElement | null>(null);
   const columnsRef = useRef<HTMLDivElement | null>(null);
   const fileListRef = useRef<HTMLDivElement | null>(null);
@@ -367,12 +369,6 @@ export function CommitDetailsPane({
     }
     return Object.keys(style).length > 0 ? style : undefined;
   }, [inline, paneHeight, paneWidth]);
-
-  useEffect(() => {
-    if (selectedFilePath && diffViewerRef.current) {
-      diffViewerRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    }
-  }, [selectedFilePath]);
 
   const reviewedSet = useMemo(
     () => new Set(codeReview?.reviewedFiles ?? []),
@@ -647,238 +643,23 @@ export function CommitDetailsPane({
             )}
 
             <div className="gg-details-col-diff">
-              {selectedFilePath ? (
-                <div className="gg-diff-viewer" data-testid="gg-diff-viewer" ref={diffViewerRef}>
-                  <div className="gg-diff-toolbar">
-                    <span
-                      style={{
-                        fontFamily: 'var(--font-mono, monospace)',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                        fontWeight: 600
-                      }}
-                      title={selectedFilePath}
-                    >
-                      {selectedFilePath}
-                    </span>
-                    {selectedFileStaged !== undefined && (
-                      <span className="gg-file-badge" data-testid="gg-diff-side">
-                        {selectedFileStaged ? 'staged' : 'unstaged'}
-                      </span>
-                    )}
-                    <div className="gg-flex-row gg-gap-4">
-                      <button
-                        type="button"
-                        className={`gg-btn gg-btn-pad-8 ${viewMode === 'diff' ? 'gg-btn-active' : ''}`}
-                        onClick={() => setViewMode('diff')}
-                        data-testid="gg-view-diff-btn"
-                        title="View diff changes"
-                      >
-                        Diff
-                      </button>
-                      <button
-                        type="button"
-                        className={`gg-btn gg-btn-pad-8 ${viewMode === 'source' ? 'gg-btn-active' : ''}`}
-                        onClick={() => {
-                          setViewMode('source');
-                          if (selectedFilePath && !fileContent) {
-                            onLoadFileContent?.(selectedFilePath);
-                          }
-                        }}
-                        data-testid="gg-view-source-btn"
-                        title="View full source code"
-                      >
-                        Source Code
-                      </button>
-
-                      {viewMode === 'diff' && (
-                        <>
-                          <button
-                            type="button"
-                            className={`gg-btn gg-btn-compact-11 ${diffViewMode === 'unified' ? 'gg-btn-active' : ''}`}
-                            onClick={() => onChangeDiffViewMode('unified')}
-                            data-testid="gg-diff-unified-btn"
-                          >
-                            Unified
-                          </button>
-                          <button
-                            type="button"
-                            className={`gg-btn gg-btn-compact-11 ${diffViewMode === 'split' ? 'gg-btn-active' : ''}`}
-                            onClick={() => onChangeDiffViewMode('split')}
-                            data-testid="gg-diff-split-btn"
-                          >
-                            Split
-                          </button>
-                        </>
-                      )}
-
-                      <button
-                        type="button"
-                        className="gg-btn gg-btn-icon gg-btn-compact-11"
-                        title={viewMode === 'source' ? 'Copy file content' : 'Copy diff'}
-                        onClick={() =>
-                          onCopyText(
-                            viewMode === 'source'
-                              ? (fileContent?.content ?? '')
-                              : (fileDiff?.rawDiff ?? ''),
-                            viewMode === 'source' ? 'Source code' : 'Diff'
-                          )
-                        }
-                      >
-                        📋
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="gg-diff-content-scroll">
-                    {viewMode === 'source' ? (
-                      loadingContent ? (
-                        <div className="gg-empty gg-pad-16">
-                          Loading source code…
-                        </div>
-                      ) : !fileContent ? (
-                        <div className="gg-empty gg-pad-16">
-                          No source code available for this file.
-                        </div>
-                      ) : fileContent.isBinary ? (
-                        <div className="gg-empty gg-pad-16">
-                          Binary file — cannot display text content.
-                        </div>
-                      ) : (
-                        <table className="gg-source-table" data-testid="gg-source-code-table">
-                          <tbody>
-                            {fileContent.content.split(/\r?\n/).map((line, idx) => (
-                              <tr key={idx} className="gg-source-line">
-                                <td className="gg-diff-gutter">{idx + 1}</td>
-                                <td className="gg-diff-code">{line || ' '}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      )
-                    ) : loadingDiff ? (
-                      <div className="gg-empty gg-pad-16">
-                        Loading diff…
-                      </div>
-                    ) : !fileDiff ? (
-                      <div className="gg-empty gg-pad-16">
-                        Select a file to inspect its diff.
-                      </div>
-                    ) : fileDiff.isBinary ? (
-                      <div className="gg-empty gg-pad-16">
-                        Binary file changed — inline text diff not available.
-                      </div>
-                    ) : fileDiff.hunks.length === 0 ? (
-                      <div className="gg-empty gg-pad-16">
-                        No textual diff hunks (empty file or mode-only change).
-                      </div>
-                    ) : diffViewMode === 'unified' ? (
-                      <table className="gg-diff-table" data-testid="gg-diff-unified-table">
-                        <tbody>
-                          {fileDiff.hunks.map((hunk, hIdx) => (
-                            <React.Fragment key={hIdx}>
-                              <tr className="gg-diff-hunk-header">
-                                <td colSpan={3} className="gg-diff-code">
-                                  {hunk.header}
-                                </td>
-                              </tr>
-                              {hunk.lines.map((line, lIdx) => (
-                                <tr
-                                  key={`${hIdx}-${lIdx}`}
-                                  className={
-                                    line.type === 'add'
-                                      ? 'gg-diff-line-add'
-                                      : line.type === 'del'
-                                        ? 'gg-diff-line-del'
-                                        : ''
-                                  }
-                                >
-                                  <td className="gg-diff-gutter">
-                                    {line.oldLineNumber ?? ''}
-                                  </td>
-                                  <td className="gg-diff-gutter">
-                                    {line.newLineNumber ?? ''}
-                                  </td>
-                                  <td className="gg-diff-code">
-                                    {line.type === 'add'
-                                      ? `+${line.content}`
-                                      : line.type === 'del'
-                                        ? `-${line.content}`
-                                        : ` ${line.content}`}
-                                  </td>
-                                </tr>
-                              ))}
-                            </React.Fragment>
-                          ))}
-                        </tbody>
-                      </table>
-                    ) : (
-                      <table className="gg-diff-table" data-testid="gg-diff-split-table">
-                        <tbody>
-                          {fileDiff.hunks.map((hunk, hIdx) => {
-                            const splitRows = buildSplitDiffRows(hunk);
-                            return (
-                              <React.Fragment key={hIdx}>
-                                <tr className="gg-diff-hunk-header">
-                                  <td colSpan={4} className="gg-diff-code">
-                                    {hunk.header}
-                                  </td>
-                                </tr>
-                                {splitRows.map((row, rIdx) => (
-                                  <tr key={`${hIdx}-${rIdx}`}>
-                                    <td
-                                      className={`gg-diff-gutter ${
-                                        row.leftType === 'del' ? 'gg-diff-line-del' : ''
-                                      }`}
-                                    >
-                                      {row.leftLineNumber ?? ''}
-                                    </td>
-                                    <td
-                                      className={`gg-diff-code gg-diff-half-width ${
-                                        row.leftType === 'del' ? 'gg-diff-line-del' : ''
-                                      }`}
-                                    >
-                                      {row.leftContent}
-                                    </td>
-                                    <td
-                                      className={`gg-diff-gutter ${
-                                        row.rightType === 'add' ? 'gg-diff-line-add' : ''
-                                      }`}
-                                    >
-                                      {row.rightLineNumber ?? ''}
-                                    </td>
-                                    <td
-                                      className={`gg-diff-code gg-diff-half-width ${
-                                        row.rightType === 'add' ? 'gg-diff-line-add' : ''
-                                      }`}
-                                    >
-                                      {row.rightContent}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </React.Fragment>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    )}
-                  </div>
-                </div>
-              ) : (
-                <div
-                  className="gg-empty"
-                  style={{
-                    height: '100%',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '24px'
-                  }}
-                >
-                  Select a file from the list to inspect changes.
-                </div>
-              )}
+              <FileViewer
+                viewMode={viewMode}
+                onChangeViewMode={setViewMode}
+                history={history}
+                version={fileChanges}
+                dateFormat={dateFormat}
+                selectedFilePath={selectedFilePath}
+                selectedFileStaged={selectedFileStaged}
+                fileDiff={fileDiff}
+                loadingDiff={loadingDiff}
+                fileContent={fileContent}
+                loadingContent={loadingContent}
+                diffViewMode={diffViewMode}
+                onLoadFileContent={onLoadFileContent}
+                onChangeDiffViewMode={onChangeDiffViewMode}
+                onCopyText={onCopyText}
+              />
             </div>
           </div>
         </div>

@@ -1,7 +1,8 @@
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import { findProjectContaining, type ProjectFsDeps } from './project-repos.js';
 import type { OpenRepoSession, RepoSession } from './repo-session.js';
-import { asRecord, asString } from './rpc-args.js';
+import { asRecord, asString, readPageSize } from './rpc-args.js';
+import type { CommitSearchField } from './types.js';
 
 const DEFAULT_CLI_COMMITS = 25;
 const DEFAULT_TOOL_COMMITS = 30;
@@ -32,6 +33,21 @@ const COMMANDS = [
     name: 'diff',
     summary: 'Show file diff',
     usage: 'zcc git-tree diff [--project <id>] --commit <sha> --file <path>'
+  },
+  {
+    name: 'history',
+    summary: 'List the commits that changed a file, following renames',
+    usage: 'zcc git-tree history [--project <id>] --file <path> [--commit <sha>] [--max-count 100]'
+  },
+  {
+    name: 'blame',
+    summary: 'Show which commit last changed each line of a file',
+    usage: 'zcc git-tree blame [--project <id>] --file <path> [--commit <sha>] [--lines 10,40]'
+  },
+  {
+    name: 'search',
+    summary: 'Search the commits of every branch and tag by message, author and hash, or by changed code',
+    usage: 'zcc git-tree search [--project <id>] <text> [--in message|code] [--max-count 100]'
   },
   {
     name: 'remotes',
@@ -93,6 +109,34 @@ const CLI_HANDLERS: Record<string, (session: RepoSession, args: CliArgs) => Prom
     return session.diff({ commitHash, fromHash: args.flag('--from'), filePath });
   },
 
+  async history(session, args) {
+    const filePath = args.flag('--file') ?? args.nextPositional();
+    if (!filePath) throw new Error('Missing --file <relativePath> for history.');
+    return session.fileHistory({
+      filePath,
+      commitHash: args.flag('--commit') ?? args.nextPositional() ?? 'HEAD',
+      maxCommits: readPageSize(args.flag('--max-count'))
+    });
+  },
+
+  async blame(session, args) {
+    const filePath = args.flag('--file') ?? args.nextPositional();
+    if (!filePath) throw new Error('Missing --file <relativePath> for blame.');
+    return session.blame({
+      filePath,
+      commitHash: args.flag('--commit') ?? args.nextPositional() ?? 'HEAD',
+      lines: args.flag('--lines')
+    });
+  },
+
+  async search(session, args) {
+    return session.search({
+      query: args.flag('--query') ?? args.nextPositional() ?? '',
+      field: readSearchField(args.flag('--in')),
+      maxCommits: readPageSize(args.flag('--max-count'))
+    });
+  },
+
   async log(session, args) {
     const branchList = args.flag('--branches') || undefined;
     const branches = branchList
@@ -111,6 +155,12 @@ const CLI_HANDLERS: Record<string, (session: RepoSession, args: CliArgs) => Prom
   }
 };
 
+function readSearchField(value: string | undefined): CommitSearchField {
+  if (!value || value === 'message') return 'message';
+  if (value === 'code') return 'code';
+  throw new Error(`Cannot search in ${value}. Expected message or code.`);
+}
+
 async function runCli(
   deps: { zcc: ZccPluginApi; fs: ProjectFsDeps; openRepoSession: OpenRepoSession },
   argv: string[],
@@ -120,7 +170,7 @@ async function runCli(
   if (sub === '--help' || sub === '-h' || sub === 'help') {
     return {
       exitCode: 0,
-      stdout: 'Usage: zcc git-tree <repos|log|details|compare|diff|remotes> [--project <id>]\n'
+      stdout: `Usage: zcc git-tree <${Object.keys(CLI_HANDLERS).join('|')}> [--project <id>]\n`
     };
   }
 
@@ -141,7 +191,7 @@ async function runCli(
     const session = await deps.openRepoSession({ projectId, subRepoRelPath: args.flag('--repo') });
     if (!Object.hasOwn(CLI_HANDLERS, sub)) {
       throw new Error(
-        `Unknown subcommand: ${sub}. Expected repos, log, details, compare, diff, or remotes.`
+        `Unknown subcommand: ${sub}. Expected one of: ${Object.keys(CLI_HANDLERS).join(', ')}.`
       );
     }
     const result = await CLI_HANDLERS[sub](session, args);
@@ -156,7 +206,7 @@ const TOOL_PARAMETERS = {
   properties: {
     action: {
       type: 'string',
-      enum: ['log', 'details', 'compare', 'diff'],
+      enum: ['log', 'details', 'compare', 'diff', 'history', 'blame', 'search'],
       description: 'Inspection action to perform'
     },
     projectId: {
@@ -169,11 +219,11 @@ const TOOL_PARAMETERS = {
     },
     maxCommits: {
       type: 'number',
-      description: 'Maximum commits to load for action="log" (default 30)'
+      description: 'Maximum commits to return for log, history and search (default 30, at most 200)'
     },
     commit: {
       type: 'string',
-      description: 'Commit SHA or "*" for uncommitted changes (used by details and diff)'
+      description: 'Commit SHA, or "*" for uncommitted changes (used by details, diff, history and blame; default HEAD)'
     },
     fromCommit: {
       type: 'string',
@@ -185,7 +235,21 @@ const TOOL_PARAMETERS = {
     },
     filePath: {
       type: 'string',
-      description: 'Repository-relative file path for action="diff"'
+      description: 'Repository-relative file path for diff, history and blame'
+    },
+    lines: {
+      type: 'string',
+      description: 'Line range for action="blame", such as "10,40" (default: the whole file)'
+    },
+    query: {
+      type: 'string',
+      description: 'Text to find for action="search"'
+    },
+    searchIn: {
+      type: 'string',
+      enum: ['message', 'code'],
+      description:
+        'For action="search": commit message, author and hash (default), or code that a commit added or removed'
     }
   },
   required: ['action']
@@ -209,13 +273,25 @@ async function inspect(session: RepoSession, input: Record<string, unknown>): Pr
     return session.diff({ commitHash, fromHash: fromHash || undefined, filePath });
   }
 
-  const { maxCommits } = input;
-  return session.graph({
-    maxCommits:
-      typeof maxCommits === 'number' && Number.isFinite(maxCommits)
-        ? Math.max(1, Math.min(MAX_TOOL_COMMITS, Math.floor(maxCommits)))
-        : DEFAULT_TOOL_COMMITS
-  });
+  const maxCommits = Math.min(MAX_TOOL_COMMITS, readPageSize(input.maxCommits, DEFAULT_TOOL_COMMITS));
+
+  if (action === 'history' || action === 'blame') {
+    const filePath = asString(input, 'filePath');
+    if (!filePath) throw new Error(`filePath is required for action="${action}".`);
+    return action === 'history'
+      ? session.fileHistory({ commitHash, filePath, maxCommits })
+      : session.blame({ commitHash, filePath, lines: asString(input, 'lines') || undefined });
+  }
+
+  if (action === 'search') {
+    return session.search({
+      query: asString(input, 'query'),
+      field: readSearchField(asString(input, 'searchIn')),
+      maxCommits
+    });
+  }
+
+  return session.graph({ maxCommits });
 }
 
 /** Registers the `zcc git-tree` command and the agent inspection tool. */
@@ -228,7 +304,7 @@ export function registerGitTreeCliAndTools(deps: {
 
   zcc.cli.register({
     name: 'git-tree',
-    summary: 'Inspect project Git Tree commits, branches, comparisons, diffs, and remotes',
+    summary: 'Inspect project Git Tree commits, branches, comparisons, diffs, file history, blame, and remotes',
     commands: COMMANDS,
     run: (argv, ctx) => runCli(deps, argv, ctx)
   });
@@ -236,7 +312,7 @@ export function registerGitTreeCliAndTools(deps: {
   const tool = {
     name: 'git_tree_inspect',
     description:
-      'Inspect the Git commit tree/graph, commit details, two-commit comparisons, or file diffs for a registered Zana project.',
+      'Inspect the Git commit tree/graph, commit details, two-commit comparisons, file diffs, file history, or blame, or search all commits, for a registered Zana project.',
     parameters: TOOL_PARAMETERS,
     async execute(rawInput: unknown, ctx: { projectId: string }) {
       const input = asRecord(rawInput);

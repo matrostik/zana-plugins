@@ -11,10 +11,10 @@ import {
 } from './types.js';
 
 const FIELD_SEP = '\x1f';
-const RECORD_SEP = '\x1e';
+export const RECORD_SEP = '\x1e';
 
 // Format: %H | %h | %P | %an | %ae | %at | %cn | %ce | %ct | %s
-const GIT_LOG_FORMAT = [
+const GIT_LOG_FIELDS = [
   '%H',
   '%h',
   '%P',
@@ -25,7 +25,11 @@ const GIT_LOG_FORMAT = [
   '%ce',
   '%ct',
   '%s'
-].join(FIELD_SEP) + RECORD_SEP;
+].join(FIELD_SEP);
+/** For output that `parseGitLogOutput` reads. */
+export const GIT_LOG_FORMAT = GIT_LOG_FIELDS + RECORD_SEP;
+/** The same with the separator first, for output that adds changed files after each commit. */
+export const GIT_LOG_WITH_FILES_FORMAT = RECORD_SEP + GIT_LOG_FIELDS;
 
 export interface ParsedRefsResult {
   headHash: string | null;

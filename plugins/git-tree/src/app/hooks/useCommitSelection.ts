@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   CodeReviewRecord,
+  FileBlame,
   GitCommitComparison,
   GitCommitDetails,
   GitFileChange,
@@ -39,6 +40,8 @@ export function useCommitSelection(
   // Responses can arrive out of order; only the newest request of each kind may update state.
   const diffRequestRef = useRef(0);
   const contentRequestRef = useRef(0);
+  /** The file to open once the selected commit has loaded, instead of its first one. */
+  const preferredFileRef = useRef<string | null>(null);
   const shownRef = useRef<{ callRepo: RepoCall; selection: string } | null>(null);
 
   /** The commit whose files are shown, and what they are compared with (null: its parent). */
@@ -148,11 +151,13 @@ export function useCommitSelection(
       .attempt(async () => {
         const files = await loadSelection(isCancelled);
         if (cancelled) return;
+        const preferred = files.find((f) => f.newPath === preferredFileRef.current);
+        preferredFileRef.current = null;
         // Keep the open file, on its other side if it has just been staged or unstaged.
         const sameFile = files.filter((f) => isRefresh && f.newPath === selectedFilePath);
         const sameSide = sameFile.find((f) => f.staged === selectedFileStaged);
-        const file = sameSide ?? sameFile[0] ?? files[0];
-        if (file) void selectFile(file, { quiet: Boolean(sameSide) });
+        const file = preferred ?? sameSide ?? sameFile[0] ?? files[0];
+        if (file) void selectFile(file, { quiet: file === sameSide });
         // The changes that were shown have been committed or discarded.
         else if (isRefresh) select(null);
       }, isCancelled)
@@ -178,9 +183,28 @@ export function useCommitSelection(
 
   /** Shows one commit; null closes the details. */
   const select = useCallback((hash: string | null) => {
+    preferredFileRef.current = null;
     setSelectedHash(hash);
     setCompareWithHash(null);
   }, []);
+
+  /** Shows one commit with the given file open. */
+  const openFile = (hash: string, filePath: string) => {
+    const isShown = hash === selectedHash && !compareWithHash && details?.hash === hash;
+    const file = isShown ? details.fileChanges.find((f) => f.newPath === filePath) : undefined;
+    if (file) {
+      void selectFile(file);
+      return;
+    }
+    select(hash);
+    preferredFileRef.current = filePath;
+  };
+
+  /** Its identity changes with the commit, which tells the blame view to start over. */
+  const loadBlame = useCallback(
+    (filePath: string) => callRepo<FileBlame>('getBlame', { commitHash: toHash, filePath }),
+    [callRepo, toHash]
+  );
 
   return {
     selectedHash,
@@ -198,6 +222,8 @@ export function useCommitSelection(
     fileContent,
     loadingContent,
     select,
+    openFile,
+    loadBlame,
     /** Moves the selection but keeps an active comparison. */
     moveTo: setSelectedHash,
     /** A plain click selects or deselects; a click with Ctrl/Cmd compares with the selection. */

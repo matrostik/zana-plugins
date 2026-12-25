@@ -12,6 +12,7 @@ import {
   loadFileContent,
   loadFileDiff
 } from './git-details-diff.js';
+import { loadFileBlame, loadFileHistory, searchCommits } from './file-history.js';
 import { loadFingerprint } from './fingerprint.js';
 import type { GitRunner } from './git-exec.js';
 import { loadRepositoryGraph, parseGitRemotesOutput } from './git-log-parser.js';
@@ -23,7 +24,11 @@ import {
 } from './project-repos.js';
 import type { GitGraphStorage } from './storage.js';
 import type {
+  CommitSearchField,
+  CommitSearchResult,
   DiscoveredRepo,
+  FileBlame,
+  FileHistory,
   GitCommitComparison,
   GitCommitDetails,
   GitFileContent,
@@ -79,6 +84,12 @@ export interface RepoSession {
   compare(fromHash: string, toHash: string): Promise<GitCommitComparison>;
   diff(request: FileDiffRequest): Promise<GitFileDiff>;
   content(commitHash: string, filePath: string, staged?: boolean): Promise<GitFileContent>;
+  /** Commits that changed a file, newest first, following renames. */
+  fileHistory(request: { commitHash: string; filePath: string; maxCommits: number }): Promise<FileHistory>;
+  /** Which commit last changed each line; `lines` limits it to a range such as `10,40`. */
+  blame(request: { commitHash: string; filePath: string; lines?: string }): Promise<FileBlame>;
+  /** Searches every branch, remote branch and tag, not only the commits in the graph. */
+  search(request: { query: string; field: CommitSearchField; maxCommits: number }): Promise<CommitSearchResult>;
   tag(tagName: string): Promise<GitTagDetails>;
   remotes(): Promise<GitRemoteInfo[]>;
   pullRequestUrl(sourceBranch: string): Promise<string | null>;
@@ -151,6 +162,9 @@ export function createRepoSessionOpener(deps: RepoSessionDeps): OpenRepoSession 
       diff: (request) => loadFileDiff({ ...repo, ...request }),
       content: (commitHash, filePath, staged) =>
         loadFileContent({ ...repo, commitHash, filePath, staged }),
+      fileHistory: (request) => loadFileHistory({ ...repo, ...request }),
+      blame: (request) => loadFileBlame({ ...repo, ...request }),
+      search: (request) => searchCommits({ ...repo, ...request }),
       tag: (tagName) => getTagDetails({ ...repo, tagName }),
       remotes,
       pullRequestUrl: async (sourceBranch) =>
