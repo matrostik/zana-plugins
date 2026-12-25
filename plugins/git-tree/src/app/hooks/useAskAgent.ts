@@ -6,6 +6,8 @@ export interface AskAgentTarget {
   commitHash: string;
   fromHash?: string;
   filePath?: string;
+  /** Ask about the unresolved conflicts instead of the change itself. */
+  topic?: 'conflicts';
 }
 
 function useOptionalNavigate(): ReturnType<typeof useZccNavigate> | null {

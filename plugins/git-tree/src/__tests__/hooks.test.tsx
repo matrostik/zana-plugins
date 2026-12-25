@@ -149,10 +149,10 @@ describe('useDragResize', () => {
 describe('useCommitSelection', () => {
   const setup = (call: RpcHandler) => {
     const callRepo = (async (method: string, args = {}) => call(method, args)) as RepoCall;
-    return renderHook(() => {
+    return renderHook(({ version }) => {
       const { banner, notifier } = useNotifier();
-      return { banner, selection: useCommitSelection(callRepo, notifier) };
-    });
+      return { banner, selection: useCommitSelection(callRepo, notifier, version) };
+    }, { initialProps: { version: 1 } });
   };
 
   it('ignores details and errors that arrive for an earlier selection', async () => {
@@ -188,6 +188,32 @@ describe('useCommitSelection', () => {
     expect(calls).toContainEqual(['getFileDiff', expect.objectContaining({ fromHash: 'one', commitHash: 'two' })]);
     await act(() => result.current.selection.startReview());
     expect(calls.at(-1)).toEqual(['codeReviewStart', range]);
+  });
+
+  it('refreshes uncommitted changes with the graph, keeping the open file, and closes when none are left', async () => {
+    let files = [file('a.ts'), file('b.ts')];
+    const { result, rerender } = setup((method) =>
+      method === 'getCommitDetails' ? { details: { hash: '*', fileChanges: files }, codeReview: null } : {}
+    );
+    act(() => result.current.selection.select('*'));
+    await waitFor(() => expect(result.current.selection.selectedFilePath).toBe('a.ts'));
+    await act(() => result.current.selection.selectFile(files[1]));
+    files = [file('b.ts')];
+    rerender({ version: 2 });
+    await waitFor(() => expect(result.current.selection.details?.fileChanges).toHaveLength(1));
+    expect(result.current.selection.selectedFilePath).toBe('b.ts');
+    files = [];
+    rerender({ version: 3 });
+    await waitFor(() => expect(result.current.selection.selectedHash).toBeNull());
+  });
+
+  it('does not reload an ordinary commit with the graph', async () => {
+    const call = vi.fn(() => ({ details: { hash: 'one', fileChanges: [] }, codeReview: null }));
+    const { result, rerender } = setup(call);
+    act(() => result.current.selection.select('one'));
+    await waitFor(() => expect(result.current.selection.details).not.toBeNull());
+    rerender({ version: 2 });
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it('a second plain click closes the details', async () => {
@@ -255,14 +281,14 @@ describe('useRepoGraph and useGitActions', () => {
     expect(result.current.banner).toEqual({ kind: 'info', text: 'Nothing to push' });
   });
 
-  it('shows the error of a failed action and does not reload', async () => {
+  it('shows the error of a failed action and reloads, because a conflict changes the repository', async () => {
     const { result } = setup();
     await waitFor(() => expect(loads()).toHaveLength(1));
     runResult = () => {
       throw new Error('conflict');
     };
     await act(() => result.current.actions.run({ kind: 'merge', target: 'dev' }));
-    expect(loads()).toHaveLength(1);
+    expect(loads()).toHaveLength(2);
     expect(result.current.banner).toEqual({ kind: 'error', text: 'conflict' });
   });
 });
