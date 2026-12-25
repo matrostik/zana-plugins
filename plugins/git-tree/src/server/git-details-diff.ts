@@ -20,6 +20,9 @@ const HEADER_END = '\x1e';
 // Git for Windows only recognises `NUL` as the empty side of `diff --no-index`.
 const NULL_DEVICE = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
+/** `git status` codes for a file with an unresolved conflict. */
+const UNMERGED_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+
 function normalizeStatusChar(raw: string): FileChangeStatus {
   const first = raw.trim().charAt(0).toUpperCase();
   if (first === 'A' || first === 'M' || first === 'D' || first === 'R' || first === 'C' || first === 'U') {
@@ -153,6 +156,18 @@ export function parsePorcelainFileChanges(stdout: string, includeUntracked: bool
         deletions: null,
         staged: false,
         untracked: true
+      });
+      continue;
+    }
+
+    if (UNMERGED_CODES.has(x + y)) {
+      changes.push({
+        oldPath: pathPart,
+        newPath: pathPart,
+        status: 'M',
+        additions: null,
+        deletions: null,
+        conflicted: true
       });
       continue;
     }

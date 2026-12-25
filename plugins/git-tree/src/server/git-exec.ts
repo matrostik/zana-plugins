@@ -185,6 +185,8 @@ export function createTempFileGitRunner(): GitRunner {
             env: {
               ...process.env,
               GIT_TERMINAL_PROMPT: '0',
+              // Nobody can use an editor here; accept the prepared message instead of waiting.
+              GIT_EDITOR: 'true',
               GCM_INTERACTIVE: 'never',
               LC_ALL: 'C'
             }

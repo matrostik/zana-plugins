@@ -96,7 +96,15 @@ export type GitAction =
   | { kind: 'stash-pop'; selector?: string; reinstateIndex?: boolean }
   | { kind: 'stash-apply'; selector?: string; reinstateIndex?: boolean }
   | { kind: 'stash-drop'; selector?: string }
-  | { kind: 'stash-branch'; branchName: string; selector?: string };
+  | { kind: 'stash-branch'; branchName: string; selector?: string }
+  // Stopped operations and conflicts
+  | { kind: 'operation-continue'; operation: GitOperation }
+  | { kind: 'operation-skip'; operation: GitOperation }
+  | { kind: 'operation-abort'; operation: GitOperation }
+  | { kind: 'mark-resolved'; filePath: string };
+
+/** Operations that can stop half-way, named as their git command. */
+export type GitOperation = 'merge' | 'rebase' | 'cherry-pick' | 'revert';
 
 export type ResetMode = 'soft' | 'mixed' | 'hard';
 export type PushForceMode = 'none' | 'force-with-lease' | 'force';
@@ -113,6 +121,8 @@ type FieldReader = 'text' | 'optional-text' | 'flag' | 'number' | readonly strin
 type FieldReaders = {
   [K in GitActionKind]: Record<Exclude<keyof GitActionOf<K>, 'kind'>, FieldReader>;
 };
+
+const OPERATIONS: readonly GitOperation[] = ['merge', 'rebase', 'cherry-pick', 'revert'];
 
 const FIELDS: FieldReaders = {
   init: { initialBranch: 'optional-text' },
@@ -188,7 +198,11 @@ const FIELDS: FieldReaders = {
   'stash-pop': { selector: 'optional-text', reinstateIndex: 'flag' },
   'stash-apply': { selector: 'optional-text', reinstateIndex: 'flag' },
   'stash-drop': { selector: 'optional-text' },
-  'stash-branch': { branchName: 'text', selector: 'optional-text' }
+  'stash-branch': { branchName: 'text', selector: 'optional-text' },
+  'operation-continue': { operation: OPERATIONS },
+  'operation-skip': { operation: OPERATIONS },
+  'operation-abort': { operation: OPERATIONS },
+  'mark-resolved': { filePath: 'text' }
 };
 
 function readField(value: unknown, reader: FieldReader): string | boolean | number | undefined {

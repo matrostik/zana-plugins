@@ -1,5 +1,5 @@
 import type { RepoSession } from './repo-session.js';
-import type { GitFileChange } from './types.js';
+import type { GitFileChange, OperationState } from './types.js';
 import { UNCOMMITTED_COMMIT_HASH } from './types.js';
 
 const MAX_DIFF_CHARS = 12_000;
@@ -79,5 +79,29 @@ export async function buildCommitPrompt(
   return {
     prompt: `${request.question || defaultQuestion(request)}\n\n---\n${context}`,
     title: `Git Tree: ${subject}`
+  };
+}
+
+/** Builds the message for asking an agent to resolve the current conflicts. */
+export function buildConflictPrompt(
+  location: RepoSession['location'],
+  state: OperationState | null
+): { prompt: string; title: string } {
+  if (!state || state.conflictedFiles.length === 0) {
+    throw new Error('There are no conflicts left to resolve.');
+  }
+  const { kind, conflictedFiles } = state;
+  return {
+    title: 'Git Tree: Resolve conflicts',
+    prompt: [
+      'Resolve the merge conflicts in the files below. Keep the intent of both sides, and explain any choice that was not obvious.',
+      `Edit the files only. Do not commit, and do not continue, skip or abort the ${kind ?? 'operation'}: I will review the result and do that myself.`,
+      '',
+      '---',
+      `Repository: ${location.subRepoRelPath || '.'}`,
+      `Operation in progress: ${kind ?? 'none'}`,
+      `Conflicted files (${conflictedFiles.length}):`,
+      ...conflictedFiles.map((file) => `- ${file}`)
+    ].join('\n')
   };
 }
