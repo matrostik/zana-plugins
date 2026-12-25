@@ -9,6 +9,7 @@ import type {
   GitActionOutcome,
   SigningSettings
 } from './git-actions/run-git.js';
+import { stagingActions } from './git-actions/staging-actions.js';
 import { workingTreeActions } from './git-actions/working-tree-actions.js';
 import { assertSafeGitToken, type GitRunner } from './git-exec.js';
 import type { GitRemoteInfo, GitTagDetails, PullRequestConfig } from './types.js';
@@ -21,6 +22,7 @@ const HANDLERS: GitActionHandlers<GitActionKind> = {
   ...remoteActions,
   ...commitActions,
   ...workingTreeActions,
+  ...stagingActions,
   ...operationActions
 };
 

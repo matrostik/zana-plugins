@@ -2,6 +2,7 @@ import type { GitOperation } from '../../shared/git-action.js';
 import { loadOperationState } from '../operation-state.js';
 import { validateRepoRelativeFilePath } from '../project-repos.js';
 import {
+  literalPathspec,
   refuse,
   runGit,
   type GitActionContext,
@@ -46,8 +47,7 @@ export const operationActions: GitActionHandlers<
 
   async 'mark-resolved'(ctx, action) {
     const filePath = validateRepoRelativeFilePath(action.filePath);
-    // Status paths start at the repository root and may contain wildcard characters.
-    const pathspec = `:(top,literal)${filePath}`;
+    const pathspec = literalPathspec(filePath);
     const markers = await ctx.git({
       cwd: ctx.cwd,
       args: ['grep', '-q', '-E', '-e', CONFLICT_MARKER, '--', pathspec]

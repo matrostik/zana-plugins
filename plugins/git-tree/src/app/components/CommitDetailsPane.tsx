@@ -10,14 +10,14 @@ import type {
   GitFileDiff,
   IssueLinkingRule
 } from '../../server/types.js';
+import { UNCOMMITTED_COMMIT_HASH } from '../../server/types.js';
 import {
-  buildFileTree,
   buildSplitDiffRows,
   formatCommitTimestamp,
-  tokenizeCommitMessage,
-  type FileTreeNode
+  tokenizeCommitMessage
 } from '../graph-layout.js';
 import { useDragResize } from '../hooks/useDragResize.js';
+import { ChangedFileList, type StagingHandlers } from './ChangedFileList.js';
 
 const STORAGE_FILES_WIDTH_KEY = 'zcc.gitTree.commitDetailsFilesWidth';
 const STORAGE_FILES_HEIGHT_KEY = 'zcc.gitTree.commitDetailsFilesHeight';
@@ -80,6 +80,7 @@ export interface CommitDetailsPaneProps {
   issueRules: readonly IssueLinkingRule[];
   codeReview: CodeReviewRecord | null;
   selectedFilePath: string | null;
+  selectedFileStaged?: boolean;
   fileDiff: GitFileDiff | null;
   loadingDiff: boolean;
   fileContent?: GitFileContent | null;
@@ -87,6 +88,9 @@ export interface CommitDetailsPaneProps {
   onSelectFile: (file: GitFileChange) => void;
   onLoadFileContent?: (filePath: string) => void;
   onMarkResolved?: (filePath: string) => void;
+  /** Used only for the uncommitted changes, like `commitBox`. */
+  staging?: StagingHandlers;
+  commitBox?: React.ReactNode;
   onChangeFileViewType: (viewType: FileViewType) => void;
   onToggleCompactFolders: () => void;
   onChangeDiffViewMode: (mode: DiffViewMode) => void;
@@ -112,6 +116,7 @@ export function CommitDetailsPane({
   issueRules,
   codeReview,
   selectedFilePath,
+  selectedFileStaged,
   fileDiff,
   loadingDiff,
   fileContent,
@@ -119,6 +124,8 @@ export function CommitDetailsPane({
   onSelectFile,
   onLoadFileContent,
   onMarkResolved,
+  staging,
+  commitBox,
   onChangeFileViewType,
   onToggleCompactFolders,
   onChangeDiffViewMode,
@@ -130,7 +137,6 @@ export function CommitDetailsPane({
   onCopyText,
   onClose
 }: CommitDetailsPaneProps) {
-  const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useState<'diff' | 'source'>('diff');
   const diffViewerRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -141,6 +147,10 @@ export function CommitDetailsPane({
     if (mode === 'comparison') return comparison?.fileChanges ?? [];
     return details?.fileChanges ?? [];
   }, [mode, details, comparison]);
+
+  const isWorkingTree = mode === 'single' && details?.hash === UNCOMMITTED_COMMIT_HASH;
+  // A partly staged file is listed twice.
+  const fileCount = useMemo(() => new Set(fileChanges.map((c) => c.newPath)).size, [fileChanges]);
 
   const commitKey =
     mode === 'comparison'
@@ -225,7 +235,10 @@ export function CommitDetailsPane({
           actualItemsHeight = fileChanges.length * 26 + 8;
         }
 
-        const neededHeight = Math.max(listEl.scrollHeight + 48, actualItemsHeight + 48);
+        const commitBoxHeight =
+          colEl.querySelector<HTMLElement>('.gg-commit-box')?.offsetHeight ?? 0;
+        const neededHeight =
+          Math.max(listEl.scrollHeight, actualItemsHeight) + 48 + commitBoxHeight;
         const targetHeight =
           neededHeight > halfHeight
             ? halfHeight
@@ -361,22 +374,10 @@ export function CommitDetailsPane({
     }
   }, [selectedFilePath]);
 
-  const fileTree = useMemo(
-    () => buildFileTree(fileChanges, compactFolders),
-    [fileChanges, compactFolders]
-  );
-
   const reviewedSet = useMemo(
     () => new Set(codeReview?.reviewedFiles ?? []),
     [codeReview]
   );
-
-  const toggleFolder = (folderPath: string) => {
-    setCollapsedFolders((prev) => ({
-      ...prev,
-      [folderPath]: !prev[folderPath]
-    }));
-  };
 
   const renderTokens = (text: string) => {
     const tokens = tokenizeCommitMessage(text, issueRules);
@@ -392,113 +393,6 @@ export function CommitDetailsPane({
         );
       }
       return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
-    });
-  };
-
-  const renderFileItem = (change: GitFileChange, label: string, depth = 0) => {
-    const isSelected = selectedFilePath === change.newPath;
-    const isReviewed = reviewedSet.has(change.newPath);
-
-    return (
-      <div
-        key={`${change.newPath}:${change.staged ? 'staged' : 'work'}`}
-        className={`gg-file-row ${isSelected ? 'selected' : ''}`}
-        style={{ paddingLeft: `${12 + depth * 14}px` }}
-        onClick={() => {
-          onSelectFile(change);
-          if (viewMode === 'source') {
-            onLoadFileContent?.(change.newPath);
-          }
-        }}
-        data-testid={`gg-file-row-${change.newPath}`}
-      >
-        {codeReview && (
-          <input
-            type="checkbox"
-            checked={isReviewed}
-            onClick={(e) => e.stopPropagation()}
-            onChange={(e) => onToggleReviewedFile(change.newPath, e.target.checked)}
-            title="Mark file as reviewed"
-          />
-        )}
-        <span className={`gg-file-status gg-file-status-${change.status}`}>
-          {change.conflicted ? '!' : change.status}
-        </span>
-        <span
-          className="gg-file-path"
-          style={{
-            textDecoration: isReviewed ? 'line-through' : undefined,
-            opacity: isReviewed ? 0.65 : 1
-          }}
-          title={
-            change.oldPath !== change.newPath
-              ? `${change.oldPath} → ${change.newPath}`
-              : change.newPath
-          }
-        >
-          {label}
-          {change.conflicted && <span className="gg-file-conflict">(conflict)</span>}
-          {change.staged !== undefined && (
-            <span className="gg-file-badge">
-              ({change.staged ? 'staged' : 'unstaged'})
-            </span>
-          )}
-        </span>
-        <span className="gg-file-stat">
-          {change.additions !== null && change.additions > 0 && (
-            <span className="gg-stat-add">+{change.additions}</span>
-          )}
-          {change.deletions !== null && change.deletions > 0 && (
-            <span className="gg-stat-del">-{change.deletions}</span>
-          )}
-        </span>
-        {change.conflicted && onMarkResolved && (
-          <button
-            type="button"
-            className="gg-btn gg-btn-compact-10"
-            title="Stage this file as resolved"
-            onClick={(e) => {
-              e.stopPropagation();
-              onMarkResolved(change.newPath);
-            }}
-          >
-            Mark resolved
-          </button>
-        )}
-        <button
-          type="button"
-          className="gg-btn gg-btn-icon gg-btn-compact-10"
-          title="Copy File Path"
-          onClick={(e) => {
-            e.stopPropagation();
-            onCopyText(change.newPath, 'File path');
-          }}
-        >
-          📋
-        </button>
-      </div>
-    );
-  };
-
-  const renderTreeNodes = (nodes: FileTreeNode[], depth = 0): React.ReactNode => {
-    return nodes.map((node) => {
-      if (node.kind === 'file' && node.fileChange) {
-        return renderFileItem(node.fileChange, node.name, depth);
-      }
-      const isCollapsed = Boolean(collapsedFolders[node.path]);
-      return (
-        <React.Fragment key={`folder:${node.path}`}>
-          <div
-            className="gg-folder-row"
-            style={{ paddingLeft: `${12 + depth * 14}px` }}
-            onClick={() => toggleFolder(node.path)}
-          >
-            <span>{isCollapsed ? '▸' : '▾'}</span>
-            <span>📁 {node.name}</span>
-          </div>
-          {!isCollapsed && renderTreeNodes(node.children, depth + 1)}
-        </React.Fragment>
-      );
     });
   };
 
@@ -550,7 +444,7 @@ export function CommitDetailsPane({
           ) : details ? (
             <>
               <span>
-                {details.hash === '*' ? 'Uncommitted Changes' : `Commit ${details.abbreviatedHash}`}
+                {isWorkingTree ? 'Uncommitted Changes' : `Commit ${details.abbreviatedHash}`}
               </span>
               {details.signature && (
                 <span
@@ -583,7 +477,7 @@ export function CommitDetailsPane({
               title="End Code Review"
               data-testid="gg-end-review-btn"
             >
-              ✓ End Review ({reviewedSet.size}/{fileChanges.length})
+              ✓ End Review ({reviewedSet.size}/{fileCount})
             </button>
           ) : (
             <button
@@ -612,7 +506,7 @@ export function CommitDetailsPane({
         <div className="gg-empty">Loading commit details…</div>
       ) : (
         <div className="gg-details-body">
-          {mode === 'single' && details && details.hash !== '*' && (
+          {mode === 'single' && details && !isWorkingTree && (
             <div className="gg-details-meta">
               <div className="gg-details-meta-grid">
                 <span className="gg-details-meta-label">Commit:</span>
@@ -682,9 +576,9 @@ export function CommitDetailsPane({
             >
               <div className="gg-files-toolbar">
                 <span>
-                  Changed Files ({fileChanges.length})
+                  Changed Files ({fileCount})
                   {codeReview
-                    ? ` • Reviewed ${reviewedSet.size}/${fileChanges.length}`
+                    ? ` • Reviewed ${reviewedSet.size}/${fileCount}`
                     : ''}
                 </span>
                 <div className="gg-flex-row gg-gap-4">
@@ -717,29 +611,21 @@ export function CommitDetailsPane({
                 </div>
               </div>
 
-              <div
-                ref={fileListRef}
-                className="gg-file-list"
-                data-testid="gg-file-list"
-              >
-                {fileChanges.length === 0 ? (
-                  <div className="gg-empty gg-pad-12">
-                    No file changes in this commit.
-                  </div>
-                ) : fileViewType === 'tree' ? (
-                  renderTreeNodes(fileTree)
-                ) : (
-                  fileChanges.map((change) =>
-                    renderFileItem(
-                      change,
-                      change.oldPath !== change.newPath
-                        ? `${change.oldPath} → ${change.newPath}`
-                        : change.newPath,
-                      0
-                    )
-                  )
-                )}
-              </div>
+              <ChangedFileList
+                files={fileChanges}
+                fileViewType={fileViewType}
+                compactFolders={compactFolders}
+                selectedFilePath={selectedFilePath}
+                selectedFileStaged={selectedFileStaged}
+                reviewedFiles={codeReview ? reviewedSet : null}
+                listRef={fileListRef}
+                onSelectFile={onSelectFile}
+                onToggleReviewedFile={onToggleReviewedFile}
+                onMarkResolved={onMarkResolved}
+                staging={isWorkingTree ? staging : undefined}
+                onCopyText={onCopyText}
+              />
+              {isWorkingTree && commitBox}
             </div>
 
             {isStacked ? (
@@ -776,6 +662,11 @@ export function CommitDetailsPane({
                     >
                       {selectedFilePath}
                     </span>
+                    {selectedFileStaged !== undefined && (
+                      <span className="gg-file-badge" data-testid="gg-diff-side">
+                        {selectedFileStaged ? 'staged' : 'unstaged'}
+                      </span>
+                    )}
                     <div className="gg-flex-row gg-gap-4">
                       <button
                         type="button"

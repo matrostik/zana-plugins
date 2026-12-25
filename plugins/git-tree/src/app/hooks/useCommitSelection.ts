@@ -30,6 +30,8 @@ export function useCommitSelection(
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [codeReview, setCodeReview] = useState<CodeReviewRecord | null>(null);
   const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  // For uncommitted changes, which side of the file is open; it can have both.
+  const [selectedFileStaged, setSelectedFileStaged] = useState<boolean | undefined>(undefined);
   const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [fileContent, setFileContent] = useState<GitFileContent | null>(null);
@@ -43,7 +45,7 @@ export function useCommitSelection(
   const toHash = compareWithHash ?? selectedHash;
   const fromHash = compareWithHash ? selectedHash : null;
 
-  const loadFileContent = async (filePath: string) => {
+  const loadFileContent = async (filePath: string, staged = selectedFileStaged) => {
     if (!toHash) return;
     const requestId = ++contentRequestRef.current;
     const isStale = () => requestId !== contentRequestRef.current;
@@ -51,7 +53,8 @@ export function useCommitSelection(
     await notifier.attempt(async () => {
       const content = await callRepo<GitFileContent>('getFileContent', {
         commitHash: toHash,
-        filePath
+        filePath,
+        staged
       });
       if (!isStale()) setFileContent(content);
     }, isStale);
@@ -63,17 +66,17 @@ export function useCommitSelection(
     const requestId = ++diffRequestRef.current;
     const isStale = () => requestId !== diffRequestRef.current;
     setSelectedFilePath(file.newPath);
+    setSelectedFileStaged(file.staged);
     setLoadingDiff(true);
     setFileContent(null);
-    void loadFileContent(file.newPath);
+    void loadFileContent(file.newPath, file.staged);
     await notifier.attempt(async () => {
       const diff = await callRepo<GitFileDiff>('getFileDiff', {
         commitHash: toHash,
         fromHash: fromHash ?? undefined,
         filePath: file.newPath,
         oldPath: file.oldPath !== file.newPath ? file.oldPath : undefined,
-        staged: file.staged,
-        untracked: file.untracked
+        staged: file.staged
       });
       if (!isStale()) setFileDiff(diff);
     }, isStale);
@@ -119,6 +122,7 @@ export function useCommitSelection(
       setLoadingDiff(false);
       setLoadingContent(false);
       setSelectedFilePath(null);
+      setSelectedFileStaged(undefined);
       setFileDiff(null);
       setFileContent(null);
     }
@@ -137,7 +141,10 @@ export function useCommitSelection(
       .attempt(async () => {
         const files = await loadSelection(isCancelled);
         if (cancelled) return;
-        const file = files.find((f) => isRefresh && f.newPath === selectedFilePath) ?? files[0];
+        // Keep the open file, on its other side if it has just been staged or unstaged.
+        const sameFile = files.filter((f) => isRefresh && f.newPath === selectedFilePath);
+        const file =
+          sameFile.find((f) => f.staged === selectedFileStaged) ?? sameFile[0] ?? files[0];
         if (file) void selectFile(file);
         // The changes that were shown have been committed or discarded.
         else if (isRefresh) select(null);
@@ -178,6 +185,7 @@ export function useCommitSelection(
     loadingDetails,
     codeReview,
     selectedFilePath,
+    selectedFileStaged,
     fileDiff,
     loadingDiff,
     fileContent,

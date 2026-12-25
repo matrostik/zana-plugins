@@ -55,6 +55,8 @@ export interface FileDiffRequest {
   fromHash?: string;
   filePath: string;
   oldPath?: string;
+  /** For uncommitted changes: only the staged (true) or unstaged (false) part. */
+  staged?: boolean;
 }
 
 /**
@@ -75,7 +77,7 @@ export interface RepoSession {
   details(commitHash: string, options?: { showUntrackedFiles?: boolean }): Promise<GitCommitDetails>;
   compare(fromHash: string, toHash: string): Promise<GitCommitComparison>;
   diff(request: FileDiffRequest): Promise<GitFileDiff>;
-  content(commitHash: string, filePath: string): Promise<GitFileContent>;
+  content(commitHash: string, filePath: string, staged?: boolean): Promise<GitFileContent>;
   tag(tagName: string): Promise<GitTagDetails>;
   remotes(): Promise<GitRemoteInfo[]>;
   pullRequestUrl(sourceBranch: string): Promise<string | null>;
@@ -144,7 +146,8 @@ export function createRepoSessionOpener(deps: RepoSessionDeps): OpenRepoSession 
       details: (commitHash, options) => loadCommitDetails({ ...repo, commitHash, ...options }),
       compare: (fromHash, toHash) => compareCommits({ ...repo, fromHash, toHash }),
       diff: (request) => loadFileDiff({ ...repo, ...request }),
-      content: (commitHash, filePath) => loadFileContent({ ...repo, commitHash, filePath }),
+      content: (commitHash, filePath, staged) =>
+        loadFileContent({ ...repo, commitHash, filePath, staged }),
       tag: (tagName) => getTagDetails({ ...repo, tagName }),
       remotes,
       pullRequestUrl: async (sourceBranch) =>

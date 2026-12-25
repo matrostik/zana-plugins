@@ -1,7 +1,8 @@
 import React, { useCallback, useRef, useState } from 'react';
-import type { GitTagDetails } from '../server/types.js';
+import type { GitFileChange, GitTagDetails } from '../server/types.js';
 import { UNCOMMITTED_COMMIT_HASH } from '../server/types.js';
 import { copyText } from './clipboard.js';
+import { CommitBox } from './components/CommitBox.js';
 import { CommitDetailsPane } from './components/CommitDetailsPane.js';
 import { CommitTable } from './components/CommitTable.js';
 import { ContextMenuOverlay, type ContextMenuTarget } from './components/ContextMenu.js';
@@ -15,6 +16,7 @@ import { OperationBanner } from './components/OperationBanner.js';
 import { RepoSettingsWidget } from './components/RepoSettingsWidget.js';
 import { useAskAgent } from './hooks/useAskAgent.js';
 import { useColumnWidths } from './hooks/useColumnWidths.js';
+import { useCommitDraft } from './hooks/useCommitDraft.js';
 import { useCommitFind } from './hooks/useCommitFind.js';
 import { useCommitSelection } from './hooks/useCommitSelection.js';
 import { useGitActions } from './hooks/useGitActions.js';
@@ -90,6 +92,7 @@ export function GitTreeProjectTab({
   const { graph, commits, globalSettings, repoSettings, callRepo } = repoGraph;
   const selection = useCommitSelection(callRepo, notifier, commits);
   const actions = useGitActions(repoGraph, notifier);
+  const commitDraft = useCommitDraft(callRepo, actions.run, notifier);
   const askAgent = useAskAgent(projectId, callRepo, notifier);
   const { updateGlobalSettings } = actions;
   const columns = useColumnWidths(
@@ -173,6 +176,17 @@ export function GitTreeProjectTab({
     }
   };
 
+  const confirmDiscard = ({ newPath, untracked }: GitFileChange) =>
+    setDialog({
+      kind: 'confirm-action',
+      title: untracked ? 'Delete Untracked File?' : 'Discard Changes?',
+      message: untracked
+        ? `This deletes ${newPath}. It was never committed, so this cannot be undone.`
+        : `This discards the unstaged changes in ${newPath}. Staged changes are kept. This cannot be undone.`,
+      confirmLabel: untracked ? 'Delete File' : 'Discard Changes',
+      action: { kind: 'discard-files', filePaths: [newPath] }
+    });
+
   const isInline = globalSettings.commitDetailsLocation === 'inline';
   const detailsPane = selection.selectedHash ? (
     <CommitDetailsPane
@@ -188,6 +202,7 @@ export function GitTreeProjectTab({
       issueRules={repoSettings.issueLinkingRules}
       codeReview={selection.codeReview}
       selectedFilePath={selection.selectedFilePath}
+      selectedFileStaged={selection.selectedFileStaged}
       fileDiff={selection.fileDiff}
       loadingDiff={selection.loadingDiff}
       fileContent={selection.fileContent}
@@ -195,6 +210,19 @@ export function GitTreeProjectTab({
       onSelectFile={(file) => void selection.selectFile(file)}
       onLoadFileContent={(filePath) => void selection.loadFileContent(filePath)}
       onMarkResolved={(filePath) => void actions.run({ kind: 'mark-resolved', filePath })}
+      staging={{
+        onStage: (filePaths) => void actions.run({ kind: 'stage-files', filePaths }),
+        onUnstage: (filePaths) => void actions.run({ kind: 'unstage-files', filePaths }),
+        onDiscard: confirmDiscard
+      }}
+      commitBox={
+        <CommitBox
+          files={selection.details?.fileChanges ?? []}
+          operation={graph?.operation ?? null}
+          canAmend={Boolean(headHash)}
+          draft={commitDraft}
+        />
+      }
       onChangeFileViewType={(fileViewType) => void updateGlobalSettings({ fileViewType })}
       onToggleCompactFolders={() =>
         void updateGlobalSettings({ compactFolders: !globalSettings.compactFolders })

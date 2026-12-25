@@ -160,12 +160,17 @@ function registerReadMethods({ zcc, storage, method, repoMethod }: RpcRegistry):
       commitHash: asString(args, 'commitHash'),
       fromHash: asString(args, 'fromHash') || undefined,
       filePath: asString(args, 'filePath'),
-      oldPath: asString(args, 'oldPath') || undefined
+      oldPath: asString(args, 'oldPath') || undefined,
+      staged: asBoolean(args, 'staged')
     })
   );
 
   repoMethod('getFileContent', (session, args) =>
-    session.content(asString(args, 'commitHash'), asString(args, 'filePath'))
+    session.content(
+      asString(args, 'commitHash'),
+      asString(args, 'filePath'),
+      asBoolean(args, 'staged')
+    )
   );
 
   repoMethod('getTagDetails', (session, args) => session.tag(asString(args, 'tagName')));

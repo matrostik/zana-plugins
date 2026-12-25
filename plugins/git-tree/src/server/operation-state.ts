@@ -38,6 +38,18 @@ async function findOperation(
   return STATE_FILES.find((_, index) => isPresent[index])?.[1] ?? null;
 }
 
+export async function listConflictedFiles(args: {
+  cwd: string;
+  git: GitRunner;
+}): Promise<string[]> {
+  const res = await args.git({
+    cwd: args.cwd,
+    args: ['diff', '--name-only', '--diff-filter=U', '-z'],
+    timeoutMs: DIFF_TIMEOUT_MS
+  });
+  return res.code === 0 ? [...new Set(res.stdout.split('\0').filter(Boolean))] : [];
+}
+
 /** Reports a stopped merge, rebase, cherry-pick or revert, and files with unresolved conflicts. */
 export async function loadOperationState(args: {
   cwd: string;
@@ -45,15 +57,9 @@ export async function loadOperationState(args: {
   exists?: (path: string) => boolean;
 }): Promise<OperationState | null> {
   const { cwd, git, exists = existsSync } = args;
-  const [kind, unmerged] = await Promise.all([
+  const [kind, conflictedFiles] = await Promise.all([
     findOperation(cwd, git, exists),
-    git({
-      cwd,
-      args: ['diff', '--name-only', '--diff-filter=U', '-z'],
-      timeoutMs: DIFF_TIMEOUT_MS
-    })
+    listConflictedFiles({ cwd, git })
   ]);
-  const conflictedFiles =
-    unmerged.code === 0 ? [...new Set(unmerged.stdout.split('\0').filter(Boolean))] : [];
   return kind || conflictedFiles.length > 0 ? { kind, conflictedFiles } : null;
 }

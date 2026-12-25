@@ -87,7 +87,14 @@ export type GitAction =
     }
   | { kind: 'delete-tag'; tagName: string; deleteFromRemote?: string | null }
   | { kind: 'push-tag'; tagName: string; remote?: string }
+  // Choosing what to commit
+  | { kind: 'stage-files'; filePaths: string[] }
+  | { kind: 'unstage-files'; filePaths: string[] }
+  /** Discards unstaged changes only, and deletes the files that are untracked. */
+  | { kind: 'discard-files'; filePaths: string[] }
+  | { kind: 'commit-staged'; message: string; amend?: boolean }
   // Working tree and stashes
+  /** Stages everything, including untracked files, and commits it. */
   | { kind: 'commit-uncommitted'; message: string }
   | { kind: 'reset-uncommitted'; mode?: 'mixed' | 'hard' }
   | { kind: 'clean-untracked'; includeDirectories?: boolean }
@@ -114,9 +121,10 @@ export type GitActionOf<K extends GitActionKind> = Extract<GitAction, { kind: K 
 
 /**
  * How to read one field. `text` is required and becomes '' when missing, so the handler that runs
- * the action reports it by name. Everything else is left out when missing or of the wrong type.
+ * the action reports it by name. `paths` is a list of file names, kept exactly as they are because
+ * spaces at the ends are part of a name. Everything else is left out when missing or of the wrong type.
  */
-type FieldReader = 'text' | 'optional-text' | 'flag' | 'number' | readonly string[];
+type FieldReader = 'text' | 'optional-text' | 'flag' | 'number' | 'paths' | readonly string[];
 
 type FieldReaders = {
   [K in GitActionKind]: Record<Exclude<keyof GitActionOf<K>, 'kind'>, FieldReader>;
@@ -190,6 +198,10 @@ const FIELDS: FieldReaders = {
   },
   'delete-tag': { tagName: 'text', deleteFromRemote: 'optional-text' },
   'push-tag': { tagName: 'text', remote: 'optional-text' },
+  'stage-files': { filePaths: 'paths' },
+  'unstage-files': { filePaths: 'paths' },
+  'discard-files': { filePaths: 'paths' },
+  'commit-staged': { message: 'text', amend: 'flag' },
   'commit-uncommitted': { message: 'text' },
   'reset-uncommitted': { mode: ['mixed', 'hard'] },
   'clean-untracked': { includeDirectories: 'flag' },
@@ -205,10 +217,15 @@ const FIELDS: FieldReaders = {
   'mark-resolved': { filePath: 'text' }
 };
 
-function readField(value: unknown, reader: FieldReader): string | boolean | number | undefined {
+function readField(value: unknown, reader: FieldReader): unknown {
   if (reader === 'flag') return value === undefined ? undefined : Boolean(value);
   if (reader === 'number') {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+  }
+  if (reader === 'paths') {
+    return Array.isArray(value)
+      ? value.filter((path) => typeof path === 'string' && path !== '')
+      : undefined;
   }
   const text = typeof value === 'string' ? value.trim() : '';
   if (reader === 'text') return text;
