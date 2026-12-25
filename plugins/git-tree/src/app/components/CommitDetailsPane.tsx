@@ -10,13 +10,14 @@ import type {
   GitFileDiff,
   IssueLinkingRule
 } from '../../server/types.js';
+import { UNCOMMITTED_COMMIT_HASH } from '../../server/types.js';
 import {
   buildSplitDiffRows,
   formatCommitTimestamp,
   tokenizeCommitMessage
 } from '../graph-layout.js';
 import { useDragResize } from '../hooks/useDragResize.js';
-import { ChangedFileList } from './ChangedFileList.js';
+import { ChangedFileList, type StagingHandlers } from './ChangedFileList.js';
 
 const STORAGE_FILES_WIDTH_KEY = 'zcc.gitTree.commitDetailsFilesWidth';
 const STORAGE_FILES_HEIGHT_KEY = 'zcc.gitTree.commitDetailsFilesHeight';
@@ -79,6 +80,7 @@ export interface CommitDetailsPaneProps {
   issueRules: readonly IssueLinkingRule[];
   codeReview: CodeReviewRecord | null;
   selectedFilePath: string | null;
+  selectedFileStaged?: boolean;
   fileDiff: GitFileDiff | null;
   loadingDiff: boolean;
   fileContent?: GitFileContent | null;
@@ -86,6 +88,9 @@ export interface CommitDetailsPaneProps {
   onSelectFile: (file: GitFileChange) => void;
   onLoadFileContent?: (filePath: string) => void;
   onMarkResolved?: (filePath: string) => void;
+  /** Used only for the uncommitted changes, like `commitBox`. */
+  staging?: StagingHandlers;
+  commitBox?: React.ReactNode;
   onChangeFileViewType: (viewType: FileViewType) => void;
   onToggleCompactFolders: () => void;
   onChangeDiffViewMode: (mode: DiffViewMode) => void;
@@ -111,6 +116,7 @@ export function CommitDetailsPane({
   issueRules,
   codeReview,
   selectedFilePath,
+  selectedFileStaged,
   fileDiff,
   loadingDiff,
   fileContent,
@@ -118,6 +124,8 @@ export function CommitDetailsPane({
   onSelectFile,
   onLoadFileContent,
   onMarkResolved,
+  staging,
+  commitBox,
   onChangeFileViewType,
   onToggleCompactFolders,
   onChangeDiffViewMode,
@@ -139,6 +147,10 @@ export function CommitDetailsPane({
     if (mode === 'comparison') return comparison?.fileChanges ?? [];
     return details?.fileChanges ?? [];
   }, [mode, details, comparison]);
+
+  const isWorkingTree = mode === 'single' && details?.hash === UNCOMMITTED_COMMIT_HASH;
+  // A partly staged file is listed twice.
+  const fileCount = useMemo(() => new Set(fileChanges.map((c) => c.newPath)).size, [fileChanges]);
 
   const commitKey =
     mode === 'comparison'
@@ -223,7 +235,10 @@ export function CommitDetailsPane({
           actualItemsHeight = fileChanges.length * 26 + 8;
         }
 
-        const neededHeight = Math.max(listEl.scrollHeight + 48, actualItemsHeight + 48);
+        const commitBoxHeight =
+          colEl.querySelector<HTMLElement>('.gg-commit-box')?.offsetHeight ?? 0;
+        const neededHeight =
+          Math.max(listEl.scrollHeight, actualItemsHeight) + 48 + commitBoxHeight;
         const targetHeight =
           neededHeight > halfHeight
             ? halfHeight
@@ -429,7 +444,7 @@ export function CommitDetailsPane({
           ) : details ? (
             <>
               <span>
-                {details.hash === '*' ? 'Uncommitted Changes' : `Commit ${details.abbreviatedHash}`}
+                {isWorkingTree ? 'Uncommitted Changes' : `Commit ${details.abbreviatedHash}`}
               </span>
               {details.signature && (
                 <span
@@ -462,7 +477,7 @@ export function CommitDetailsPane({
               title="End Code Review"
               data-testid="gg-end-review-btn"
             >
-              ✓ End Review ({reviewedSet.size}/{fileChanges.length})
+              ✓ End Review ({reviewedSet.size}/{fileCount})
             </button>
           ) : (
             <button
@@ -491,7 +506,7 @@ export function CommitDetailsPane({
         <div className="gg-empty">Loading commit details…</div>
       ) : (
         <div className="gg-details-body">
-          {mode === 'single' && details && details.hash !== '*' && (
+          {mode === 'single' && details && !isWorkingTree && (
             <div className="gg-details-meta">
               <div className="gg-details-meta-grid">
                 <span className="gg-details-meta-label">Commit:</span>
@@ -561,9 +576,9 @@ export function CommitDetailsPane({
             >
               <div className="gg-files-toolbar">
                 <span>
-                  Changed Files ({fileChanges.length})
+                  Changed Files ({fileCount})
                   {codeReview
-                    ? ` • Reviewed ${reviewedSet.size}/${fileChanges.length}`
+                    ? ` • Reviewed ${reviewedSet.size}/${fileCount}`
                     : ''}
                 </span>
                 <div className="gg-flex-row gg-gap-4">
@@ -601,16 +616,16 @@ export function CommitDetailsPane({
                 fileViewType={fileViewType}
                 compactFolders={compactFolders}
                 selectedFilePath={selectedFilePath}
+                selectedFileStaged={selectedFileStaged}
                 reviewedFiles={codeReview ? reviewedSet : null}
                 listRef={fileListRef}
-                onSelectFile={(change) => {
-                  onSelectFile(change);
-                  if (viewMode === 'source') onLoadFileContent?.(change.newPath);
-                }}
+                onSelectFile={onSelectFile}
                 onToggleReviewedFile={onToggleReviewedFile}
                 onMarkResolved={onMarkResolved}
+                staging={isWorkingTree ? staging : undefined}
                 onCopyText={onCopyText}
               />
+              {isWorkingTree && commitBox}
             </div>
 
             {isStacked ? (
@@ -647,6 +662,11 @@ export function CommitDetailsPane({
                     >
                       {selectedFilePath}
                     </span>
+                    {selectedFileStaged !== undefined && (
+                      <span className="gg-file-badge" data-testid="gg-diff-side">
+                        {selectedFileStaged ? 'staged' : 'unstaged'}
+                      </span>
+                    )}
                     <div className="gg-flex-row gg-gap-4">
                       <button
                         type="button"

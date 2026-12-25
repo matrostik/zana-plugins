@@ -214,7 +214,9 @@ describe('CommitDetailsPane file list', () => {
     fireEvent.click(again.getByTestId('gg-view-source-btn'));
     expect(sel.onLoadFileContent).toHaveBeenCalledWith('src/a.ts');
     fireEvent.click(again.container.querySelector('[data-testid="gg-file-row-src/a.ts"]') as Element);
-    expect(sel.onLoadFileContent).toHaveBeenCalledTimes(2);
+    // Selecting a file already loads its source, so the pane does not ask again.
+    expect(sel.onSelectFile).toHaveBeenCalledTimes(1);
+    expect(sel.onLoadFileContent).toHaveBeenCalledTimes(1);
     expect(getByTestId).toBeDefined();
   });
 });

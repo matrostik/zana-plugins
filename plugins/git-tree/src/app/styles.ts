@@ -1016,6 +1016,58 @@ export const GIT_GRAPH_STYLES = `
   user-select: none;
 }
 
+.gg-file-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--gg-text-muted);
+}
+
+.gg-commit-box {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gg-commit-message {
+  width: 100%;
+  min-height: 48px;
+  max-height: 200px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--gg-border-subtle);
+  background: var(--gg-bg-base);
+  color: var(--gg-text-normal);
+  font-family: var(--gg-font-sans);
+  font-size: 12px;
+}
+
+.gg-commit-message:focus {
+  outline: none;
+  border-color: var(--gg-accent);
+}
+
+.gg-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.gg-commit-hint {
+  font-size: 11px;
+  color: var(--gg-text-muted);
+}
+
 .gg-folder-row:hover {
   background: var(--gg-bg-hover);
   color: var(--gg-text-normal);

@@ -25,7 +25,9 @@ export function useGitActions(repoGraph: RepoGraph, notifier: Notifier) {
     initializing,
     updateGlobalSettings,
 
-    run: async (action: GitAction) => {
+    /** Runs an action, reloads the graph, and returns whether the action succeeded. */
+    run: async (action: GitAction): Promise<boolean> => {
+      let succeeded = false;
       notifier.clear();
       await notifier.attempt(async () => {
         try {
@@ -33,12 +35,14 @@ export function useGitActions(repoGraph: RepoGraph, notifier: Notifier) {
             origin,
             action
           });
+          succeeded = true;
           if (outcome?.notice) notifier.info(outcome.notice);
         } finally {
           // A failed action can still change the repository, for example by stopping on a conflict.
           await reload();
         }
       });
+      return succeeded;
     },
 
     /** Creates a repository at the project root. */

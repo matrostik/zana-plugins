@@ -199,7 +199,7 @@ function uncommittedMenu(ctx: MenuContext): Menu {
   return {
     header: 'Uncommitted Changes',
     entries: [
-      { label: 'Commit…', onSelect: () => ctx.onOpenDialog({ kind: 'commit-uncommitted' }) },
+      { label: 'Commit All…', onSelect: () => ctx.onOpenDialog({ kind: 'commit-uncommitted' }) },
       {
         label: 'Stash Uncommitted Changes…',
         disabledReason:
