@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createFakePluginHost } from '@zana-ai/zcc-plugin-sdk/testing';
 import gitGraphPlugin from '../../server.js';
 import { createTempFileGitRunner } from '../server/git-exec.js';
-import { DEFAULT_GLOBAL_SETTINGS as D } from '../server/storage.js';
+import { DEFAULT_GLOBAL_SETTINGS as D } from '../shared/settings.js';
 
 describe('git-tree server settings normalization and RPC edges', () => {
   let repo = '';

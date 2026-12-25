@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render } from '@testing-library/react';
 import { ControlBar, type ControlBarProps } from '../app/components/ControlBar.js';
-import { DEFAULT_GLOBAL_SETTINGS } from '../server/storage.js';
+import { DEFAULT_GLOBAL_SETTINGS } from '../shared/settings.js';
 
 afterEach(() => cleanup());
 

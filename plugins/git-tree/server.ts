@@ -12,14 +12,11 @@ import {
   resolveConfinedRepoPath,
   type ProjectFsDeps
 } from './src/server/project-repos.js';
-import { DEFAULT_GLOBAL_SETTINGS, GitGraphStorage, normalizeColumnWidths } from './src/server/storage.js';
+import { createGlobalSettingsStore } from './src/server/global-settings.js';
+import { GitGraphStorage } from './src/server/storage.js';
 import { MAX_GRAPH_COMMITS } from './src/server/types.js';
 import type {
-  CommitDetailsLocation,
-  DiffViewMode,
-  FileViewType,
   GitGraphGlobalSettings,
-  GraphStyle,
   LoadGraphDataResult,
   RepoSettings
 } from './src/server/types.js';
@@ -52,186 +49,8 @@ export default async function createGitTreePlugin(
   const fs = deps.fs ?? createNodeFsDeps();
   const storage = new GitGraphStorage(zcc.storage.kv, deps.now);
 
-  const settingsHandle = zcc.settings.define({
-    graphStyle: {
-      type: 'select',
-      label: 'Graph style',
-      description: 'Render branch and merge lines with rounded curves or angular segments.',
-      options: ['rounded', 'angular'],
-      default: DEFAULT_GLOBAL_SETTINGS.graphStyle
-    },
-    initialLoadCommits: {
-      type: 'number',
-      label: 'Initial commits to load',
-      description: 'Number of commits loaded initially when opening Git Graph.',
-      default: DEFAULT_GLOBAL_SETTINGS.initialLoadCommits,
-      min: 25,
-      max: MAX_GRAPH_COMMITS
-    },
-    loadMoreCommits: {
-      type: 'number',
-      label: 'Load more batch size',
-      description: 'Additional commits loaded when clicking Load More Commits.',
-      default: DEFAULT_GLOBAL_SETTINGS.loadMoreCommits,
-      min: 25,
-      max: 1000
-    },
-    commitDetailsLocation: {
-      type: 'select',
-      label: 'Commit Details view location',
-      description: 'Render Commit Details in a docked split inspector or inline below the selected commit row.',
-      options: ['docked', 'inline'],
-      default: DEFAULT_GLOBAL_SETTINGS.commitDetailsLocation
-    },
-    fileViewType: {
-      type: 'select',
-      label: 'Default File View type',
-      description: 'Display changed files as a hierarchical File Tree or flat File List.',
-      options: ['tree', 'list'],
-      default: DEFAULT_GLOBAL_SETTINGS.fileViewType
-    },
-    compactFolders: {
-      type: 'boolean',
-      label: 'Compact folders in File Tree',
-      description: 'Compress single-child folders into a single combined folder path.',
-      default: DEFAULT_GLOBAL_SETTINGS.compactFolders
-    },
-    diffViewMode: {
-      type: 'select',
-      label: 'Default Diff viewer layout',
-      description: 'Show file diffs in unified or side-by-side split mode.',
-      options: ['unified', 'split'],
-      default: DEFAULT_GLOBAL_SETTINGS.diffViewMode
-    },
-    muteNonAncestors: {
-      type: 'boolean',
-      label: 'Mute commits that are not ancestors of HEAD',
-      description: 'Render commits outside the checked-out branch ancestry with muted text.',
-      default: DEFAULT_GLOBAL_SETTINGS.muteNonAncestors
-    },
-    muteMergeCommits: {
-      type: 'boolean',
-      label: 'Mute merge commits',
-      description: 'Display merge commits with a slightly muted text color.',
-      default: DEFAULT_GLOBAL_SETTINGS.muteMergeCommits
-    },
-    dateType: {
-      type: 'select',
-      label: 'Date column type',
-      description: 'Display either author date or commit date in the Date column.',
-      options: ['author', 'commit'],
-      default: DEFAULT_GLOBAL_SETTINGS.dateType
-    },
-    dateFormat: {
-      type: 'select',
-      label: 'Date column format',
-      description: 'Format timestamps as relative age, ISO date, or full date & time.',
-      options: ['relative', 'iso', 'datetime'],
-      default: DEFAULT_GLOBAL_SETTINGS.dateFormat
-    },
-    maxDepthOfRepoSearch: {
-      type: 'number',
-      label: 'Max depth of repository search',
-      description: 'Maximum depth of subfolders to scan when discovering nested repositories in a project.',
-      default: DEFAULT_GLOBAL_SETTINGS.maxDepthOfRepoSearch,
-      min: 0,
-      max: 5
-    },
-    fetchAndPrune: {
-      type: 'boolean',
-      label: 'Fetch and prune remotes by default',
-      description: 'Automatically pass --prune when fetching from remotes.',
-      default: DEFAULT_GLOBAL_SETTINGS.fetchAndPrune
-    },
-    fetchAndPruneTags: {
-      type: 'boolean',
-      label: 'Fetch and prune tags by default',
-      description: 'Automatically pass --prune-tags when fetching from remotes.',
-      default: DEFAULT_GLOBAL_SETTINGS.fetchAndPruneTags
-    },
-    signCommits: {
-      type: 'boolean',
-      label: 'Sign commits (GPG / X.509)',
-      description: 'Pass -S when creating merge, cherry-pick, or revert commits.',
-      default: DEFAULT_GLOBAL_SETTINGS.signCommits
-    },
-    signTags: {
-      type: 'boolean',
-      label: 'Sign tags (GPG / X.509)',
-      description: 'Pass -s when creating tags.',
-      default: DEFAULT_GLOBAL_SETTINGS.signTags
-    },
-    useMailmap: {
-      type: 'boolean',
-      label: 'Respect .mailmap',
-      description: 'Use .mailmap when resolving author and committer names and emails.',
-      default: DEFAULT_GLOBAL_SETTINGS.useMailmap
-    }
-  });
-
-  async function readGlobalSettings(): Promise<GitGraphGlobalSettings> {
-    const raw = await settingsHandle.get();
-    const customOverride = await zcc.storage.kv.get<Partial<GitGraphGlobalSettings>>('global-settings-override');
-    const merged = { ...raw, ...(customOverride ?? {}) };
-    return {
-      graphStyle: merged.graphStyle === 'angular' ? 'angular' : ('rounded' as GraphStyle),
-      initialLoadCommits:
-        typeof merged.initialLoadCommits === 'number'
-          ? Math.max(25, Math.min(MAX_GRAPH_COMMITS, merged.initialLoadCommits))
-          : DEFAULT_GLOBAL_SETTINGS.initialLoadCommits,
-      loadMoreCommits:
-        typeof merged.loadMoreCommits === 'number'
-          ? Math.max(25, Math.min(1000, merged.loadMoreCommits))
-          : DEFAULT_GLOBAL_SETTINGS.loadMoreCommits,
-      muteNonAncestors:
-        typeof merged.muteNonAncestors === 'boolean'
-          ? merged.muteNonAncestors
-          : DEFAULT_GLOBAL_SETTINGS.muteNonAncestors,
-      muteMergeCommits:
-        typeof merged.muteMergeCommits === 'boolean'
-          ? merged.muteMergeCommits
-          : DEFAULT_GLOBAL_SETTINGS.muteMergeCommits,
-      commitDetailsLocation:
-        merged.commitDetailsLocation === 'inline' ? 'inline' : ('docked' as CommitDetailsLocation),
-      fileViewType: merged.fileViewType === 'list' ? 'list' : ('tree' as FileViewType),
-      compactFolders:
-        typeof merged.compactFolders === 'boolean'
-          ? merged.compactFolders
-          : DEFAULT_GLOBAL_SETTINGS.compactFolders,
-      diffViewMode: merged.diffViewMode === 'split' ? 'split' : ('unified' as DiffViewMode),
-      maxDepthOfRepoSearch:
-        typeof merged.maxDepthOfRepoSearch === 'number'
-          ? Math.max(0, Math.min(5, merged.maxDepthOfRepoSearch))
-          : DEFAULT_GLOBAL_SETTINGS.maxDepthOfRepoSearch,
-      dateType: merged.dateType === 'commit' ? 'commit' : 'author',
-      dateFormat:
-        merged.dateFormat === 'iso' || merged.dateFormat === 'datetime'
-          ? merged.dateFormat
-          : 'relative',
-      fetchAndPrune:
-        typeof merged.fetchAndPrune === 'boolean'
-          ? merged.fetchAndPrune
-          : DEFAULT_GLOBAL_SETTINGS.fetchAndPrune,
-      fetchAndPruneTags:
-        typeof merged.fetchAndPruneTags === 'boolean'
-          ? merged.fetchAndPruneTags
-          : DEFAULT_GLOBAL_SETTINGS.fetchAndPruneTags,
-      signCommits:
-        typeof merged.signCommits === 'boolean'
-          ? merged.signCommits
-          : DEFAULT_GLOBAL_SETTINGS.signCommits,
-      signTags:
-        typeof merged.signTags === 'boolean' ? merged.signTags : DEFAULT_GLOBAL_SETTINGS.signTags,
-      useMailmap:
-        typeof merged.useMailmap === 'boolean'
-          ? merged.useMailmap
-          : DEFAULT_GLOBAL_SETTINGS.useMailmap,
-      graphColors: Array.isArray(merged.graphColors) && merged.graphColors.length > 0
-        ? merged.graphColors
-        : DEFAULT_GLOBAL_SETTINGS.graphColors,
-      columnWidths: normalizeColumnWidths(merged.columnWidths)
-    };
-  }
+  const globalSettings = createGlobalSettingsStore(zcc);
+  const readGlobalSettings = globalSettings.read;
 
   // Register Project Tab availability check
   zcc.ui.registerProjectTabAvailability({
@@ -599,9 +418,7 @@ export default async function createGitTreePlugin(
   zcc.rpc.method('updateGlobalSettings', async (rawArgs) => {
     const rec = asRecord(rawArgs);
     const patch = asRecord(rec.settings ?? rec.patch) as Partial<GitGraphGlobalSettings>;
-    const current = (await zcc.storage.kv.get<Partial<GitGraphGlobalSettings>>('global-settings-override')) ?? {};
-    await zcc.storage.kv.set('global-settings-override', { ...current, ...patch });
-    const next = await readGlobalSettings();
+    const next = await globalSettings.update(patch);
     zcc.realtime.publish(GIT_TREE_CHANGED_CHANNEL, { action: 'updateGlobalSettings' });
     zcc.realtime.publish(GIT_GRAPH_CHANGED_CHANNEL, { action: 'updateGlobalSettings' });
     return next;

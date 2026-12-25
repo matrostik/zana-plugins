@@ -28,6 +28,13 @@ import type {
   RepoSettings
 } from '../server/types.js';
 import { MAX_GRAPH_COMMITS } from '../server/types.js';
+import {
+  COLUMN_WIDTH_LIMITS,
+  DEFAULT_COLUMN_WIDTHS,
+  DEFAULT_GLOBAL_SETTINGS,
+  DEFAULT_REPO_SETTINGS,
+  clamp
+} from '../shared/settings.js';
 import type { GitMutationAction } from '../server/git-actions.js';
 import {
   buildSegmentSvgPath,
@@ -46,12 +53,6 @@ import {
   type ContextMenuTarget
 } from './components/ContextMenuAndDialogs.js';
 import { RepoSettingsWidget } from './components/RepoSettingsWidget.js';
-
-const DEFAULT_COLUMN_WIDTHS: GitGraphColumnWidths = {
-  date: 125,
-  author: 130,
-  commit: 74
-};
 
 const ROW_HEIGHT = 28;
 const LANE_WIDTH = 14;
@@ -395,43 +396,8 @@ export function GitTreeProjectTab({
 
   const commits = graphData?.commits ?? [];
   const headHash = graphData?.headHash ?? null;
-  const globalSettings: GitGraphGlobalSettings = graphData?.globalSettings ?? {
-    graphStyle: 'rounded',
-    initialLoadCommits: 300,
-    loadMoreCommits: 100,
-    muteNonAncestors: false,
-    muteMergeCommits: false,
-    commitDetailsLocation: 'docked',
-    fileViewType: 'tree',
-    compactFolders: true,
-    diffViewMode: 'unified',
-    maxDepthOfRepoSearch: 2,
-    dateType: 'author',
-    dateFormat: 'relative',
-    fetchAndPrune: false,
-    fetchAndPruneTags: false,
-    signCommits: false,
-    signTags: false,
-    useMailmap: true,
-    graphColors: [],
-    columnWidths: DEFAULT_COLUMN_WIDTHS
-  };
-  const repoSettings: RepoSettings = graphData?.repoSettings ?? {
-    selectedBranches: [],
-    showRemoteBranches: true,
-    showStashes: true,
-    showTags: true,
-    showUncommittedChanges: true,
-    showUntrackedFiles: true,
-    onlyFollowFirstParent: false,
-    commitOrdering: 'date',
-    issueLinkingRules: [],
-    pullRequestConfig: {
-      provider: 'github',
-      remoteName: 'origin',
-      targetBranch: 'main'
-    }
-  };
+  const globalSettings = graphData?.globalSettings ?? DEFAULT_GLOBAL_SETTINGS;
+  const repoSettings = graphData?.repoSettings ?? DEFAULT_REPO_SETTINGS;
 
   const layout = useMemo(
     () => computeGraphLayout(commits, headHash, globalSettings.graphColors),
@@ -608,13 +574,10 @@ export function GitTreeProjectTab({
       document.body.style.userSelect = 'none';
       document.body.style.cursor = 'col-resize';
 
-      const minWidth = column === 'commit' ? 50 : column === 'description' ? 150 : 60;
-      const maxWidth = column === 'description' ? 1200 : 500;
-
       const onPointerMove = (moveEvt: MouseEvent) => {
         const deltaX = moveEvt.clientX - startX;
         // Resizer is on the right edge of the column: dragging right expands column, dragging left shrinks column
-        const nextWidth = Math.max(minWidth, Math.min(maxWidth, Math.round(startWidth + deltaX)));
+        const nextWidth = clamp(Math.round(startWidth + deltaX), COLUMN_WIDTH_LIMITS[column]);
         latestWidth = nextWidth;
         setColWidths((prev) => ({
           ...prev,

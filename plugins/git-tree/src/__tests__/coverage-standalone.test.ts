@@ -5,7 +5,7 @@ import type { ProjectFsDeps } from '../server/project-repos.js';
 import { GIT_GRAPH_STYLES, GIT_TREE_STYLES } from '../app/styles.js';
 import { loadRepositoryGraph } from '../server/git-log-parser.js';
 import { copyText, copyViaTextarea } from '../app/clipboard.js';
-import { DEFAULT_GLOBAL_SETTINGS } from '../server/storage.js';
+import { DEFAULT_GLOBAL_SETTINGS } from '../shared/settings.js';
 
 type Reply = { code: number; stdout?: string; stderr?: string };
 
