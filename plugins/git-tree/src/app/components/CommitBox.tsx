@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import type { GitFileChange, OperationState } from '../../server/types.js';
+import type { BranchUpstream, GitFileChange, OperationState } from '../../server/types.js';
 import type { CommitDraft } from '../hooks/useCommitDraft.js';
 
 export interface CommitBoxProps {
@@ -8,11 +8,21 @@ export interface CommitBoxProps {
   operation: OperationState | null;
   /** False before the first commit, when there is nothing to amend. */
   canAmend: boolean;
+  /** Of the current branch, to tell whether the last commit was pushed. */
+  upstream: BranchUpstream | null;
   draft: CommitDraft;
 }
 
+function amendHint(upstream: BranchUpstream | null): string {
+  if (!upstream || upstream.gone) {
+    return 'Replaces the last commit. Avoid this if you have already pushed it.';
+  }
+  if (upstream.ahead > 0) return `Replaces the last commit, which is not in ${upstream.name} yet.`;
+  return `The last commit is already in ${upstream.name}. After amending it you will have to force-push.`;
+}
+
 /** Writes the next commit: the staged files, or every change when nothing is staged. */
-export function CommitBox({ files, operation, canAmend, draft }: CommitBoxProps) {
+export function CommitBox({ files, operation, canAmend, upstream, draft }: CommitBoxProps) {
   if (operation) {
     return (
       <div className="gg-commit-box" data-testid="gg-commit-box">
@@ -83,9 +93,7 @@ export function CommitBox({ files, operation, canAmend, draft }: CommitBoxProps)
         </button>
       </div>
       {draft.amend && (
-        <span className="gg-commit-hint">
-          Replaces the last commit. Avoid this if you have already pushed it.
-        </span>
+        <span className="gg-commit-hint">{amendHint(upstream)}</span>
       )}
     </div>
   );

@@ -20,6 +20,8 @@ interface LoadTarget {
   projectId?: string;
   relPath?: string;
   maxCommits?: number;
+  /** Keeps the current graph, without a loading state or an error, until the new one arrives. */
+  quiet?: boolean;
 }
 
 export type RepoGraph = ReturnType<typeof useRepoGraph>;
@@ -50,8 +52,10 @@ export function useRepoGraph(projectId: string) {
       }
       const requestId = ++requestRef.current;
       const isStale = () => requestId !== requestRef.current;
-      setLoading(true);
-      setLoadError(null);
+      if (!target.quiet) {
+        setLoading(true);
+        setLoadError(null);
+      }
       try {
         const found = (await rpc.call('discoverRepos', { projectId: activeProjectId })) as
           | DiscoveredRepo[]
@@ -71,8 +75,11 @@ export function useRepoGraph(projectId: string) {
           subRepoRelPath: nextRelPath,
           maxCommits: target.maxCommits ?? maxCommits
         })) as LoadGraphDataResult;
-        if (!isStale()) setGraph(data);
+        if (isStale()) return;
+        setGraph(data);
+        setLoadError(null);
       } catch (err) {
+        if (target.quiet) throw err;
         if (!isStale()) setLoadError(errorText(err));
       } finally {
         if (!isStale()) setLoading(false);
@@ -121,6 +128,8 @@ export function useRepoGraph(projectId: string) {
     origin: originRef.current,
     callRepo,
     reload,
+    /** Reloads in the background. Unlike the other functions, it throws when loading fails. */
+    reloadQuietly: () => load({ relPath, quiet: true }),
     /** Loads another project, choosing its first repository. */
     loadProject: (nextProjectId: string) => load({ projectId: nextProjectId }),
     selectRepo: (nextRelPath: string) => {

@@ -1,4 +1,5 @@
 import type {
+  BranchUpstream,
   DiffHunk,
   GitCommitNode,
   GitFileChange,
@@ -445,6 +446,20 @@ export function tokenizeCommitMessage(
   }
 
   return tokens.length > 0 ? tokens : [{ kind: 'text', text: withEmoji }];
+}
+
+/**
+ * The remote of an upstream with the same name as its local branch, or null. Pull and push use that
+ * name, so for `feature` following `origin/main` the counts would be about another branch.
+ */
+export function remoteOfSameBranch(
+  upstream: BranchUpstream | null,
+  branchName: string | null
+): string | null {
+  if (!upstream || upstream.gone || !branchName) return null;
+  const suffix = `/${branchName}`;
+  const remote = upstream.name.slice(0, -suffix.length);
+  return remote && upstream.name.endsWith(suffix) ? remote : null;
 }
 
 export interface FileTreeNode {

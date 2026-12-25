@@ -5,6 +5,18 @@ export const UNCOMMITTED_COMMIT_HASH = '*';
 /** Upper bound on commits loaded into one graph, whatever the caller asks for. */
 export const MAX_GRAPH_COMMITS = 2000;
 
+/** The remote branch that a local branch follows, compared as of the last fetch. */
+export interface BranchUpstream {
+  /** For example `origin/main`. */
+  name: string;
+  /** Commits that are only on the local branch. */
+  ahead: number;
+  /** Commits that are only on the upstream. */
+  behind: number;
+  /** The upstream was deleted, so there is nothing to compare with. */
+  gone: boolean;
+}
+
 export type GitRefType = 'head' | 'remote' | 'tag' | 'stash';
 
 export interface GitRefBadge {
@@ -12,6 +24,8 @@ export interface GitRefBadge {
   name: string;
   remote?: string;
   isHead?: boolean;
+  /** For local branches that follow a remote branch. */
+  upstream?: BranchUpstream;
   /** For stashes, e.g. stash@{0} */
   selector?: string;
 }
@@ -187,6 +201,7 @@ export interface GitGraphGlobalSettings {
   signCommits: boolean;
   signTags: boolean;
   useMailmap: boolean;
+  autoRefresh: boolean;
   graphColors: string[];
   columnWidths?: GitGraphColumnWidths;
 }
@@ -225,8 +240,11 @@ export interface LoadGraphDataResult {
   stashes: Array<{ selector: string; hash: string; subject: string; baseHash: string }>;
   headHash: string | null;
   currentBranch: string | null;
+  currentUpstream: BranchUpstream | null;
   uncommittedCount: number;
   operation: OperationState | null;
+  /** Compare with `getFingerprint` to see whether this is out of date. Null when unavailable. */
+  fingerprint: string | null;
   remotes: GitRemoteInfo[];
   repoSettings: RepoSettings;
   globalSettings: GitGraphGlobalSettings;

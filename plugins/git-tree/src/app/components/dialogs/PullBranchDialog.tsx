@@ -4,7 +4,7 @@ import type { GitDialogProps } from './dialog-types.js';
 
 export function PullBranchDialog({ dialog, host, defaultRemote, currentBranch }: GitDialogProps<'pull-branch'>) {
   const [remoteInput, setRemoteInput] = useState('');
-  const remote = remoteInput || defaultRemote;
+  const remote = remoteInput || dialog.remote || defaultRemote;
   const [rebase, setRebase] = useState(false);
 
   return (

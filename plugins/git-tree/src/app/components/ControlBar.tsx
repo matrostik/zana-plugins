@@ -1,10 +1,12 @@
 import React, { useState, type ReactNode } from 'react';
 import type {
+  BranchUpstream,
   CommitOrder,
   DiscoveredRepo,
   GitGraphGlobalSettings,
   RepoSettings
 } from '../../server/types.js';
+import { describeUpstream } from './RefBadge.js';
 
 export interface ControlBarProps {
   repos: DiscoveredRepo[];
@@ -18,6 +20,12 @@ export interface ControlBarProps {
   onUpdateGlobalSettings: (patch: Partial<GitGraphGlobalSettings>) => void;
   onFetch: () => void;
   onPush: () => void;
+  /** Left out when there is nothing to pull. */
+  onPull?: () => void;
+  /** Commits the push would send; 0 when unknown. */
+  pushCount: number;
+  /** Of the current branch; null when it does not follow a remote branch. */
+  upstream: BranchUpstream | null;
   canPush: boolean;
   onScrollToHead: () => void;
   onToggleFind: () => void;
@@ -47,6 +55,9 @@ export function ControlBar(props: ControlBarProps) {
     onUpdateGlobalSettings,
     onFetch,
     onPush,
+    onPull,
+    pushCount,
+    upstream,
     canPush,
     onScrollToHead,
     onToggleFind,
@@ -278,14 +289,26 @@ export function ControlBar(props: ControlBarProps) {
         >
           ⬇ Fetch
         </button>
+        {upstream && onPull && (
+          <button
+            type="button"
+            className="gg-btn git-graph-btn"
+            onClick={onPull}
+            disabled={loading}
+            title={describeUpstream(upstream)}
+            data-testid="gg-pull-btn"
+          >
+            ⇣ Pull {upstream.behind}
+          </button>
+        )}
         <button
           type="button"
           className="gg-btn git-graph-btn"
           onClick={onPush}
           disabled={loading || !canPush}
-          title="Push current branch to remote"
+          title={upstream ? describeUpstream(upstream) : 'Push current branch to remote'}
         >
-          ⬆ Push
+          ⬆ Push{pushCount > 0 ? ` ${pushCount}` : ''}
         </button>
         <button
           type="button"

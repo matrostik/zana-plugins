@@ -30,7 +30,7 @@ describe('loadCommitDetails for uncommitted changes', () => {
     const git = scripted([
       ['rev-parse --verify HEAD', { code: 0, stdout: 'h1\n' }],
       ['status --porcelain=v1 -z -uall', { code: 0, stdout: ' M a.ts\0?? new.ts\0' }],
-      ['diff --numstat -z', { code: 0, stdout: '5\t2\ta.ts\0' }]
+      ['diff-files --numstat -z', { code: 0, stdout: '5\t2\ta.ts\0' }]
     ]);
     const details = await loadCommitDetails({ cwd: '/r', git, commitHash: '*' });
     expect(details.parents).toEqual(['h1']);

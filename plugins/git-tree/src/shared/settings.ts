@@ -65,6 +65,7 @@ export const DEFAULT_GLOBAL_SETTINGS: GitGraphGlobalSettings = {
   signCommits: false,
   signTags: false,
   useMailmap: true,
+  autoRefresh: true,
   graphColors: DEFAULT_GRAPH_COLORS,
   columnWidths: DEFAULT_COLUMN_WIDTHS
 };
@@ -140,6 +141,7 @@ export function normalizeGlobalSettings(raw: Record<string, unknown>): GitGraphG
     signCommits: flag('signCommits'),
     signTags: flag('signTags'),
     useMailmap: flag('useMailmap'),
+    autoRefresh: flag('autoRefresh'),
     graphColors:
       Array.isArray(raw.graphColors) && raw.graphColors.length > 0
         ? (raw.graphColors as string[])

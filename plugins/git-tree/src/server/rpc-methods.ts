@@ -98,6 +98,8 @@ function readGraphOptions(args: RpcArgs): GraphOptions {
 async function loadGraphData(session: RepoSession, args: RpcArgs): Promise<LoadGraphDataResult> {
   const { repoSettings, globalSettings, projectName } = session;
   const { subRepoRelPath } = session.location;
+  // Read first: a change made while the graph loads must still be noticed afterwards.
+  const fingerprint = globalSettings.autoRefresh ? await session.fingerprint() : null;
   const [{ missingBranches, ...graph }, operation] = await Promise.all([
     session.graph(readGraphOptions(args)),
     session.operationState()
@@ -112,6 +114,7 @@ async function loadGraphData(session: RepoSession, args: RpcArgs): Promise<LoadG
     },
     ...graph,
     operation,
+    fingerprint,
     // Drop filters for deleted branches so the UI does not show a selection that has no effect.
     repoSettings: {
       ...repoSettings,
@@ -133,6 +136,8 @@ function registerReadMethods({ zcc, storage, method, repoMethod }: RpcRegistry):
   }));
 
   repoMethod('loadGraph', loadGraphData);
+
+  repoMethod('getFingerprint', async (session) => ({ fingerprint: await session.fingerprint() }));
 
   repoMethod('getCommitDetails', async (session, args) => {
     const commitHash = asString(args, 'commitHash');
