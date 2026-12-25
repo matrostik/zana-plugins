@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useColumnWidths } from '../app/hooks/useColumnWidths.js';
 import { findMatchingRows, useCommitFind } from '../app/hooks/useCommitFind.js';
 import { useCommitSelection } from '../app/hooks/useCommitSelection.js';
+import { useDragResize } from '../app/hooks/useDragResize.js';
 import { useGitActions } from '../app/hooks/useGitActions.js';
 import { useNotifier } from '../app/hooks/useNotifier.js';
 import { useRepoGraph, type RepoCall } from '../app/hooks/useRepoGraph.js';
@@ -104,6 +105,44 @@ describe('useColumnWidths', () => {
     expect(result.current.widths.description).toBeUndefined();
     act(() => result.current.resetColumn('author'));
     expect(onSave).toHaveBeenLastCalledWith(DEFAULT_COLUMN_WIDTHS);
+  });
+});
+
+describe('useDragResize', () => {
+  const down = { clientX: 0, clientY: 100, preventDefault: () => undefined } as never;
+  const moveTo = (clientY: number) => window.dispatchEvent(new MouseEvent('mousemove', { clientY }));
+  const options = () => ({
+    axis: 'y' as const,
+    edge: 'start' as const,
+    startSize: 300,
+    limits: () => ({ min: 200, max: 400 }),
+    onResize: vi.fn(),
+    onEnd: vi.fn()
+  });
+
+  it('grows a start edge when it is dragged backwards, and reports the clamped size', () => {
+    const { result } = renderHook(() => useDragResize());
+    const drag = options();
+    result.current(down, drag);
+    expect(document.body.style.cursor).toBe('row-resize');
+    moveTo(60);
+    moveTo(-900);
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    expect(drag.onResize.mock.calls).toEqual([[340], [400]]);
+    expect(drag.onEnd.mock.calls).toEqual([[400]]);
+    expect(document.body.style.cursor).toBe('');
+  });
+
+  it('stops listening and restores the cursor when unmounted during a drag', () => {
+    const { result, unmount } = renderHook(() => useDragResize());
+    const drag = options();
+    result.current(down, drag);
+    unmount();
+    moveTo(60);
+    window.dispatchEvent(new MouseEvent('mouseup'));
+    expect(drag.onResize).not.toHaveBeenCalled();
+    expect(drag.onEnd).not.toHaveBeenCalled();
+    expect(document.body.style.cursor).toBe('');
   });
 });
 

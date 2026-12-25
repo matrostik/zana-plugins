@@ -17,6 +17,7 @@ import {
   tokenizeCommitMessage,
   type FileTreeNode
 } from '../graph-layout.js';
+import { useDragResize } from '../hooks/useDragResize.js';
 
 const STORAGE_FILES_WIDTH_KEY = 'zcc.gitTree.commitDetailsFilesWidth';
 const STORAGE_FILES_HEIGHT_KEY = 'zcc.gitTree.commitDetailsFilesHeight';
@@ -175,21 +176,7 @@ export function CommitDetailsPane({
     }
   }, [commitKey]);
 
-  const colDragCleanupRef = useRef<(() => void) | null>(null);
-  const rowDragCleanupRef = useRef<(() => void) | null>(null);
-  const heightDragCleanupRef = useRef<(() => void) | null>(null);
-  const widthDragCleanupRef = useRef<(() => void) | null>(null);
-
-  useEffect(() => {
-    return () => {
-      colDragCleanupRef.current?.();
-      rowDragCleanupRef.current?.();
-      heightDragCleanupRef.current?.();
-      widthDragCleanupRef.current?.();
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, []);
+  const startDrag = useDragResize();
 
   useEffect(() => {
     const colEl = columnsRef.current;
@@ -280,190 +267,73 @@ export function CommitDetailsPane({
     return () => cancelAnimationFrame(rafId);
   }, [fileChanges, fileViewType, compactFolders, isManualWidth, isManualHeight, isStacked]);
 
-  const handleRowResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    const startY = e.clientY;
-    const startHeight = filesHeight;
-    let latestHeight = startHeight;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const deltaY = ev.clientY - startY;
-      const colEl = columnsRef.current;
-      const totalH = colEl && colEl.clientHeight > 0 ? colEl.clientHeight : 600;
-      const maxAllowed = Math.floor(totalH * 0.8);
-      latestHeight = Math.max(MIN_FILES_HEIGHT, Math.min(maxAllowed, Math.round(startHeight + deltaY)));
-      setFilesHeight(latestHeight);
-      setIsManualHeight(true);
-    };
-
-    const cleanup = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      rowDragCleanupRef.current = null;
-    };
-
-    const onMouseUp = () => {
-      cleanup();
-      saveStoredNumber(STORAGE_FILES_HEIGHT_KEY, latestHeight);
-    };
-
-    rowDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
+  /** The file list is resized by height when stacked above the diff, and by width when beside it. */
+  const handleRowResizeMouseDown = (e: React.MouseEvent) =>
+    startDrag(e, {
+      axis: 'y',
+      edge: 'end',
+      startSize: filesHeight,
+      limits: () => ({
+        min: MIN_FILES_HEIGHT,
+        max: Math.floor((columnsRef.current?.clientHeight || 600) * 0.8)
+      }),
+      onResize: (height) => {
+        setFilesHeight(height);
+        setIsManualHeight(true);
+      },
+      onEnd: (height) => saveStoredNumber(STORAGE_FILES_HEIGHT_KEY, height)
+    });
 
   const handleRowResizeDoubleClick = () => {
     setIsManualHeight(false);
     saveStoredNumber(STORAGE_FILES_HEIGHT_KEY, null);
   };
 
-  const handleColResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    const startX = e.clientX;
-    const startWidth = filesWidth;
-    let latestWidth = startWidth;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const deltaX = ev.clientX - startX;
-      const colEl = columnsRef.current;
-      const maxAllowed = colEl && colEl.clientWidth > 0 ? Math.floor(colEl.clientWidth * 0.75) : 800;
-      latestWidth = Math.max(MIN_FILES_WIDTH, Math.min(maxAllowed, Math.round(startWidth + deltaX)));
-      setFilesWidth(latestWidth);
-      setIsManualWidth(true);
-    };
-
-    const cleanup = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      colDragCleanupRef.current = null;
-    };
-
-    const onMouseUp = () => {
-      cleanup();
-      saveStoredNumber(STORAGE_FILES_WIDTH_KEY, latestWidth);
-    };
-
-    colDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
+  const handleColResizeMouseDown = (e: React.MouseEvent) =>
+    startDrag(e, {
+      axis: 'x',
+      edge: 'end',
+      startSize: filesWidth,
+      limits: () => {
+        const available = columnsRef.current?.clientWidth;
+        return { min: MIN_FILES_WIDTH, max: available ? Math.floor(available * 0.75) : 800 };
+      },
+      onResize: (width) => {
+        setFilesWidth(width);
+        setIsManualWidth(true);
+      },
+      onEnd: (width) => saveStoredNumber(STORAGE_FILES_WIDTH_KEY, width)
+    });
 
   const handleColResizeDoubleClick = () => {
     setIsManualWidth(false);
     saveStoredNumber(STORAGE_FILES_WIDTH_KEY, null);
   };
 
-  const handleTopResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    const startY = e.clientY;
-    const currentHeight = containerRef.current?.offsetHeight ?? (paneHeight || 480);
-    let latestHeight = currentHeight;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const deltaY = startY - ev.clientY;
-      const maxHeight = typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.88) : 900;
-      latestHeight = Math.max(MIN_PANE_HEIGHT, Math.min(maxHeight, Math.round(currentHeight + deltaY)));
-      setPaneHeight(latestHeight);
-    };
-
-    const cleanup = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      heightDragCleanupRef.current = null;
-    };
-
-    const onMouseUp = () => {
-      cleanup();
-      saveStoredNumber(STORAGE_PANE_HEIGHT_KEY, latestHeight);
-    };
-
-    heightDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
-
-  const handleBottomResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    document.body.style.cursor = 'row-resize';
-    document.body.style.userSelect = 'none';
-    const startY = e.clientY;
-    const currentHeight = containerRef.current?.offsetHeight ?? (paneHeight || 480);
-    let latestHeight = currentHeight;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const deltaY = ev.clientY - startY;
-      const maxHeight = typeof window !== 'undefined' ? Math.round(window.innerHeight * 0.88) : 900;
-      latestHeight = Math.max(MIN_PANE_HEIGHT, Math.min(maxHeight, Math.round(currentHeight + deltaY)));
-      setPaneHeight(latestHeight);
-    };
-
-    const cleanup = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      heightDragCleanupRef.current = null;
-    };
-
-    const onMouseUp = () => {
-      cleanup();
-      saveStoredNumber(STORAGE_PANE_HEIGHT_KEY, latestHeight);
-    };
-
-    heightDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
+  const startHeightResize = (e: React.MouseEvent, edge: 'start' | 'end') =>
+    startDrag(e, {
+      axis: 'y',
+      edge,
+      startSize: containerRef.current?.offsetHeight ?? (paneHeight || 480),
+      limits: () => ({ min: MIN_PANE_HEIGHT, max: Math.round(window.innerHeight * 0.88) }),
+      onResize: setPaneHeight,
+      onEnd: (height) => saveStoredNumber(STORAGE_PANE_HEIGHT_KEY, height)
+    });
 
   const handleHeightResizeDoubleClick = () => {
     setPaneHeight(null);
     saveStoredNumber(STORAGE_PANE_HEIGHT_KEY, null);
   };
 
-  const handleLeftResizeMouseDown = (e: React.MouseEvent) => {
-    e.preventDefault();
-    document.body.style.cursor = 'col-resize';
-    document.body.style.userSelect = 'none';
-    const startX = e.clientX;
-    const currentWidth = containerRef.current?.offsetWidth ?? (paneWidth || 500);
-    let latestWidth = currentWidth;
-
-    const onMouseMove = (ev: MouseEvent) => {
-      const deltaX = startX - ev.clientX;
-      const maxWidth = typeof window !== 'undefined' ? Math.round(window.innerWidth * 0.8) : 1000;
-      latestWidth = Math.max(MIN_PANE_WIDTH, Math.min(maxWidth, Math.round(currentWidth + deltaX)));
-      setPaneWidth(latestWidth);
-    };
-
-    const cleanup = () => {
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      window.removeEventListener('mousemove', onMouseMove);
-      window.removeEventListener('mouseup', onMouseUp);
-      widthDragCleanupRef.current = null;
-    };
-
-    const onMouseUp = () => {
-      cleanup();
-      saveStoredNumber(STORAGE_PANE_WIDTH_KEY, latestWidth);
-    };
-
-    widthDragCleanupRef.current = cleanup;
-    window.addEventListener('mousemove', onMouseMove);
-    window.addEventListener('mouseup', onMouseUp);
-  };
+  const handleLeftResizeMouseDown = (e: React.MouseEvent) =>
+    startDrag(e, {
+      axis: 'x',
+      edge: 'start',
+      startSize: containerRef.current?.offsetWidth ?? (paneWidth || 500),
+      limits: () => ({ min: MIN_PANE_WIDTH, max: Math.round(window.innerWidth * 0.8) }),
+      onResize: setPaneWidth,
+      onEnd: (width) => saveStoredNumber(STORAGE_PANE_WIDTH_KEY, width)
+    });
 
   const handleLeftResizeDoubleClick = () => {
     setPaneWidth(null);
@@ -625,7 +495,7 @@ export function CommitDetailsPane({
     >
       <div
         className="gg-details-top-resizer"
-        onMouseDown={handleTopResizeMouseDown}
+        onMouseDown={(e) => startHeightResize(e, 'start')}
         onDoubleClick={handleHeightResizeDoubleClick}
         title="Drag to resize height · Double-click to reset"
         data-testid="gg-details-top-resizer"
@@ -633,7 +503,7 @@ export function CommitDetailsPane({
       {inline && (
         <div
           className="gg-details-bottom-resizer"
-          onMouseDown={handleBottomResizeMouseDown}
+          onMouseDown={(e) => startHeightResize(e, 'end')}
           onDoubleClick={handleHeightResizeDoubleClick}
           title="Drag to resize height · Double-click to reset"
           data-testid="gg-details-bottom-resizer"
