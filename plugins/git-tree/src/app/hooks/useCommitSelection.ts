@@ -45,11 +45,15 @@ export function useCommitSelection(
   const toHash = compareWithHash ?? selectedHash;
   const fromHash = compareWithHash ? selectedHash : null;
 
-  const loadFileContent = async (filePath: string, staged = selectedFileStaged) => {
+  const loadFileContent = async (
+    filePath: string,
+    staged = selectedFileStaged,
+    { quiet = false } = {}
+  ) => {
     if (!toHash) return;
     const requestId = ++contentRequestRef.current;
     const isStale = () => requestId !== contentRequestRef.current;
-    setLoadingContent(true);
+    if (!quiet) setLoadingContent(true);
     await notifier.attempt(async () => {
       const content = await callRepo<GitFileContent>('getFileContent', {
         commitHash: toHash,
@@ -61,15 +65,18 @@ export function useCommitSelection(
     if (!isStale()) setLoadingContent(false);
   };
 
-  const selectFile = async (file: GitFileChange) => {
+  /** Opens a file. With `quiet`, what is on screen stays there until the new version arrives. */
+  const selectFile = async (file: GitFileChange, { quiet = false } = {}) => {
     if (!toHash) return;
     const requestId = ++diffRequestRef.current;
     const isStale = () => requestId !== diffRequestRef.current;
     setSelectedFilePath(file.newPath);
     setSelectedFileStaged(file.staged);
-    setLoadingDiff(true);
-    setFileContent(null);
-    void loadFileContent(file.newPath, file.staged);
+    if (!quiet) {
+      setLoadingDiff(true);
+      setFileContent(null);
+    }
+    void loadFileContent(file.newPath, file.staged, { quiet });
     await notifier.attempt(async () => {
       const diff = await callRepo<GitFileDiff>('getFileDiff', {
         commitHash: toHash,
@@ -143,9 +150,9 @@ export function useCommitSelection(
         if (cancelled) return;
         // Keep the open file, on its other side if it has just been staged or unstaged.
         const sameFile = files.filter((f) => isRefresh && f.newPath === selectedFilePath);
-        const file =
-          sameFile.find((f) => f.staged === selectedFileStaged) ?? sameFile[0] ?? files[0];
-        if (file) void selectFile(file);
+        const sameSide = sameFile.find((f) => f.staged === selectedFileStaged);
+        const file = sameSide ?? sameFile[0] ?? files[0];
+        if (file) void selectFile(file, { quiet: Boolean(sameSide) });
         // The changes that were shown have been committed or discarded.
         else if (isRefresh) select(null);
       }, isCancelled)

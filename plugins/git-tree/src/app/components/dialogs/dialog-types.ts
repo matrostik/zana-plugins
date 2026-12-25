@@ -9,7 +9,7 @@ export type ActiveGitDialog =
   | { kind: 'merge-branch'; branchName: string }
   | { kind: 'rebase-branch'; ontoBranch: string }
   | { kind: 'push-branch'; branchName: string }
-  | { kind: 'pull-branch'; branchName: string }
+  | { kind: 'pull-branch'; branchName: string; remote?: string }
   | { kind: 'cherry-pick'; commit: GitCommitNode }
   | { kind: 'revert-commit'; commit: GitCommitNode }
   | { kind: 'reset-commit'; commit: GitCommitNode; defaultMode: ResetMode }

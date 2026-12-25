@@ -591,6 +591,13 @@ export const GIT_GRAPH_STYLES = `
   color: #ffffff !important;
 }
 
+.gg-ref-badge .gg-ref-upstream {
+  display: inline-flex;
+  gap: 4px;
+  font-size: 10.5px;
+  opacity: 0.9;
+}
+
 /* Local branch (not current HEAD) */
 .gg-ref-head,
 .git-graph-ref-badge--head {

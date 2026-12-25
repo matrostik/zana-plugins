@@ -1,4 +1,4 @@
-import type { GitCommitNode, GitRefBadge } from '../../server/types.js';
+import type { BranchUpstream, GitCommitNode, GitRefBadge } from '../../server/types.js';
 import type { ContextMenuTarget } from './ContextMenu.js';
 
 export interface RefBadgeProps {
@@ -6,6 +6,28 @@ export interface RefBadgeProps {
   gitRef: GitRefBadge;
   onOpenMenu: (target: ContextMenuTarget) => void;
   onCheckoutBranch: (branchName: string) => void;
+}
+
+const plural = (count: number) => `${count} ${count === 1 ? 'commit' : 'commits'}`;
+
+/** Says how a branch compares with its upstream, as of the last fetch. */
+export function describeUpstream({ name, ahead, behind, gone }: BranchUpstream): string {
+  if (gone) return `Its upstream ${name} no longer exists`;
+  if (!ahead && !behind) return `Up to date with ${name}`;
+  const parts = [ahead && `${plural(ahead)} ahead of`, behind && `${plural(behind)} behind`];
+  return `${parts.filter(Boolean).join(' and ')} ${name}`;
+}
+
+function UpstreamCounts({ upstream }: { upstream: BranchUpstream }) {
+  const { ahead, behind, gone } = upstream;
+  if (!gone && !ahead && !behind) return null;
+  return (
+    <span className="gg-ref-upstream" data-testid="gg-ref-upstream">
+      {gone && 'upstream gone'}
+      {!gone && ahead > 0 && <span>↑{ahead}</span>}
+      {!gone && behind > 0 && <span>↓{behind}</span>}
+    </span>
+  );
 }
 
 function describeRef(ref: GitRefBadge): {
@@ -55,10 +77,11 @@ function menuTarget(
 /** A branch, remote branch, tag, or stash label on a commit row. */
 export function RefBadge({ commit, gitRef, onOpenMenu, onCheckoutBranch }: RefBadgeProps) {
   const { className, icon, name, title } = describeRef(gitRef);
+  const { upstream } = gitRef;
   return (
     <span
       className={`gg-ref-badge ${className}`}
-      title={title}
+      title={upstream ? `${title}\n${describeUpstream(upstream)}` : title}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -71,6 +94,7 @@ export function RefBadge({ commit, gitRef, onOpenMenu, onCheckoutBranch }: RefBa
     >
       <span className="gg-ref-icon">{icon}</span>
       <span className="gg-ref-name">{name}</span>
+      {upstream && <UpstreamCounts upstream={upstream} />}
     </span>
   );
 }

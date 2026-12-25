@@ -1,6 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import type { GitFileChange, GitTagDetails } from '../server/types.js';
 import { UNCOMMITTED_COMMIT_HASH } from '../server/types.js';
+import { remoteOfSameBranch } from './graph-layout.js';
 import { copyText } from './clipboard.js';
 import { CommitBox } from './components/CommitBox.js';
 import { CommitDetailsPane } from './components/CommitDetailsPane.js';
@@ -15,6 +16,7 @@ import { ROW_HEIGHT } from './components/GraphSvg.js';
 import { OperationBanner } from './components/OperationBanner.js';
 import { RepoSettingsWidget } from './components/RepoSettingsWidget.js';
 import { useAskAgent } from './hooks/useAskAgent.js';
+import { useAutoRefresh } from './hooks/useAutoRefresh.js';
 import { useColumnWidths } from './hooks/useColumnWidths.js';
 import { useCommitDraft } from './hooks/useCommitDraft.js';
 import { useCommitFind } from './hooks/useCommitFind.js';
@@ -89,6 +91,7 @@ export function GitTreeProjectTab({
   const { projects, projectId, selectProject } = useProjectSelection(propProjectId);
   const { banner, notifier } = useNotifier();
   const repoGraph = useRepoGraph(projectId);
+  useAutoRefresh(repoGraph);
   const { graph, commits, globalSettings, repoSettings, callRepo } = repoGraph;
   const selection = useCommitSelection(callRepo, notifier, commits);
   const actions = useGitActions(repoGraph, notifier);
@@ -118,7 +121,9 @@ export function GitTreeProjectTab({
 
   const headHash = graph?.headHash ?? null;
   const currentBranch = graph?.currentBranch ?? null;
+  const currentUpstream = graph?.currentUpstream ?? null;
   const remotes = graph?.remotes ?? [];
+  const pullRemote = remoteOfSameBranch(currentUpstream, currentBranch);
 
   const scrollToHead = () => {
     const row = commits.findIndex((c) => c.hash === headHash);
@@ -220,6 +225,7 @@ export function GitTreeProjectTab({
           files={selection.details?.fileChanges ?? []}
           operation={graph?.operation ?? null}
           canAmend={Boolean(headHash)}
+          upstream={currentUpstream}
           draft={commitDraft}
         />
       }
@@ -285,6 +291,14 @@ export function GitTreeProjectTab({
         onPush={() => {
           if (currentBranch) setDialog({ kind: 'push-branch', branchName: currentBranch });
         }}
+        onPull={
+          currentBranch && pullRemote && currentUpstream?.behind
+            ? () => setDialog({ kind: 'pull-branch', branchName: currentBranch, remote: pullRemote })
+            : undefined
+        }
+        // The push dialog suggests the first remote, so the count only applies to that one.
+        pushCount={pullRemote && pullRemote === remotes[0]?.name ? (currentUpstream?.ahead ?? 0) : 0}
+        upstream={currentUpstream}
         canPush={Boolean(currentBranch)}
         onScrollToHead={scrollToHead}
         onToggleFind={() => find.setOpen((open) => !open)}
