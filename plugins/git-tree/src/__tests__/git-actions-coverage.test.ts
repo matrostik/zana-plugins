@@ -302,12 +302,16 @@ describe('executeGitAction: stash and uncommitted', () => {
 
     const git = recorder();
     await run(git, { kind: 'commit-uncommitted', message: 'wip' });
-    expect(git.calls).toEqual([['add', '-A'], ['commit', '-m', 'wip']]);
+    expect(git.calls).toEqual([
+      ['diff', '--name-only', '--diff-filter=U', '-z'],
+      ['add', '-A'],
+      ['commit', '-m', 'wip']
+    ]);
 
     const addFails = recorder([['add -A', { code: 1, stderr: 'locked' }]]);
     const addRes = await run(addFails, { kind: 'commit-uncommitted', message: 'x' });
     expect(addRes.ok).toBe(false);
-    expect(addFails.calls).toHaveLength(1);
+    expect(addFails.calls.at(-1)).toEqual(['add', '-A']);
   });
 
   it('stashPush with options and the no-initial-commit message rewrite', async () => {

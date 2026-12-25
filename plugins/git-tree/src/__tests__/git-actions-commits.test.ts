@@ -47,6 +47,8 @@ describe('git-actions commit, tag, and stash argv', () => {
   it('signs commits and tags when the repository asks for it', async () => {
     expect((await run({ kind: 'cherry-pick', commitHash: 'abc' }, { signCommits: true })).calls.at(-1)).toEqual(['cherry-pick', '-S', 'abc']);
     expect((await run({ kind: 'revert-commit', commitHash: 'abc' }, { signCommits: true })).calls.at(-1)).toEqual(['revert', '-S', '--no-edit', 'abc']);
+    expect((await run({ kind: 'commit-uncommitted', message: 'm' }, { signCommits: true })).calls.at(-1)).toEqual(['commit', '-S', '-m', 'm']);
+    expect((await run({ kind: 'commit-staged', message: 'm', amend: true }, { signCommits: true })).calls.at(-1)).toEqual(['commit', '-S', '--amend', '-m', 'm']);
     expect((await run({ kind: 'create-tag', tagName: 'v2', message: 'm' }, { signTags: true })).calls.at(-1)).toEqual(['tag', '-s', 'v2', '-m', 'm', 'HEAD']);
   });
 

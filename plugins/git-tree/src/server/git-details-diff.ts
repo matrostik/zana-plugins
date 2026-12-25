@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { literalPathspec } from './git-actions/run-git.js';
 import { assertSafeGitToken, type GitRunner } from './git-exec.js';
 import { validateRepoRelativeFilePath } from './project-repos.js';
 import {
@@ -134,6 +135,7 @@ export function parseDiffStatAndStatus(numstatZ: string, nameStatusZ: string): G
 
 /**
  * Parses `git status --porcelain=v1 -z` into `GitFileChange[]` for the Uncommitted Changes view.
+ * A file with both staged and unstaged changes gives two entries, told apart by `staged`.
  */
 export function parsePorcelainFileChanges(stdout: string, includeUntracked: boolean): GitFileChange[] {
   const changes: GitFileChange[] = [];
@@ -172,29 +174,24 @@ export function parsePorcelainFileChanges(stdout: string, includeUntracked: bool
       continue;
     }
 
-    if (x === 'R' || y === 'R' || x === 'C' || y === 'C') {
-      const origPath = tokens[i + 1] ?? pathPart;
+    const isMoved = (code: string) => code === 'R' || code === 'C';
+    let origPath = pathPart;
+    if (isMoved(x) || isMoved(y)) {
+      origPath = tokens[i + 1] ?? pathPart;
       i += 1;
+    }
+    // The first column is the index, the second the working tree.
+    for (const [code, staged] of [[x, true], [y, false]] as const) {
+      if (code === ' ') continue;
       changes.push({
-        oldPath: origPath,
+        oldPath: isMoved(code) ? origPath : pathPart,
         newPath: pathPart,
-        status: x === 'C' || y === 'C' ? 'C' : 'R',
+        status: normalizeStatusChar(code),
         additions: null,
         deletions: null,
-        staged: x !== ' ' && x !== '?'
+        staged
       });
-      continue;
     }
-
-    const effective = x !== ' ' && x !== '?' ? x : y;
-    changes.push({
-      oldPath: pathPart,
-      newPath: pathPart,
-      status: normalizeStatusChar(effective),
-      additions: null,
-      deletions: null,
-      staged: x !== ' ' && x !== '?'
-    });
   }
   return changes;
 }
@@ -213,28 +210,34 @@ export async function loadCommitDetails(args: {
 
   if (commitHash === UNCOMMITTED_COMMIT_HASH) {
     const includeUntracked = args.showUntrackedFiles ?? true;
-    const [headRes, statusRes, numstatRes] = await Promise.all([
+    const [headRes, statusRes, stagedRes, unstagedRes] = await Promise.all([
       git({ cwd, args: ['rev-parse', '--verify', 'HEAD'], timeoutMs: 5_000 }),
       git({
         cwd,
         args: ['status', '--porcelain=v1', '-z', includeUntracked ? '-uall' : '-uno'],
         timeoutMs: 10_000
       }),
-      git({ cwd, args: ['diff', 'HEAD', '--numstat', '-z'], timeoutMs: 10_000 })
+      git({ cwd, args: ['diff', '--cached', '--numstat', '-z'], timeoutMs: 10_000 }),
+      git({ cwd, args: ['diff', '--numstat', '-z'], timeoutMs: 10_000 })
     ]);
 
     const headHash = headRes.code === 0 ? headRes.stdout.trim() : '';
     const fileChanges = parsePorcelainFileChanges(statusRes.stdout, includeUntracked);
-    const statChanges = parseDiffStatAndStatus(numstatRes.stdout, '');
-    const statMap = new Map(statChanges.map((c) => [c.newPath, c]));
+    const statsByPath = (stdout: string) =>
+      new Map(parseDiffStatAndStatus(stdout, '').map((c) => [c.newPath, c]));
+    const stagedStats = statsByPath(stagedRes.stdout);
+    const unstagedStats = statsByPath(unstagedRes.stdout);
     for (const change of fileChanges) {
-      const stat = statMap.get(change.newPath);
+      // Git has no single line count for a file that is still conflicted.
+      if (change.conflicted) continue;
+      const stat = (change.staged ? stagedStats : unstagedStats).get(change.newPath);
       if (stat) {
         change.additions = stat.additions;
         change.deletions = stat.deletions;
       }
     }
 
+    const fileCount = new Set(fileChanges.map((c) => c.newPath)).size;
     const nowSec = Math.floor(Date.now() / 1000);
     return {
       hash: UNCOMMITTED_COMMIT_HASH,
@@ -246,7 +249,7 @@ export async function loadCommitDetails(args: {
       committerName: 'Working Tree',
       committerEmail: '',
       commitDate: nowSec,
-      subject: `Uncommitted Changes (${fileChanges.length})`,
+      subject: `Uncommitted Changes (${fileCount})`,
       body: 'Working tree and index modifications not yet committed.',
       fileChanges
     };
@@ -452,6 +455,8 @@ export function parseUnifiedDiff(rawDiff: string): { isBinary: boolean; hunks: D
 
 /**
  * Loads the file diff for a file in a single commit, uncommitted working tree, or between two commits.
+ * For uncommitted changes, `staged` picks one side: true for what is staged, false for what is not.
+ * Without it, the diff covers both.
  */
 export async function loadFileDiff(args: {
   cwd: string;
@@ -460,6 +465,7 @@ export async function loadFileDiff(args: {
   fromHash?: string;
   filePath: string;
   oldPath?: string;
+  staged?: boolean;
 }): Promise<GitFileDiff> {
   const { cwd, git } = args;
   const filePath = validateRepoRelativeFilePath(args.filePath);
@@ -501,13 +507,18 @@ export async function loadFileDiff(args: {
       rawDiff = res.stdout;
     }
   } else if (commitHash === UNCOMMITTED_COMMIT_HASH) {
+    const { staged } = args;
+    const sideArgs =
+      staged === undefined
+        ? ['HEAD', '--', ...pathSpecs]
+        : [...(staged ? ['--cached'] : []), '--', ...pathSpecs.map(literalPathspec)];
     const res = await git({
       cwd,
-      args: ['diff', '--unified=3', 'HEAD', '--', ...pathSpecs],
+      args: ['diff', '--unified=3', ...sideArgs],
       timeoutMs: 15_000
     });
     rawDiff = res.stdout;
-    if (!rawDiff.trim()) {
+    if (!staged && !rawDiff.trim()) {
       // May be an untracked file — generate diff against /dev/null via --no-index
       const untrackedRes = await git({
         cwd,
@@ -539,19 +550,23 @@ export async function loadFileDiff(args: {
 }
 
 /**
- * Loads the full file content at a specific revision or from working tree.
+ * Loads the full file content at a specific revision or from working tree. For uncommitted changes,
+ * `staged: true` reads the staged version instead of the file on disk.
  */
 export async function loadFileContent(args: {
   cwd: string;
   git: GitRunner;
   commitHash: string;
   filePath: string;
+  staged?: boolean;
 }): Promise<GitFileContent> {
   const { cwd, git } = args;
   const filePath = validateRepoRelativeFilePath(args.filePath);
   const commitHash = args.commitHash.trim();
 
-  if (commitHash === UNCOMMITTED_COMMIT_HASH) {
+  const isStagedVersion = commitHash === UNCOMMITTED_COMMIT_HASH && args.staged === true;
+
+  if (commitHash === UNCOMMITTED_COMMIT_HASH && !isStagedVersion) {
     try {
       const fullPath = join(cwd, filePath);
       if (!existsSync(fullPath)) {
@@ -570,10 +585,11 @@ export async function loadFileContent(args: {
     }
   }
 
-  const safeHash = assertSafeGitToken(commitHash, 'commitHash');
+  // `:0:` names the version in the index.
+  const revision = isStagedVersion ? ':0' : assertSafeGitToken(commitHash, 'commitHash');
   const res = await git({
     cwd,
-    args: ['show', `${safeHash}:${filePath}`],
+    args: ['show', `${revision}:${filePath}`],
     timeoutMs: 15_000,
     maxBytes: 8 * 1024 * 1024
   });

@@ -48,6 +48,14 @@ export function refuse(error: string, stderr = ''): GitActionOutcome {
   return { ok: false, stdout: '', stderr, error };
 }
 
+/**
+ * Names exactly one file. Paths from git start at the repository root and may contain wildcard
+ * characters, or begin with `-` or `:`.
+ */
+export function literalPathspec(filePath: string): string {
+  return `:(top,literal)${filePath}`;
+}
+
 /** Builds an argument list from flags that apply only when their condition holds. */
 export function flags(...pairs: Array<[enabled: unknown, flag: string]>): string[] {
   return pairs.filter(([enabled]) => Boolean(enabled)).map(([, flag]) => flag);

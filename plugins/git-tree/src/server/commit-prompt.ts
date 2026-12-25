@@ -33,7 +33,11 @@ function listFiles(files: GitFileChange[]): string[] {
     `Changed files (${files.length}):`,
     ...files
       .slice(0, MAX_LISTED_FILES)
-      .map((f) => `- [${f.status}] ${f.newPath} (+${f.additions ?? 0}/-${f.deletions ?? 0})`)
+      .map((f) => {
+        // A partly staged file is listed once for each side.
+        const side = f.staged === undefined ? '' : f.staged ? ' staged' : ' unstaged';
+        return `- [${f.status}] ${f.newPath} (+${f.additions ?? 0}/-${f.deletions ?? 0})${side}`;
+      })
   ];
 }
 

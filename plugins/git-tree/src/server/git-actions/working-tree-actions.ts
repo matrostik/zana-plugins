@@ -1,4 +1,5 @@
 import { assertSafeGitToken } from '../git-exec.js';
+import { listConflictedFiles } from '../operation-state.js';
 import { flags, refuse, runGit, type GitActionHandlers } from './run-git.js';
 
 const INIT_TIMEOUT_MS = 30_000;
@@ -32,9 +33,13 @@ export const workingTreeActions: GitActionHandlers<
 
   async 'commit-uncommitted'(ctx, action) {
     if (!action.message) return refuse('Commit message is required.');
+    // Adding a conflicted file would mark it resolved, conflict markers included.
+    if ((await listConflictedFiles(ctx)).length > 0) {
+      return refuse('Resolve the conflicted files before committing.');
+    }
     const staged = await runGit(ctx, ['add', '-A']);
     if (!staged.ok) return staged;
-    return runGit(ctx, ['commit', '-m', action.message]);
+    return runGit(ctx, ['commit', ...flags([ctx.signing.signCommits, '-S']), '-m', action.message]);
   },
 
   async 'reset-uncommitted'(ctx, action) {
