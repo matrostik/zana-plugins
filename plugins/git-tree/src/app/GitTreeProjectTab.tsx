@@ -35,7 +35,7 @@ import {
   DEFAULT_REPO_SETTINGS,
   clamp
 } from '../shared/settings.js';
-import type { GitMutationAction } from '../server/git-actions.js';
+import type { GitAction } from '../shared/git-action.js';
 import {
   buildSegmentSvgPath,
   computeGraphLayout,
@@ -448,7 +448,7 @@ export function GitTreeProjectTab({
   }, [commits, headHash, scrollToRow]);
 
   const handleRunGitAction = useCallback(
-    async (action: GitMutationAction) => {
+    async (action: GitAction) => {
       try {
         setBanner(null);
         const outcome = (await rpc.call('runGitAction', {
@@ -1131,7 +1131,6 @@ export function GitTreeProjectTab({
         onFetch={() =>
           void handleRunGitAction({
             kind: 'fetch',
-            all: true,
             prune: globalSettings.fetchAndPrune,
             pruneTags: globalSettings.fetchAndPruneTags
           })

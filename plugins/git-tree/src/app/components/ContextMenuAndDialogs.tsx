@@ -5,7 +5,7 @@ import type {
   GitRemoteInfo,
   GitTagDetails
 } from '../../server/types.js';
-import type { GitMutationAction } from '../../server/git-actions.js';
+import type { GitAction } from '../../shared/git-action.js';
 
 export type ContextMenuTarget =
   | { kind: 'commit'; commit: GitCommitNode; x: number; y: number }
@@ -40,7 +40,7 @@ export type ActiveGitDialog =
       title: string;
       message: string;
       confirmLabel: string;
-      action: GitMutationAction;
+      action: GitAction;
     };
 
 export interface ContextMenuOverlayProps {
@@ -48,7 +48,7 @@ export interface ContextMenuOverlayProps {
   currentBranch: string | null;
   hasCommits?: boolean;
   onClose: () => void;
-  onRunAction: (action: GitMutationAction) => void;
+  onRunAction: (action: GitAction) => void;
   onOpenDialog: (dialog: ActiveGitDialog) => void;
   onOpenPullRequest: (branchName: string) => void;
   onViewTagDetails: (tagName: string) => void;
@@ -609,7 +609,7 @@ export interface GitActionDialogModalProps {
   remotes: readonly GitRemoteInfo[];
   currentBranch?: string | null;
   onClose: () => void;
-  onRunAction: (action: GitMutationAction) => void;
+  onRunAction: (action: GitAction) => void;
 }
 
 /**

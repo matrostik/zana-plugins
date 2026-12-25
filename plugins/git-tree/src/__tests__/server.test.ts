@@ -29,6 +29,7 @@ import {
   parseUnifiedDiff
 } from '../server/git-details-diff.js';
 import { buildPullRequestUrl, executeGitAction } from '../server/git-actions.js';
+import { parseGitAction, type GitAction } from '../shared/git-action.js';
 import { GitGraphStorage } from '../server/storage.js';
 
 describe('git-tree server unit & contract tests', () => {
@@ -240,7 +241,7 @@ describe('git-tree server unit & contract tests', () => {
   });
 
   describe('push with no new commits', () => {
-    const pushParams = { remote: 'origin', branch: 'main' };
+    const pushMain: GitAction = { kind: 'push-branch', remote: 'origin', branchName: 'main' };
 
     it('returns a notice and skips git push when the branch has no commits ahead of its remote', async () => {
       const calls: string[][] = [];
@@ -249,7 +250,7 @@ describe('git-tree server unit & contract tests', () => {
         if (req.args[0] === 'rev-list') return { code: 0, stdout: '0\n', stderr: '' };
         return { code: 0, stdout: '', stderr: '' };
       };
-      const res = await executeGitAction({ cwd: '/repo', git, action: 'push', params: pushParams });
+      const res = await executeGitAction({ cwd: '/repo', git, action: pushMain });
       expect(res.ok).toBe(true);
       expect(res.notice).toContain('Nothing to push');
       expect(calls.some((args) => args[0] === 'push')).toBe(false);
@@ -262,7 +263,7 @@ describe('git-tree server unit & contract tests', () => {
         if (req.args[0] === 'rev-list') return { code: 0, stdout: '2\n', stderr: '' };
         return { code: 0, stdout: '', stderr: '' };
       };
-      const res = await executeGitAction({ cwd: '/repo', git, action: 'push', params: pushParams });
+      const res = await executeGitAction({ cwd: '/repo', git, action: pushMain });
       expect(res.notice).toBeUndefined();
       expect(calls.some((args) => args[0] === 'push')).toBe(true);
     });
@@ -274,7 +275,7 @@ describe('git-tree server unit & contract tests', () => {
         if (req.args[0] === 'rev-parse') return { code: 1, stdout: '', stderr: '' };
         return { code: 0, stdout: '', stderr: '' };
       };
-      const res = await executeGitAction({ cwd: '/repo', git, action: 'push', params: pushParams });
+      const res = await executeGitAction({ cwd: '/repo', git, action: pushMain });
       expect(res.notice).toBeUndefined();
       expect(calls.some((args) => args[0] === 'push')).toBe(true);
     });
@@ -285,7 +286,7 @@ describe('git-tree server unit & contract tests', () => {
         calls.push(req.args);
         return { code: 0, stdout: '', stderr: '' };
       };
-      await executeGitAction({ cwd: '/repo', git, action: 'push', params: { ...pushParams, setUpstream: true } });
+      await executeGitAction({ cwd: '/repo', git, action: { ...pushMain, setUpstream: true } });
       expect(calls.some((args) => args[0] === 'rev-list')).toBe(false);
       expect(calls.some((args) => args[0] === 'push')).toBe(true);
     });
@@ -300,62 +301,52 @@ describe('git-tree server unit & contract tests', () => {
         return { code: 0, stdout: 'ok', stderr: '' };
       };
 
-      const actionCases: Array<{ action: string; params: Record<string, unknown> }> = [
-        { action: 'fetch', params: { remote: 'origin', branch: 'main', localBranch: 'main', prune: true, pruneTags: true, force: true } },
-        { action: 'fetch', params: { prune: true } },
-        { action: 'pull', params: { remote: 'origin', branch: 'main', noFastForward: true, squash: true } },
-        { action: 'push', params: { remote: 'origin', branch: 'main', setUpstream: true, forceMode: 'force-with-lease' } },
-        { action: 'push', params: { remote: 'origin', branch: 'main', forceMode: 'force' } },
-        { action: 'checkoutBranch', params: { branch: 'feat', remoteBranch: 'origin/feat' } },
-        { action: 'checkoutBranch', params: { branch: 'main' } },
-        { action: 'createBranch', params: { branch: 'feat-2', target: 'HEAD', checkout: true } },
-        { action: 'renameBranch', params: { oldName: 'feat', newName: 'feat-new' } },
-        { action: 'deleteBranch', params: { branch: 'feat-new', force: true, deleteRemote: true, remote: 'origin' } },
-        { action: 'deleteRemoteBranch', params: { remote: 'origin', branch: 'feat' } },
-        { action: 'merge', params: { target: 'feat', noFastForward: true, noCommit: true, squash: true } },
-        { action: 'rebase', params: { onto: 'main' } },
-        { action: 'checkoutCommit', params: { commit: 'abc1234' } },
-        { action: 'cherryPick', params: { commit: 'abc1234', noCommit: true, recordOrigin: true, parentIndex: 1 } },
-        { action: 'revertCommit', params: { commit: 'abc1234', noCommit: false, parentIndex: 1 } },
-        { action: 'resetToCommit', params: { commit: 'abc1234', mode: 'hard' } },
-        { action: 'dropCommit', params: { commit: 'abc1234' } },
-        { action: 'addTag', params: { tag: 'v1.0', commit: 'abc1234', annotated: true, message: 'msg', force: true, pushToRemote: 'origin' } },
-        { action: 'deleteTag', params: { tag: 'v1.0', deleteFromRemote: 'origin' } },
-        { action: 'pushTag', params: { tag: 'v1.0', remote: 'origin' } },
-        { action: 'stashPush', params: { message: 'wip', includeUntracked: true } },
-        { action: 'stashPop', params: { selector: 'stash@{0}', reinstateIndex: true } },
-        { action: 'stashApply', params: { selector: 'stash@{0}', reinstateIndex: true } },
-        { action: 'stashDrop', params: { selector: 'stash@{0}' } },
-        { action: 'stashBranch', params: { branch: 'from-stash', selector: 'stash@{0}' } },
-        { action: 'resetUncommitted', params: { mode: 'hard' } },
-        { action: 'cleanUntracked', params: { includeDirectories: true } },
-        { action: 'discardAll', params: {} },
-        { action: 'addRemote', params: { name: 'upstream', url: 'https://github.com/org/repo.git', fetch: true } },
-        { action: 'editRemote', params: { oldName: 'upstream', newName: 'up', url: 'https://github.com/org/repo2.git' } },
-        { action: 'deleteRemote', params: { name: 'up' } },
-        { action: 'pruneRemote', params: { name: 'origin' } }
+      const actionCases: Array<Record<string, unknown>> = [
+        { kind: 'fetch-into-local-branch', remote: 'origin', remoteBranch: 'main', localBranch: 'main', prune: true, pruneTags: true, force: true },
+        { kind: 'fetch', prune: true },
+        { kind: 'pull-branch', remote: 'origin', branchName: 'main', noFastForward: true, squash: true },
+        { kind: 'push-branch', remote: 'origin', branchName: 'main', setUpstream: true, forceMode: 'force-with-lease' },
+        { kind: 'push-branch', remote: 'origin', branchName: 'main', forceMode: 'force' },
+        { kind: 'checkout-branch', branchName: 'feat', createAndTrackFrom: 'origin/feat' },
+        { kind: 'checkout-branch', branchName: 'main' },
+        { kind: 'create-branch', branchName: 'feat-2', startPoint: 'HEAD', checkout: true },
+        { kind: 'rename-branch', oldName: 'feat', newName: 'feat-new' },
+        { kind: 'delete-branch', branchName: 'feat-new', force: true, deleteRemote: true, remote: 'origin' },
+        { kind: 'delete-remote-branch', remote: 'origin', branchName: 'feat' },
+        { kind: 'merge', target: 'feat', noFastForward: true, noCommit: true, squash: true },
+        { kind: 'rebase', onto: 'main' },
+        { kind: 'checkout-commit', commitHash: 'abc1234' },
+        { kind: 'cherry-pick', commitHash: 'abc1234', noCommit: true, recordOrigin: true, parentIndex: 1 },
+        { kind: 'revert-commit', commitHash: 'abc1234', noCommit: false, parentIndex: 1 },
+        { kind: 'reset-to-commit', commitHash: 'abc1234', mode: 'hard' },
+        { kind: 'drop-commit', commitHash: 'abc1234' },
+        { kind: 'create-tag', tagName: 'v1.0', commitHash: 'abc1234', annotated: true, message: 'msg', force: true, pushToRemote: 'origin' },
+        { kind: 'delete-tag', tagName: 'v1.0', deleteFromRemote: 'origin' },
+        { kind: 'push-tag', tagName: 'v1.0', remote: 'origin' },
+        { kind: 'stash-push', message: 'wip', includeUntracked: true },
+        { kind: 'stash-pop', selector: 'stash@{0}', reinstateIndex: true },
+        { kind: 'stash-apply', selector: 'stash@{0}', reinstateIndex: true },
+        { kind: 'stash-drop', selector: 'stash@{0}' },
+        { kind: 'stash-branch', branchName: 'from-stash', selector: 'stash@{0}' },
+        { kind: 'reset-uncommitted', mode: 'hard' },
+        { kind: 'clean-untracked', includeDirectories: true },
+        { kind: 'discard-all' },
+        { kind: 'remote-add', name: 'upstream', url: 'https://github.com/org/repo.git', fetch: true },
+        { kind: 'remote-edit', oldName: 'upstream', newName: 'up', url: 'https://github.com/org/repo2.git' },
+        { kind: 'remote-delete', name: 'up' },
+        { kind: 'remote-prune', name: 'origin' }
       ];
 
       for (const c of actionCases) {
         const res = await executeGitAction({
           cwd: '/repo',
           git: mockGit,
-          action: c.action,
-          params: c.params,
-          signCommits: true,
-          signTags: true
+          action: parseGitAction(c),
+          signing: { signCommits: true, signTags: true }
         });
         expect(res.ok).toBe(true);
       }
       expect(calls.length).toBeGreaterThanOrEqual(actionCases.length);
-
-      const unknownRes = await executeGitAction({
-        cwd: '/repo',
-        git: mockGit,
-        action: 'nonExistent',
-        params: {}
-      });
-      expect(unknownRes.ok).toBe(false);
 
       const stashNoCommitGit = async () => ({
         code: 1,
@@ -365,8 +356,7 @@ describe('git-tree server unit & contract tests', () => {
       const stashNoCommitRes = await executeGitAction({
         cwd: '/repo',
         git: stashNoCommitGit,
-        action: 'stashPush',
-        params: { message: 'wip', includeUntracked: false }
+        action: parseGitAction({ kind: 'stash-push', message: 'wip', includeUntracked: false })
       });
       const discardCalls: string[][] = [];
       const discardFailGit = async (req: GitExecRequest) => {
@@ -378,8 +368,7 @@ describe('git-tree server unit & contract tests', () => {
       const discardRes = await executeGitAction({
         cwd: '/repo',
         git: discardFailGit,
-        action: 'discardAll',
-        params: {}
+        action: parseGitAction({ kind: 'discard-all' })
       });
       expect(discardRes.ok).toBe(false);
       expect(discardCalls).toEqual([['reset', '--hard', 'HEAD']]);
@@ -391,8 +380,7 @@ describe('git-tree server unit & contract tests', () => {
       const dropRootRes = await executeGitAction({
         cwd: '/repo',
         git: dropRootGit,
-        action: 'dropCommit',
-        params: { commit: 'abc1234' }
+        action: parseGitAction({ kind: 'drop-commit', commitHash: 'abc1234' })
       });
       expect(dropRootRes.ok).toBe(false);
       expect(dropRootRes.error).toContain('Cannot drop commit abc1234: root commits have no parent to rebase onto.');
@@ -406,8 +394,7 @@ describe('git-tree server unit & contract tests', () => {
       const dropBranchRes = await executeGitAction({
         cwd: '/repo',
         git: dropBranchGit,
-        action: 'dropCommit',
-        params: { commit: 'abc1234', branch: 'feat' }
+        action: parseGitAction({ kind: 'drop-commit', commitHash: 'abc1234', branch: 'feat' })
       });
       expect(dropBranchRes.ok).toBe(true);
       expect(dropBranchCalls).toEqual([

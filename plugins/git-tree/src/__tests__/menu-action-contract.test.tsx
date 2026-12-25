@@ -12,7 +12,7 @@ import {
   type ActiveGitDialog,
   type ContextMenuTarget
 } from '../app/components/ContextMenuAndDialogs.js';
-import type { GitMutationAction } from '../server/git-actions.js';
+import type { GitAction } from '../shared/git-action.js';
 import { createTempFileGitRunner } from '../server/git-exec.js';
 import type { LoadGraphDataResult } from '../server/types.js';
 
@@ -82,8 +82,8 @@ describe('menu actions against a real repository', () => {
   }
 
   /** Clicks a menu item, accepting its confirmation dialog if it opens one. */
-  function clickMenuItem(target: ContextMenuTarget, label: string | RegExp): GitMutationAction {
-    const actions: GitMutationAction[] = [];
+  function clickMenuItem(target: ContextMenuTarget, label: string | RegExp): GitAction {
+    const actions: GitAction[] = [];
     const dialogs: ActiveGitDialog[] = [];
     const menu = render(
       <ContextMenuOverlay
@@ -116,7 +116,7 @@ describe('menu actions against a real repository', () => {
     return actions[0];
   }
 
-  const runAction = (action: GitMutationAction) => harness.callRpc('runGitAction', { projectId: 'p1', action });
+  const runAction = (action: GitAction) => harness.callRpc('runGitAction', { projectId: 'p1', action });
 
   it('checks out a remote branch as a tracking branch', async () => {
     await git(repo, 'branch', '-D', 'dev');

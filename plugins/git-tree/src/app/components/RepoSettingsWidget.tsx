@@ -6,7 +6,7 @@ import type {
   PullRequestProviderKind,
   RepoSettings
 } from '../../server/types.js';
-import type { GitMutationAction } from '../../server/git-actions.js';
+import type { GitAction } from '../../shared/git-action.js';
 import type { ActiveGitDialog } from './ContextMenuAndDialogs.js';
 
 export interface RepoSettingsWidgetProps {
@@ -15,7 +15,7 @@ export interface RepoSettingsWidgetProps {
   repoSettings: RepoSettings;
   globalSettings: GitGraphGlobalSettings;
   onClose: () => void;
-  onRunGitAction: (action: GitMutationAction) => void;
+  onRunGitAction: (action: GitAction) => void;
   onOpenDialog: (dialog: ActiveGitDialog) => void;
   onUpdateRepoSettings: (patch: Partial<RepoSettings>) => void;
   onUpdateGlobalSettings: (patch: Partial<GitGraphGlobalSettings>) => void;

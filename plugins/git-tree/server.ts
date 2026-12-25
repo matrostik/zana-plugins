@@ -15,6 +15,7 @@ import {
 import { createGlobalSettingsStore } from './src/server/global-settings.js';
 import { GitGraphStorage } from './src/server/storage.js';
 import { MAX_GRAPH_COMMITS } from './src/server/types.js';
+import { parseGitAction } from './src/shared/git-action.js';
 import type {
   GitGraphGlobalSettings,
   LoadGraphDataResult,
@@ -243,77 +244,20 @@ export default async function createGitTreePlugin(
 
   zcc.rpc.method('runGitAction', async (rawArgs) => {
     const rec = asRecord(rawArgs);
-
-    let action = '';
-    let params: Record<string, unknown> = {};
-    if (typeof rec.action === 'string') {
-      action = rec.action.trim();
-      params = asRecord(rec.params);
-    } else if (rec.action && typeof rec.action === 'object') {
-      const actionObj = asRecord(rec.action);
-      const rawKind = asString(actionObj, 'kind');
-      const kindMap: Record<string, string> = {
-        init: 'init',
-        'init-repo': 'init',
-        'checkout-branch': 'checkoutBranch',
-        'create-branch': 'createBranch',
-        'rename-branch': 'renameBranch',
-        'delete-branch': 'deleteBranch',
-        'delete-remote-branch': 'deleteRemoteBranch',
-        'push-branch': 'push',
-        'pull-branch': 'pull',
-        'fetch-into-local-branch': 'fetch',
-        'checkout-commit': 'checkoutCommit',
-        'cherry-pick': 'cherryPick',
-        'revert-commit': 'revertCommit',
-        'reset-to-commit': 'resetToCommit',
-        'drop-commit': 'dropCommit',
-        'create-tag': 'addTag',
-        'delete-tag': 'deleteTag',
-        'push-tag': 'pushTag',
-        'commit-uncommitted': 'commitUncommitted',
-        'stash-push': 'stashPush',
-        'stash-pop': 'stashPop',
-        'stash-apply': 'stashApply',
-        'stash-drop': 'stashDrop',
-        'stash-branch': 'stashBranch',
-        'reset-uncommitted': 'resetUncommitted',
-        'clean-untracked': 'cleanUntracked',
-        'discard-all': 'discardAll',
-        'remote-add': 'addRemote',
-        'remote-edit': 'editRemote',
-        'remote-delete': 'deleteRemote',
-        'remote-prune': 'pruneRemote'
-      };
-      action = kindMap[rawKind] ?? rawKind;
-      params = {
-        ...actionObj,
-        branch:
-          actionObj.branch ??
-          actionObj.branchName ??
-          (rawKind === 'fetch-into-local-branch' ? actionObj.remoteBranch : undefined),
-        remoteBranch: actionObj.remoteBranch ?? actionObj.createAndTrackFrom,
-        target: actionObj.target ?? actionObj.startPoint,
-        commit: actionObj.commit ?? actionObj.commitHash,
-        tag: actionObj.tag ?? actionObj.tagName
-      };
-    }
-
+    const action = parseGitAction(rec.action);
     const { projectId, confined } = await resolveRepoContext(rec);
     const globalSettings = await readGlobalSettings();
     const outcome = await executeGitAction({
       cwd: confined.canonicalRepoRoot,
       git,
       action,
-      params,
-      signCommits: globalSettings.signCommits,
-      signTags: globalSettings.signTags
+      signing: globalSettings
     });
     if (outcome.ok) {
       const payload = {
         projectId,
         subRepoRelPath: confined.subRepoRelPath,
-        action,
+        action: action.kind,
         origin: asString(rec, 'origin') || undefined
       };
       zcc.realtime.publish(GIT_TREE_CHANGED_CHANNEL, payload);
