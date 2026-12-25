@@ -1,0 +1,179 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  CodeReviewRecord,
+  GitCommitComparison,
+  GitCommitDetails,
+  GitFileChange,
+  GitFileContent,
+  GitFileDiff
+} from '../../server/types.js';
+import type { Notifier } from './useNotifier.js';
+import type { RepoCall } from './useRepoGraph.js';
+
+export type CommitSelection = ReturnType<typeof useCommitSelection>;
+
+/**
+ * The selected commit, or the pair being compared, with its files, open diff, and code review.
+ * Changing the selection loads the new commit and opens its first file.
+ */
+export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
+  const [selectedHash, setSelectedHash] = useState<string | null>(null);
+  const [compareWithHash, setCompareWithHash] = useState<string | null>(null);
+  const [details, setDetails] = useState<GitCommitDetails | null>(null);
+  const [comparison, setComparison] = useState<GitCommitComparison | null>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+  const [codeReview, setCodeReview] = useState<CodeReviewRecord | null>(null);
+  const [selectedFilePath, setSelectedFilePath] = useState<string | null>(null);
+  const [fileDiff, setFileDiff] = useState<GitFileDiff | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [fileContent, setFileContent] = useState<GitFileContent | null>(null);
+  const [loadingContent, setLoadingContent] = useState(false);
+  // Responses can arrive out of order; only the newest request of each kind may update state.
+  const diffRequestRef = useRef(0);
+  const contentRequestRef = useRef(0);
+
+  /** The commit whose files are shown, and what they are compared with (null: its parent). */
+  const toHash = compareWithHash ?? selectedHash;
+  const fromHash = compareWithHash ? selectedHash : null;
+
+  const loadFileContent = async (filePath: string) => {
+    if (!toHash) return;
+    const requestId = ++contentRequestRef.current;
+    const isStale = () => requestId !== contentRequestRef.current;
+    setLoadingContent(true);
+    await notifier.attempt(async () => {
+      const content = await callRepo<GitFileContent>('getFileContent', {
+        commitHash: toHash,
+        filePath
+      });
+      if (!isStale()) setFileContent(content);
+    }, isStale);
+    if (!isStale()) setLoadingContent(false);
+  };
+
+  const selectFile = async (file: GitFileChange) => {
+    if (!toHash) return;
+    const requestId = ++diffRequestRef.current;
+    const isStale = () => requestId !== diffRequestRef.current;
+    setSelectedFilePath(file.newPath);
+    setLoadingDiff(true);
+    setFileContent(null);
+    void loadFileContent(file.newPath);
+    await notifier.attempt(async () => {
+      const diff = await callRepo<GitFileDiff>('getFileDiff', {
+        commitHash: toHash,
+        fromHash: fromHash ?? undefined,
+        filePath: file.newPath,
+        oldPath: file.oldPath !== file.newPath ? file.oldPath : undefined,
+        staged: file.staged,
+        untracked: file.untracked
+      });
+      if (!isStale()) setFileDiff(diff);
+    }, isStale);
+    if (!isStale()) setLoadingDiff(false);
+  };
+
+  /** Loads the selection and returns its files. */
+  const loadSelection = async (isCancelled: () => boolean): Promise<GitFileChange[]> => {
+    if (fromHash && fromHash !== toHash) {
+      const res = await callRepo<{
+        comparison: GitCommitComparison;
+        codeReview: CodeReviewRecord | null;
+      }>('compareCommits', { fromHash, toHash });
+      if (isCancelled()) return [];
+      setComparison(res.comparison);
+      setDetails(null);
+      setCodeReview(res.codeReview);
+      return res.comparison.fileChanges;
+    }
+    const res = await callRepo<{
+      details: GitCommitDetails;
+      codeReview: CodeReviewRecord | null;
+    }>('getCommitDetails', { commitHash: selectedHash });
+    if (isCancelled()) return [];
+    setDetails(res.details);
+    setComparison(null);
+    setCodeReview(res.codeReview);
+    return res.details.fileChanges;
+  };
+
+  useEffect(() => {
+    // Invalidate file requests that belong to the previous selection.
+    diffRequestRef.current += 1;
+    contentRequestRef.current += 1;
+    setLoadingDiff(false);
+    setLoadingContent(false);
+    setSelectedFilePath(null);
+    setFileDiff(null);
+    setFileContent(null);
+    if (!selectedHash) {
+      setDetails(null);
+      setComparison(null);
+      setCodeReview(null);
+      return;
+    }
+
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+    setLoadingDetails(true);
+    void notifier
+      .attempt(async () => {
+        const files = await loadSelection(isCancelled);
+        if (!cancelled && files.length > 0) void selectFile(files[0]);
+      }, isCancelled)
+      .then(() => {
+        if (!cancelled) setLoadingDetails(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // `callRepo` changes with the project and repository, which also makes the selection stale.
+  }, [callRepo, selectedHash, compareWithHash]);
+
+  const reviewCall = async (
+    method: string,
+    args: Record<string, unknown>,
+    onDone: (review: CodeReviewRecord) => void
+  ) => {
+    if (!selectedHash) return;
+    await notifier.attempt(async () =>
+      onDone(await callRepo<CodeReviewRecord>(method, { fromHash, toHash, ...args }))
+    );
+  };
+
+  /** Shows one commit; null closes the details. */
+  const select = useCallback((hash: string | null) => {
+    setSelectedHash(hash);
+    setCompareWithHash(null);
+  }, []);
+
+  return {
+    selectedHash,
+    compareWithHash,
+    fromHash,
+    toHash,
+    details,
+    comparison,
+    loadingDetails,
+    codeReview,
+    selectedFilePath,
+    fileDiff,
+    loadingDiff,
+    fileContent,
+    loadingContent,
+    select,
+    /** Moves the selection but keeps an active comparison. */
+    moveTo: setSelectedHash,
+    /** A plain click selects or deselects; a click with Ctrl/Cmd compares with the selection. */
+    click: (hash: string, withModifier: boolean) => {
+      if (withModifier && selectedHash && selectedHash !== hash) setCompareWithHash(hash);
+      else select(selectedHash === hash && !compareWithHash ? null : hash);
+    },
+    selectFile,
+    loadFileContent,
+    startReview: () => reviewCall('codeReviewStart', {}, setCodeReview),
+    toggleReviewedFile: (filePath: string, reviewed: boolean) =>
+      reviewCall('codeReviewToggleFile', { filePath, reviewed }, setCodeReview),
+    endReview: () => reviewCall('codeReviewEnd', {}, () => setCodeReview(null))
+  };
+}
