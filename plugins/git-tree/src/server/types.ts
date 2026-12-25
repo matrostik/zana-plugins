@@ -1,3 +1,5 @@
+import type { GitOperation } from '../shared/git-action.js';
+
 export const UNCOMMITTED_COMMIT_HASH = '*';
 
 /** Upper bound on commits loaded into one graph, whatever the caller asks for. */
@@ -42,6 +44,8 @@ export interface GitFileChange {
   deletions: number | null;
   staged?: boolean;
   untracked?: boolean;
+  /** Has an unresolved merge conflict. */
+  conflicted?: boolean;
 }
 
 export interface GitSignatureInfo {
@@ -205,6 +209,12 @@ export interface CodeReviewRecord {
   lastActiveAt: number;
 }
 
+/** A stopped operation, or conflicts left by a command that has nothing to continue (kind null). */
+export interface OperationState {
+  kind: GitOperation | null;
+  conflictedFiles: string[];
+}
+
 export interface LoadGraphDataResult {
   repo: DiscoveredRepo;
   commits: GitCommitNode[];
@@ -216,6 +226,7 @@ export interface LoadGraphDataResult {
   headHash: string | null;
   currentBranch: string | null;
   uncommittedCount: number;
+  operation: OperationState | null;
   remotes: GitRemoteInfo[];
   repoSettings: RepoSettings;
   globalSettings: GitGraphGlobalSettings;

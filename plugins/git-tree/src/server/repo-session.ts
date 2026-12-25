@@ -14,6 +14,7 @@ import {
 } from './git-details-diff.js';
 import type { GitRunner } from './git-exec.js';
 import { loadRepositoryGraph, parseGitRemotesOutput } from './git-log-parser.js';
+import { loadOperationState } from './operation-state.js';
 import {
   discoverProjectRepos,
   resolveConfinedRepoPath,
@@ -29,6 +30,7 @@ import type {
   GitGraphGlobalSettings,
   GitRemoteInfo,
   GitTagDetails,
+  OperationState,
   RepoSettings
 } from './types.js';
 
@@ -77,6 +79,7 @@ export interface RepoSession {
   tag(tagName: string): Promise<GitTagDetails>;
   remotes(): Promise<GitRemoteInfo[]>;
   pullRequestUrl(sourceBranch: string): Promise<string | null>;
+  operationState(): Promise<OperationState | null>;
   run(action: GitAction): Promise<GitActionOutcome>;
 }
 
@@ -150,6 +153,7 @@ export function createRepoSessionOpener(deps: RepoSessionDeps): OpenRepoSession 
           config: repoSettings.pullRequestConfig,
           remotes: await remotes()
         }),
+      operationState: () => loadOperationState({ ...repo, exists: (path) => fs.exists(path) }),
       run: (action) => executeGitAction({ ...repo, action, signing: globalSettings })
     };
   };

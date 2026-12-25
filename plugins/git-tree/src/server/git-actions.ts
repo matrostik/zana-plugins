@@ -1,6 +1,7 @@
 import type { GitAction, GitActionKind } from '../shared/git-action.js';
 import { branchActions } from './git-actions/branch-actions.js';
 import { commitActions } from './git-actions/commit-actions.js';
+import { operationActions } from './git-actions/operation-actions.js';
 import { remoteActions } from './git-actions/remote-actions.js';
 import type {
   GitActionContext,
@@ -19,7 +20,8 @@ const HANDLERS: GitActionHandlers<GitActionKind> = {
   ...branchActions,
   ...remoteActions,
   ...commitActions,
-  ...workingTreeActions
+  ...workingTreeActions,
+  ...operationActions
 };
 
 /**

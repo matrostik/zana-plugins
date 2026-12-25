@@ -7,6 +7,7 @@ import type {
   GitFileContent,
   GitFileDiff
 } from '../../server/types.js';
+import { UNCOMMITTED_COMMIT_HASH } from '../../server/types.js';
 import type { Notifier } from './useNotifier.js';
 import type { RepoCall } from './useRepoGraph.js';
 
@@ -14,9 +15,14 @@ export type CommitSelection = ReturnType<typeof useCommitSelection>;
 
 /**
  * The selected commit, or the pair being compared, with its files, open diff, and code review.
- * Changing the selection loads the new commit and opens its first file.
+ * Changing the selection loads the new commit and opens its first file. Uncommitted changes are also
+ * refreshed whenever `graphVersion` changes identity, which happens each time the graph is loaded.
  */
-export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
+export function useCommitSelection(
+  callRepo: RepoCall,
+  notifier: Notifier,
+  graphVersion: unknown
+) {
   const [selectedHash, setSelectedHash] = useState<string | null>(null);
   const [compareWithHash, setCompareWithHash] = useState<string | null>(null);
   const [details, setDetails] = useState<GitCommitDetails | null>(null);
@@ -31,6 +37,7 @@ export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
   // Responses can arrive out of order; only the newest request of each kind may update state.
   const diffRequestRef = useRef(0);
   const contentRequestRef = useRef(0);
+  const shownRef = useRef<{ callRepo: RepoCall; selection: string } | null>(null);
 
   /** The commit whose files are shown, and what they are compared with (null: its parent). */
   const toHash = compareWithHash ?? selectedHash;
@@ -97,15 +104,24 @@ export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
     return res.details.fileChanges;
   };
 
+  const showsWorkingTree =
+    selectedHash === UNCOMMITTED_COMMIT_HASH || compareWithHash === UNCOMMITTED_COMMIT_HASH;
+
   useEffect(() => {
-    // Invalidate file requests that belong to the previous selection.
-    diffRequestRef.current += 1;
-    contentRequestRef.current += 1;
-    setLoadingDiff(false);
-    setLoadingContent(false);
-    setSelectedFilePath(null);
-    setFileDiff(null);
-    setFileContent(null);
+    const target = { callRepo, selection: `${selectedHash}..${compareWithHash}` };
+    const isRefresh =
+      shownRef.current?.callRepo === callRepo && shownRef.current.selection === target.selection;
+    shownRef.current = target;
+    if (!isRefresh) {
+      // Invalidate file requests that belong to the previous selection.
+      diffRequestRef.current += 1;
+      contentRequestRef.current += 1;
+      setLoadingDiff(false);
+      setLoadingContent(false);
+      setSelectedFilePath(null);
+      setFileDiff(null);
+      setFileContent(null);
+    }
     if (!selectedHash) {
       setDetails(null);
       setComparison(null);
@@ -115,11 +131,16 @@ export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
 
     let cancelled = false;
     const isCancelled = () => cancelled;
-    setLoadingDetails(true);
+    // A refresh keeps the current files on screen until the new ones arrive.
+    if (!isRefresh) setLoadingDetails(true);
     void notifier
       .attempt(async () => {
         const files = await loadSelection(isCancelled);
-        if (!cancelled && files.length > 0) void selectFile(files[0]);
+        if (cancelled) return;
+        const file = files.find((f) => isRefresh && f.newPath === selectedFilePath) ?? files[0];
+        if (file) void selectFile(file);
+        // The changes that were shown have been committed or discarded.
+        else if (isRefresh) select(null);
       }, isCancelled)
       .then(() => {
         if (!cancelled) setLoadingDetails(false);
@@ -128,7 +149,7 @@ export function useCommitSelection(callRepo: RepoCall, notifier: Notifier) {
       cancelled = true;
     };
     // `callRepo` changes with the project and repository, which also makes the selection stale.
-  }, [callRepo, selectedHash, compareWithHash]);
+  }, [callRepo, selectedHash, compareWithHash, showsWorkingTree ? graphVersion : null]);
 
   const reviewCall = async (
     method: string,

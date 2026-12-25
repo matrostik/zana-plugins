@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import { parseGitAction } from '../shared/git-action.js';
 import { clamp, SETTING_LIMITS } from '../shared/settings.js';
-import { buildCommitPrompt } from './commit-prompt.js';
+import { buildCommitPrompt, buildConflictPrompt } from './commit-prompt.js';
 import type { GlobalSettingsStore } from './global-settings.js';
 import type { GraphOptions, OpenRepoSession, RepoSession } from './repo-session.js';
 import { asBoolean, asRecord, asString } from './rpc-args.js';
@@ -98,7 +98,10 @@ function readGraphOptions(args: RpcArgs): GraphOptions {
 async function loadGraphData(session: RepoSession, args: RpcArgs): Promise<LoadGraphDataResult> {
   const { repoSettings, globalSettings, projectName } = session;
   const { subRepoRelPath } = session.location;
-  const { missingBranches, ...graph } = await session.graph(readGraphOptions(args));
+  const [{ missingBranches, ...graph }, operation] = await Promise.all([
+    session.graph(readGraphOptions(args)),
+    session.operationState()
+  ]);
   return {
     repo: {
       relPath: subRepoRelPath,
@@ -108,6 +111,7 @@ async function loadGraphData(session: RepoSession, args: RpcArgs): Promise<LoadG
       isWorktree: false
     },
     ...graph,
+    operation,
     // Drop filters for deleted branches so the UI does not show a selection that has no effect.
     repoSettings: {
       ...repoSettings,
@@ -175,8 +179,9 @@ function registerActionMethods({ repoMethod, publishRepoChange }: RpcRegistry): 
   repoMethod('runGitAction', async (session, args) => {
     const action = parseGitAction(args.action);
     const outcome = await session.run(action);
-    if (!outcome.ok) throw new Error(outcome.error ?? `Git action failed: ${action.kind}`);
+    // A failed action can still change the repository, for example by stopping on a conflict.
     publishRepoChange(session, args, action.kind);
+    if (!outcome.ok) throw new Error(outcome.error ?? `Git action failed: ${action.kind}`);
     return outcome;
   });
 }
@@ -249,13 +254,17 @@ function registerSettingsMethods(registry: RpcRegistry): void {
 }
 
 function registerAgentMethods({ zcc, repoMethod }: RpcRegistry): void {
-  const buildPrompt = (session: RepoSession, args: RpcArgs) =>
-    buildCommitPrompt(session, {
+  const buildPrompt = async (session: RepoSession, args: RpcArgs) => {
+    if (asString(args, 'topic') === 'conflicts') {
+      return buildConflictPrompt(session.location, await session.operationState());
+    }
+    return buildCommitPrompt(session, {
       commitHash: asString(args, 'commitHash') || 'HEAD',
       fromHash: asString(args, 'fromHash') || undefined,
       filePath: asString(args, 'filePath') || undefined,
       question: asString(args, 'prompt') || asString(args, 'userPrompt')
     });
+  };
 
   repoMethod('draftAgentAboutCommit', async (session, args) => ({
     ok: true,

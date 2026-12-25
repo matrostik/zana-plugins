@@ -28,12 +28,16 @@ export function useGitActions(repoGraph: RepoGraph, notifier: Notifier) {
     run: async (action: GitAction) => {
       notifier.clear();
       await notifier.attempt(async () => {
-        const outcome = await callRepo<{ notice?: string } | undefined>('runGitAction', {
-          origin,
-          action
-        });
-        await reload();
-        if (outcome?.notice) notifier.info(outcome.notice);
+        try {
+          const outcome = await callRepo<{ notice?: string } | undefined>('runGitAction', {
+            origin,
+            action
+          });
+          if (outcome?.notice) notifier.info(outcome.notice);
+        } finally {
+          // A failed action can still change the repository, for example by stopping on a conflict.
+          await reload();
+        }
       });
     },
 

@@ -86,6 +86,7 @@ export interface CommitDetailsPaneProps {
   loadingContent?: boolean;
   onSelectFile: (file: GitFileChange) => void;
   onLoadFileContent?: (filePath: string) => void;
+  onMarkResolved?: (filePath: string) => void;
   onChangeFileViewType: (viewType: FileViewType) => void;
   onToggleCompactFolders: () => void;
   onChangeDiffViewMode: (mode: DiffViewMode) => void;
@@ -117,6 +118,7 @@ export function CommitDetailsPane({
   loadingContent,
   onSelectFile,
   onLoadFileContent,
+  onMarkResolved,
   onChangeFileViewType,
   onToggleCompactFolders,
   onChangeDiffViewMode,
@@ -420,7 +422,7 @@ export function CommitDetailsPane({
           />
         )}
         <span className={`gg-file-status gg-file-status-${change.status}`}>
-          {change.status}
+          {change.conflicted ? '!' : change.status}
         </span>
         <span
           className="gg-file-path"
@@ -435,6 +437,7 @@ export function CommitDetailsPane({
           }
         >
           {label}
+          {change.conflicted && <span className="gg-file-conflict">(conflict)</span>}
           {change.staged !== undefined && (
             <span className="gg-file-badge">
               ({change.staged ? 'staged' : 'unstaged'})
@@ -449,6 +452,19 @@ export function CommitDetailsPane({
             <span className="gg-stat-del">-{change.deletions}</span>
           )}
         </span>
+        {change.conflicted && onMarkResolved && (
+          <button
+            type="button"
+            className="gg-btn gg-btn-compact-10"
+            title="Stage this file as resolved"
+            onClick={(e) => {
+              e.stopPropagation();
+              onMarkResolved(change.newPath);
+            }}
+          >
+            Mark resolved
+          </button>
+        )}
         <button
           type="button"
           className="gg-btn gg-btn-icon gg-btn-compact-10"

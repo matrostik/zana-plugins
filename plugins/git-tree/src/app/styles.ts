@@ -279,6 +279,31 @@ export const GIT_GRAPH_STYLES = `
   border-bottom-color: rgba(59, 130, 246, 0.35);
 }
 
+.gg-banner-operation {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.gg-banner-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.gg-banner-spacer {
+  flex: 1;
+}
+.gg-file-conflict {
+  color: #fca5a5;
+  margin-left: 6px;
+  font-size: 10px;
+}
+
 /* --------------------------------------------------------------------------
    Table Structure (Header & Rows)
    -------------------------------------------------------------------------- */

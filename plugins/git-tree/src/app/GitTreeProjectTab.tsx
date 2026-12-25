@@ -11,6 +11,7 @@ import type { ActiveGitDialog } from './components/dialogs/dialog-types.js';
 import { GitActionDialogModal } from './components/dialogs/GitActionDialogModal.js';
 import { FindWidget } from './components/FindWidget.js';
 import { ROW_HEIGHT } from './components/GraphSvg.js';
+import { OperationBanner } from './components/OperationBanner.js';
 import { RepoSettingsWidget } from './components/RepoSettingsWidget.js';
 import { useAskAgent } from './hooks/useAskAgent.js';
 import { useColumnWidths } from './hooks/useColumnWidths.js';
@@ -87,7 +88,7 @@ export function GitTreeProjectTab({
   const { banner, notifier } = useNotifier();
   const repoGraph = useRepoGraph(projectId);
   const { graph, commits, globalSettings, repoSettings, callRepo } = repoGraph;
-  const selection = useCommitSelection(callRepo, notifier);
+  const selection = useCommitSelection(callRepo, notifier, commits);
   const actions = useGitActions(repoGraph, notifier);
   const askAgent = useAskAgent(projectId, callRepo, notifier);
   const { updateGlobalSettings } = actions;
@@ -193,6 +194,7 @@ export function GitTreeProjectTab({
       loadingContent={selection.loadingContent}
       onSelectFile={(file) => void selection.selectFile(file)}
       onLoadFileContent={(filePath) => void selection.loadFileContent(filePath)}
+      onMarkResolved={(filePath) => void actions.run({ kind: 'mark-resolved', filePath })}
       onChangeFileViewType={(fileViewType) => void updateGlobalSettings({ fileViewType })}
       onToggleCompactFolders={() =>
         void updateGlobalSettings({ compactFolders: !globalSettings.compactFolders })
@@ -273,6 +275,16 @@ export function GitTreeProjectTab({
           </button>
         </div>
       )}
+
+      <OperationBanner
+        state={graph?.operation ?? null}
+        onRunAction={(action) => void actions.run(action)}
+        onOpenDialog={setDialog}
+        onShowFiles={() => selection.select(UNCOMMITTED_COMMIT_HASH)}
+        onAskAgent={() =>
+          void askAgent({ commitHash: UNCOMMITTED_COMMIT_HASH, topic: 'conflicts' })
+        }
+      />
 
       <div className="gg-workspace">
         {find.open && (
