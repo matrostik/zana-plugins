@@ -32,6 +32,7 @@ function setup(overrides: { open?: boolean; repo?: Partial<RepoSettings>; global
     globalSettings: globalSettings(overrides.global),
     onClose: vi.fn(),
     onRunGitAction: vi.fn(),
+    onOpenDialog: vi.fn(),
     onUpdateRepoSettings: vi.fn(),
     onUpdateGlobalSettings: vi.fn(),
     onExportRepoConfig: vi.fn()
@@ -44,6 +45,15 @@ describe('RepoSettingsWidget', () => {
   it('renders nothing when closed', () => {
     const { container } = setup({ open: false });
     expect(container.innerHTML).toBe('');
+  });
+
+  it('asks for confirmation before removing a remote', () => {
+    const { getByText, props } = setup();
+    fireEvent.click(getByText('Delete'));
+    expect(props.onRunGitAction).not.toHaveBeenCalled();
+    expect(props.onOpenDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'confirm-action', action: { kind: 'remote-delete', name: 'origin' } })
+    );
   });
 
   it('updates pull request provider, remote, and target branch', () => {

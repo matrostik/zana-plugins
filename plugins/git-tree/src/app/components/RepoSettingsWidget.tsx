@@ -7,6 +7,7 @@ import type {
   RepoSettings
 } from '../../server/types.js';
 import type { GitMutationAction } from '../../server/git-actions.js';
+import type { ActiveGitDialog } from './ContextMenuAndDialogs.js';
 
 export interface RepoSettingsWidgetProps {
   open: boolean;
@@ -15,6 +16,7 @@ export interface RepoSettingsWidgetProps {
   globalSettings: GitGraphGlobalSettings;
   onClose: () => void;
   onRunGitAction: (action: GitMutationAction) => void;
+  onOpenDialog: (dialog: ActiveGitDialog) => void;
   onUpdateRepoSettings: (patch: Partial<RepoSettings>) => void;
   onUpdateGlobalSettings: (patch: Partial<GitGraphGlobalSettings>) => void;
   onExportRepoConfig: () => void;
@@ -27,6 +29,7 @@ export function RepoSettingsWidget({
   globalSettings,
   onClose,
   onRunGitAction,
+  onOpenDialog,
   onUpdateRepoSettings,
   onUpdateGlobalSettings,
   onExportRepoConfig
@@ -80,7 +83,13 @@ export function RepoSettingsWidget({
                       type="button"
                       className="gg-btn"
                       onClick={() =>
-                        onRunGitAction({ kind: 'remote-delete', name: r.name })
+                        onOpenDialog({
+                          kind: 'confirm-action',
+                          title: `Remove Remote ${r.name}?`,
+                          message: `This removes ${r.name} and its remote-tracking branches from this repository. Nothing is deleted on the server.`,
+                          confirmLabel: 'Remove Remote',
+                          action: { kind: 'remote-delete', name: r.name }
+                        })
                       }
                       title="Remove Remote"
                     >

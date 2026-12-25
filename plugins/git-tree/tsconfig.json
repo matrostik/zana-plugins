@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "jsx": "react-jsx",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "types": ["node"],
+    "paths": {
+      "@zana-ai/zcc-plugin-sdk": ["./types/zcc-plugin-sdk.d.ts"],
+      "@zana-ai/zcc-plugin-sdk/*": ["./types/zcc-plugin-sdk.d.ts"]
+    }
+  },
+  "include": ["types/*.d.ts", "server.ts", "app.tsx", "src/**/*.ts", "src/**/*.tsx"],
+  "exclude": ["src/__tests__"]
+}

@@ -33,7 +33,15 @@ export type ActiveGitDialog =
   | { kind: 'commit-uncommitted' }
   | { kind: 'stash-branch'; selector: string }
   | { kind: 'clean-untracked' }
-  | { kind: 'discard-all' };
+  | { kind: 'discard-all' }
+  | {
+      /** Generic guard for destructive actions that need no other input. */
+      kind: 'confirm-action';
+      title: string;
+      message: string;
+      confirmLabel: string;
+      action: GitMutationAction;
+    };
 
 export interface ContextMenuOverlayProps {
   target: ContextMenuTarget | null;
@@ -254,14 +262,17 @@ export function ContextMenuOverlay({
               className="gg-context-menu-item danger"
               onClick={() => {
                 onClose();
-                onRunAction({
-                  kind: 'delete-remote-branch',
-                  remote: target.ref.remote || 'origin',
-                  branchName: target.ref.name
+                const remote = target.ref.remote || 'origin';
+                onOpenDialog({
+                  kind: 'confirm-action',
+                  title: `Delete Remote Branch ${remote}/${target.ref.name}?`,
+                  message: `This deletes the branch on ${remote} for everyone who uses that remote.`,
+                  confirmLabel: 'Delete Remote Branch',
+                  action: { kind: 'delete-remote-branch', remote, branchName: target.ref.name }
                 });
               }}
             >
-              Delete Remote Branch
+              Delete Remote Branch…
             </button>
           </>
         )}
@@ -309,14 +320,16 @@ export function ContextMenuOverlay({
               className="gg-context-menu-item danger"
               onClick={() => {
                 onClose();
-                onRunAction({
-                  kind: 'delete-tag',
-                  tagName: target.ref.name,
-                  deleteFromRemote: null
+                onOpenDialog({
+                  kind: 'confirm-action',
+                  title: `Delete Tag ${target.ref.name}?`,
+                  message: 'This deletes the local tag. Copies on remotes are kept.',
+                  confirmLabel: 'Delete Tag',
+                  action: { kind: 'delete-tag', tagName: target.ref.name, deleteFromRemote: null }
                 });
               }}
             >
-              Delete Tag
+              Delete Tag…
             </button>
           </>
         )}
@@ -368,13 +381,16 @@ export function ContextMenuOverlay({
               className="gg-context-menu-item danger"
               onClick={() => {
                 onClose();
-                onRunAction({
-                  kind: 'stash-drop',
-                  selector: target.selector
+                onOpenDialog({
+                  kind: 'confirm-action',
+                  title: `Drop ${target.selector}?`,
+                  message: `This permanently deletes the stashed changes: ${target.commit.subject}`,
+                  confirmLabel: 'Drop Stash',
+                  action: { kind: 'stash-drop', selector: target.selector }
                 });
               }}
             >
-              Drop Stash
+              Drop Stash…
             </button>
           </>
         )}
@@ -435,10 +451,17 @@ export function ContextMenuOverlay({
               className="gg-context-menu-item danger"
               onClick={() => {
                 onClose();
-                onRunAction({ kind: 'reset-uncommitted', mode: 'hard' });
+                onOpenDialog({
+                  kind: 'confirm-action',
+                  title: 'Reset Working Tree?',
+                  message:
+                    'This discards every staged and unstaged change to tracked files. Untracked files are kept. This cannot be undone.',
+                  confirmLabel: 'Reset (Hard)',
+                  action: { kind: 'reset-uncommitted', mode: 'hard' }
+                });
               }}
             >
-              Reset Working Tree (Hard)
+              Reset Working Tree (Hard)…
             </button>
             <button
               type="button"
@@ -589,22 +612,31 @@ export interface GitActionDialogModalProps {
   onRunAction: (action: GitMutationAction) => void;
 }
 
-export function GitActionDialogModal({
+/**
+ * Mounts a fresh form for each dialog. The form's fields are shared between dialog kinds, so keeping
+ * it mounted would carry a ticked "force" option from one action into the next.
+ */
+export function GitActionDialogModal({ dialog, ...rest }: GitActionDialogModalProps) {
+  if (!dialog) return null;
+  return <GitActionDialogForm key={dialog.kind} dialog={dialog} {...rest} />;
+}
+
+function GitActionDialogForm({
   dialog,
   remotes,
   currentBranch,
   onClose,
   onRunAction
-}: GitActionDialogModalProps) {
+}: GitActionDialogModalProps & { dialog: ActiveGitDialog }) {
   const defaultRemote = remotes[0]?.name ?? 'origin';
   const [textA, setTextA] = useState('');
   const [textB, setTextB] = useState('');
   const [flagA, setFlagA] = useState(true);
   const [flagB, setFlagB] = useState(false);
   const [flagC, setFlagC] = useState(false);
-  const [resetMode, setResetMode] = useState<'soft' | 'mixed' | 'hard'>('mixed');
-
-  if (!dialog) return null;
+  const [resetMode, setResetMode] = useState<'soft' | 'mixed' | 'hard'>(
+    dialog.kind === 'reset-commit' ? dialog.defaultMode : 'mixed'
+  );
 
   return (
     <div className="gg-modal-backdrop" onClick={onClose}>
@@ -917,14 +949,21 @@ export function GitActionDialogModal({
                   onChange={(e) => setTextA(e.target.value)}
                 />
               </div>
-              <label className="gg-checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={flagB}
-                  onChange={(e) => setFlagB(e.target.checked)}
-                />
-                <span>Rebase instead of merge (--rebase)</span>
-              </label>
+              {dialog.branchName === currentBranch ? (
+                <label className="gg-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={flagB}
+                    onChange={(e) => setFlagB(e.target.checked)}
+                  />
+                  <span>Rebase instead of merge (--rebase)</span>
+                </label>
+              ) : (
+                <p className="gg-margin-0 gg-font-12">
+                  <code>{dialog.branchName}</code> is not checked out, so it will only be
+                  fast-forwarded. Your current branch is not changed.
+                </p>
+              )}
             </div>
             <div className="gg-modal-footer">
               <button type="button" className="gg-btn" onClick={onClose}>
@@ -1411,6 +1450,36 @@ export function GitActionDialogModal({
                 }}
               >
                 Clean Files
+              </button>
+            </div>
+          </>
+        )}
+
+        {dialog.kind === 'confirm-action' && (
+          <>
+            <div className="gg-modal-header">
+              <span>{dialog.title}</span>
+              <button type="button" className="gg-btn gg-btn-icon" onClick={onClose}>
+                ✕
+              </button>
+            </div>
+            <div className="gg-modal-body">
+              <p>{dialog.message}</p>
+            </div>
+            <div className="gg-modal-footer">
+              <button type="button" className="gg-btn" onClick={onClose}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="gg-btn gg-btn-danger"
+                data-testid="gg-confirm-action"
+                onClick={() => {
+                  onRunAction(dialog.action);
+                  onClose();
+                }}
+              >
+                {dialog.confirmLabel}
               </button>
             </div>
           </>

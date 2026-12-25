@@ -27,6 +27,7 @@ import type {
   LoadGraphDataResult,
   RepoSettings
 } from '../server/types.js';
+import { MAX_GRAPH_COMMITS } from '../server/types.js';
 import type { GitMutationAction } from '../server/git-actions.js';
 import {
   buildSegmentSvgPath,
@@ -131,7 +132,8 @@ export function GitTreeProjectTab({
   const [repos, setRepos] = useState<DiscoveredRepo[]>([]);
   const [selectedRepoRelPath, setSelectedRepoRelPath] = useState<string>('');
   const [graphData, setGraphData] = useState<LoadGraphDataResult | null>(null);
-  const [maxCommits, setMaxCommits] = useState<number>(300);
+  // Undefined until "Load more" is used, so the server applies the user's initial-commits setting.
+  const [maxCommits, setMaxCommits] = useState<number | undefined>(undefined);
   const [loading, setLoading] = useState<boolean>(true);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: 'error' | 'info'; text: string } | null>(
@@ -164,6 +166,13 @@ export function GitTreeProjectTab({
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const [initializingRepo, setInitializingRepo] = useState<boolean>(false);
 
+  // Responses can arrive out of order; only the newest request of each kind may update state.
+  const graphRequestRef = useRef(0);
+  const diffRequestRef = useRef(0);
+  const contentRequestRef = useRef(0);
+  // Sent with mutations and echoed in change events, so this tab can skip events it caused itself.
+  const originRef = useRef(`tab-${Math.random().toString(36).slice(2)}`);
+
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const headerScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -174,6 +183,8 @@ export function GitTreeProjectTab({
         setLoading(false);
         return;
       }
+      const requestId = ++graphRequestRef.current;
+      const isStale = () => requestId !== graphRequestRef.current;
       setLoading(true);
       setErrorMessage(null);
       try {
@@ -183,6 +194,7 @@ export function GitTreeProjectTab({
         const discovered = Array.isArray(rawDiscovered)
           ? rawDiscovered
           : (rawDiscovered?.repos ?? []);
+        if (isStale()) return;
         setRepos(discovered);
         if (discovered.length === 0) {
           setGraphData(null);
@@ -205,11 +217,12 @@ export function GitTreeProjectTab({
           subRepoRelPath: effectiveRelPath,
           maxCommits: maxCountOverride ?? maxCommits
         })) as LoadGraphDataResult;
+        if (isStale()) return;
         setGraphData(data);
       } catch (err) {
-        setErrorMessage(err instanceof Error ? err.message : String(err));
+        if (!isStale()) setErrorMessage(err instanceof Error ? err.message : String(err));
       } finally {
-        setLoading(false);
+        if (!isStale()) setLoading(false);
       }
     },
     [projectId, rpc, selectedRepoRelPath, maxCommits]
@@ -220,16 +233,22 @@ export function GitTreeProjectTab({
   }, [projectId]);
 
   const onDataChanged = (payload: unknown) => {
-    const evt = payload as { projectId?: string; subRepoRelPath?: string } | null;
+    const evt = payload as { projectId?: string; origin?: string } | null;
+    // This tab already reloads after its own mutations.
+    if (evt?.origin && evt.origin === originRef.current) return;
     if (!evt?.projectId || evt.projectId === projectId) {
       void loadReposAndGraph(selectedRepoRelPath, maxCommits);
     }
   };
   useRealtime('git-tree:changed', onDataChanged);
-  useRealtime('git-graph:changed', onDataChanged);
 
   // Load commit details or 2-commit comparison when selection changes
   useEffect(() => {
+    // Invalidate file requests that belong to the previous selection.
+    diffRequestRef.current += 1;
+    contentRequestRef.current += 1;
+    setLoadingDiff(false);
+    setLoadingContent(false);
     if (!projectId || !selectedHash) {
       setCommitDetails(null);
       setComparison(null);
@@ -308,6 +327,8 @@ export function GitTreeProjectTab({
     async (filePath: string, commitHashOverride?: string) => {
       const targetCommit = commitHashOverride ?? compareWithHash ?? selectedHash;
       if (!targetCommit) return;
+      const requestId = ++contentRequestRef.current;
+      const isStale = () => requestId !== contentRequestRef.current;
       setLoadingContent(true);
       try {
         const res = (await rpc.call('getFileContent', {
@@ -316,14 +337,15 @@ export function GitTreeProjectTab({
           commitHash: targetCommit,
           filePath
         })) as GitFileContent;
-        setFileContent(res);
+        if (!isStale()) setFileContent(res);
       } catch (err) {
+        if (isStale()) return;
         setBanner({
           kind: 'error',
           text: err instanceof Error ? err.message : String(err)
         });
       } finally {
-        setLoadingContent(false);
+        if (!isStale()) setLoadingContent(false);
       }
     },
     [projectId, rpc, selectedRepoRelPath, selectedHash, compareWithHash]
@@ -341,6 +363,8 @@ export function GitTreeProjectTab({
             : undefined;
 
       setSelectedFilePath(file.newPath);
+      const requestId = ++diffRequestRef.current;
+      const isStale = () => requestId !== diffRequestRef.current;
       setLoadingDiff(true);
       setFileContent(null);
       void handleLoadFileContent(file.newPath, targetCommit);
@@ -355,14 +379,15 @@ export function GitTreeProjectTab({
           staged: file.staged,
           untracked: file.untracked
         })) as GitFileDiff;
-        setFileDiff(diff);
+        if (!isStale()) setFileDiff(diff);
       } catch (err) {
+        if (isStale()) return;
         setBanner({
           kind: 'error',
           text: err instanceof Error ? err.message : String(err)
         });
       } finally {
-        setLoadingDiff(false);
+        if (!isStale()) setLoadingDiff(false);
       }
     },
     [projectId, rpc, selectedRepoRelPath, selectedHash, compareWithHash, handleLoadFileContent]
@@ -463,6 +488,7 @@ export function GitTreeProjectTab({
         const outcome = (await rpc.call('runGitAction', {
           projectId,
           subRepoRelPath: selectedRepoRelPath,
+          origin: originRef.current,
           action
         })) as { notice?: string } | undefined;
         await loadReposAndGraph(selectedRepoRelPath, maxCommits);
@@ -485,6 +511,7 @@ export function GitTreeProjectTab({
       await rpc.call('runGitAction', {
         projectId,
         subRepoRelPath: '',
+        origin: originRef.current,
         action: 'init'
       });
       await loadReposAndGraph();
@@ -504,6 +531,7 @@ export function GitTreeProjectTab({
         await rpc.call('updateRepoSettings', {
           projectId,
           subRepoRelPath: selectedRepoRelPath,
+          origin: originRef.current,
           patch
         });
         await loadReposAndGraph(selectedRepoRelPath, maxCommits);
@@ -661,7 +689,12 @@ export function GitTreeProjectTab({
           subRepoRelPath: selectedRepoRelPath,
           tagName
         })) as GitTagDetails;
-        setActiveDialog({ kind: 'tag-details', tagName, details });
+        // Do not reopen the dialog if it was closed or replaced while loading.
+        setActiveDialog((prev) =>
+          prev?.kind === 'tag-details' && prev.tagName === tagName
+            ? { kind: 'tag-details', tagName, details }
+            : prev
+        );
       } catch (err) {
         setBanner({
           kind: 'error',
@@ -1012,6 +1045,9 @@ export function GitTreeProjectTab({
       return <React.Fragment key={idx}>{tok.text}</React.Fragment>;
     });
   };
+
+  const loadedCommitLimit = maxCommits ?? globalSettings.initialLoadCommits;
+  const canLoadMore = Boolean(graphData?.hasMore) && loadedCommitLimit < MAX_GRAPH_COMMITS;
 
   const detailsOpen = Boolean(selectedHash);
   const isInlineDetails = globalSettings.commitDetailsLocation === 'inline';
@@ -1662,13 +1698,16 @@ export function GitTreeProjectTab({
                 })}
               </div>
 
-              {graphData?.hasMore && (
+              {canLoadMore && (
                 <div className="gg-load-more-row">
                   <button
                     type="button"
                     className="gg-btn"
                     onClick={() => {
-                      const nextMax = maxCommits + (globalSettings.loadMoreCommits || 100);
+                      const nextMax = Math.min(
+                        MAX_GRAPH_COMMITS,
+                        loadedCommitLimit + (globalSettings.loadMoreCommits || 100)
+                      );
                       setMaxCommits(nextMax);
                       void loadReposAndGraph(selectedRepoRelPath, nextMax);
                     }}
@@ -1756,14 +1795,6 @@ export function GitTreeProjectTab({
         }}
       />
 
-      <GitActionDialogModal
-        dialog={activeDialog}
-        remotes={graphData?.remotes ?? []}
-        currentBranch={graphData?.currentBranch ?? null}
-        onClose={() => setActiveDialog(null)}
-        onRunAction={(action) => void handleRunGitAction(action)}
-      />
-
       <RepoSettingsWidget
         open={settingsOpen}
         remotes={graphData?.remotes ?? []}
@@ -1771,6 +1802,7 @@ export function GitTreeProjectTab({
         globalSettings={globalSettings}
         onClose={() => setSettingsOpen(false)}
         onRunGitAction={(action) => void handleRunGitAction(action)}
+        onOpenDialog={(dialog) => setActiveDialog(dialog)}
         onUpdateRepoSettings={(patch) => void handleUpdateRepoSettings(patch)}
         onUpdateGlobalSettings={(patch) => void handleUpdateGlobalSettings(patch)}
         onExportRepoConfig={async () => {
@@ -1790,6 +1822,15 @@ export function GitTreeProjectTab({
             });
           }
         }}
+      />
+
+      {/* After the settings widget, so confirmations opened from it stack on top. */}
+      <GitActionDialogModal
+        dialog={activeDialog}
+        remotes={graphData?.remotes ?? []}
+        currentBranch={graphData?.currentBranch ?? null}
+        onClose={() => setActiveDialog(null)}
+        onRunAction={(action) => void handleRunGitAction(action)}
       />
     </div>
   );

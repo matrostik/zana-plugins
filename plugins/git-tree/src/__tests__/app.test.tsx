@@ -625,6 +625,7 @@ describe('git-tree app UI tests', () => {
         globalSettings: sampleData.globalSettings,
         onClose: () => undefined,
         onRunGitAction: (a) => actionsRun.push(a),
+        onOpenDialog: () => undefined,
         onUpdateRepoSettings: () => undefined,
         onUpdateGlobalSettings: () => undefined,
         onExportRepoConfig: () => undefined

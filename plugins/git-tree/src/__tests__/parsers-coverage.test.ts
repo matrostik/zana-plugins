@@ -42,7 +42,7 @@ describe('parseShowRefOutput', () => {
     expect(parsed.refsByHash.get(H1)?.find((b) => b.name === 'main')?.isHead).toBe(true);
     expect(parsed.refsByHash.get(H2)?.find((b) => b.name === 'v1')).toMatchObject({ type: 'tag' });
     expect(parsed.refsByHash.get(H2)?.find((b) => b.name === 'light')).toMatchObject({ type: 'tag' });
-    expect(parsed.refsByHash.get(H2)?.find((b) => b.name === 'origin/main')).toMatchObject({ type: 'remote', remote: 'origin' });
+    expect(parsed.refsByHash.get(H2)?.find((b) => b.type === 'remote')).toEqual({ type: 'remote', remote: 'origin', name: 'main' });
   });
 
   it('marks no branch as HEAD when the current branch is detached', () => {

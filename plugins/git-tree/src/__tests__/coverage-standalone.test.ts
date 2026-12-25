@@ -108,7 +108,7 @@ describe('git-tree CLI', () => {
 
   it('lists discovered repos as JSON', async () => {
     const fs: ProjectFsDeps = {
-      exists: (p) => p === `${REPO}/.git`,
+      exists: (p) => p.replace(/\\/g, '/') === `${REPO}/.git`,
       realpath: (p) => p,
       readdir: () => [],
       isFile: () => false

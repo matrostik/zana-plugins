@@ -87,7 +87,27 @@ export async function executeGitAction(args: {
       const branch = str('branch');
       const noFastForward = bool('noFastForward');
       const squash = bool('squash');
+      const rebase = bool('rebase');
+      if (branch) {
+        const safeBranch = assertSafeGitToken(branch, 'branch');
+        const head = await git({ cwd, args: ['symbolic-ref', '--quiet', '--short', 'HEAD'], timeoutMs: 5_000 });
+        if (head.code !== 0 || head.stdout.trim() !== safeBranch) {
+          // `git pull` always integrates into HEAD, so a branch that is not checked out can only be
+          // fast-forwarded with a refspec. Git rejects the update if the branches have diverged.
+          if (rebase || noFastForward || squash) {
+            return {
+              ok: false,
+              stdout: '',
+              stderr: '',
+              error: `${safeBranch} is not checked out, so it can only be fast-forwarded. Check it out to merge or rebase.`
+            };
+          }
+          return runGitMutation(cwd, git, ['fetch', remote, `${safeBranch}:${safeBranch}`], 60_000);
+        }
+      }
       const cmd: string[] = ['pull'];
+      if (rebase) cmd.push('--rebase');
+      else if (params.rebase === false) cmd.push('--no-rebase');
       if (noFastForward) cmd.push('--no-ff');
       if (squash) cmd.push('--squash');
       cmd.push(remote);
@@ -100,7 +120,9 @@ export async function executeGitAction(args: {
       const branch = assertSafeGitToken(str('branch'), 'branch');
       const setUpstream = bool('setUpstream');
       const forceMode = str('forceMode'); // 'none' | 'force-with-lease' | 'force'
-      if (!setUpstream) {
+      const isForced = forceMode === 'force-with-lease' || forceMode === 'force';
+      // A forced push is meaningful with no new commits: it can move the remote branch backwards.
+      if (!setUpstream && !isForced) {
         const remoteRef = `refs/remotes/${remote}/${branch}`;
         const hasRemoteRef = await git({ cwd, args: ['rev-parse', '--verify', '--quiet', remoteRef] });
         if (hasRemoteRef.code === 0) {
@@ -193,6 +215,7 @@ export async function executeGitAction(args: {
     case 'rebase': {
       const onto = assertSafeGitToken(str('onto'), 'rebase target');
       const cmd: string[] = ['rebase'];
+      if (bool('autostash')) cmd.push('--autostash');
       if (args.signCommits) cmd.push('-S');
       cmd.push(onto);
       return runGitMutation(cwd, git, cmd);

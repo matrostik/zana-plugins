@@ -1,10 +1,12 @@
-import type { PluginKvStorage } from '@zana-ai/zcc-plugin-sdk/server';
+import type { ZccPluginApi } from '@zana-ai/zcc-plugin-sdk/server';
 import type {
   CodeReviewRecord,
   GitGraphColumnWidths,
   GitGraphGlobalSettings,
   RepoSettings
 } from './types.js';
+
+type PluginKvStorage = ZccPluginApi['storage']['kv'];
 
 export const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
 
@@ -13,6 +15,31 @@ export const DEFAULT_COLUMN_WIDTHS: GitGraphColumnWidths = {
   author: 130,
   commit: 74
 };
+
+const COLUMN_WIDTH_LIMITS = {
+  description: [150, 1200],
+  date: [60, 500],
+  author: [60, 500],
+  commit: [50, 500]
+} as const;
+
+/** Validates stored column widths; an absent `description` means that column auto-fits. */
+export function normalizeColumnWidths(value: unknown): GitGraphColumnWidths {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const read = (column: keyof typeof COLUMN_WIDTH_LIMITS): number | undefined => {
+    const width = raw[column];
+    if (typeof width !== 'number' || !Number.isFinite(width)) return undefined;
+    const [min, max] = COLUMN_WIDTH_LIMITS[column];
+    return Math.max(min, Math.min(max, Math.round(width)));
+  };
+  const description = read('description');
+  return {
+    ...(description !== undefined ? { description } : {}),
+    date: read('date') ?? DEFAULT_COLUMN_WIDTHS.date,
+    author: read('author') ?? DEFAULT_COLUMN_WIDTHS.author,
+    commit: read('commit') ?? DEFAULT_COLUMN_WIDTHS.commit
+  };
+}
 
 export const DEFAULT_GRAPH_COLORS = [
   '#0085d9',

@@ -148,7 +148,7 @@ describe('loadFileDiff branches', () => {
       ['diff --no-index', { code: 1, stdout: '+new line\n' }]
     ]);
     const res = await loadFileDiff({ cwd: '/r', git, commitHash: '*', filePath: 'new.ts' });
-    expect(git.calls.at(-1)).toEqual(['diff', '--no-index', '--unified=3', '--', '/dev/null', 'new.ts']);
+    expect(git.calls.at(-1)).toEqual(['diff', '--no-index', '--unified=3', '--', process.platform === 'win32' ? 'NUL' : '/dev/null', 'new.ts']);
     expect(res.rawDiff).toContain('+new line');
   });
 

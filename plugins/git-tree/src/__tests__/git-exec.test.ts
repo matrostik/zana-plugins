@@ -43,7 +43,8 @@ describe('createTempFileGitRunner', () => {
   });
 
   afterEach(async () => {
-    await rm(repo, { recursive: true, force: true });
+    // On Windows the killed command's grandchild briefly keeps its working directory locked.
+    await rm(repo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
 
   it('captures stdout and exit code from a real git command', async () => {
@@ -65,7 +66,7 @@ describe('createTempFileGitRunner', () => {
   });
 
   it('kills a command that exceeds its timeout and reports exit 124', async () => {
-    const res = await runner({ cwd: repo, args: ['-c', 'alias.sleepy=!sleep 5', 'sleepy'], timeoutMs: 50 });
+    const res = await runner({ cwd: repo, args: ['-c', 'alias.sleepy=!sleep 1', 'sleepy'], timeoutMs: 50 });
     expect(res.code).toBe(124);
     expect(res.stderr).toMatch(/timed out after 50ms/);
   });
